@@ -10,7 +10,7 @@
 #include <ossia/network/context.hpp>
 #include <ossia/network/generic/generic_device.hpp>
 #include <ossia/network/oscquery/oscquery_mirror.hpp>
-#include <ossia/network/sockets/websocket_server.hpp>
+#include <ossia/network/sockets/websocket_server_beast.hpp>
 
 #include "include_catch.hpp"
 
@@ -30,15 +30,15 @@ struct host_info_server
 {
   std::shared_ptr<ossia::net::network_context> ctx
       = std::make_shared<ossia::net::network_context>();
-  ossia::net::websocket_server ws{ctx};
+  ossia::net::websocket_server_beast ws{ctx};
   std::thread thread;
 
   explicit host_info_server(uint16_t port)
   {
-    ws.set_open_handler([](ossia::net::websocket_server::connection_handler) {});
-    ws.set_close_handler([](ossia::net::websocket_server::connection_handler) {});
+    ws.set_open_handler([](ossia::net::ws_connection_handle) {});
+    ws.set_close_handler([](ossia::net::ws_connection_handle) {});
     ws.set_message_handler(
-        [](ossia::net::websocket_server::connection_handler, auto,
+        [](const ossia::net::ws_connection_handle&, ossia::net::ws_opcode,
            const std::string& text) {
       ossia::net::server_reply reply;
       reply.type = ossia::net::server_reply::data_type::json;

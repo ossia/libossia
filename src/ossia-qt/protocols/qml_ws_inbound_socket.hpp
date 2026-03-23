@@ -1,7 +1,7 @@
 #pragma once
 #include <ossia/network/context.hpp>
 #include <ossia/network/sockets/configuration.hpp>
-#include <ossia/network/sockets/websocket_server.hpp>
+#include <ossia/network/sockets/websocket_server_beast.hpp>
 
 #include <ossia-qt/protocols/utils.hpp>
 
@@ -17,19 +17,19 @@
 
 namespace ossia::qt
 {
-//! Shared between the server object and its connections: the websocketpp server
+//! Shared between the server object and its connections: the WebSocket server
 //! lives on the mapper's asio context, the QJSValue callbacks on the Qt thread.
 //! The asio handlers keep a strong reference to this state so that the server
-//! stays valid until websocketpp is done with it.
+//! stays valid until the network thread is done with it.
 struct websocket_server_state
 {
   boost::asio::io_context& context;
-  std::shared_ptr<ossia::net::websocket_server> server;
+  std::shared_ptr<ossia::net::websocket_server_beast> server;
   std::atomic_bool alive{true};
 
   explicit websocket_server_state(const ossia::net::network_context_ptr& ctx)
       : context{ctx->context}
-      , server{std::make_shared<ossia::net::websocket_server>(ctx)}
+      , server{std::make_shared<ossia::net::websocket_server_beast>(ctx)}
   {
   }
 };
@@ -40,7 +40,7 @@ class qml_websocket_connection
 {
   W_OBJECT(qml_websocket_connection)
 public:
-  using handler = ossia::net::websocket_server::connection_handler;
+  using handler = ossia::net::ws_connection_handle;
 
   qml_websocket_connection(std::shared_ptr<websocket_server_state> st, handler hdl)
       : m_state{std::move(st)}
@@ -113,11 +113,11 @@ public:
 
   //! Always called on the Qt thread by the server object.
   void on_message(
-      websocketpp::frame::opcode::value opcode, const std::string& payload) const
+      ossia::net::ws_opcode opcode, const std::string& payload) const
   {
-    if(opcode == websocketpp::frame::opcode::text && onTextMessage.isCallable())
+    if(opcode == ossia::net::ws_opcode::text && onTextMessage.isCallable())
       onTextMessage.call({QString::fromUtf8(payload.data(), payload.size())});
-    else if(opcode == websocketpp::frame::opcode::binary && onBinaryMessage.isCallable())
+    else if(opcode == ossia::net::ws_opcode::binary && onBinaryMessage.isCallable())
     {
       if(auto engine = qjsEngine(this))
         onBinaryMessage.call(
@@ -152,7 +152,7 @@ class qml_websocket_inbound_socket
   W_OBJECT(qml_websocket_inbound_socket)
 public:
   using state = websocket_server_state;
-  using handler = ossia::net::websocket_server::connection_handler;
+  using handler = ossia::net::ws_connection_handle;
 
   qml_websocket_inbound_socket() { }
 
@@ -195,7 +195,7 @@ public:
 
     st->server->set_message_handler(
         [st, self](
-            handler hdl, websocketpp::frame::opcode::value opcode,
+            const handler& hdl, ossia::net::ws_opcode opcode,
             const std::string& payload) -> ossia::net::server_reply {
       if(!st->alive)
         return {};
@@ -257,7 +257,7 @@ private:
     }
     m_connections.clear();
 
-    // Closing the clients and the listener walks websocketpp state that the
+    // Closing the clients and the listener walks server state that the
     // asio thread is concurrently using to re-arm async_accept, so it has to
     // run on the context like every other operation on the server.
     boost::asio::dispatch(st->context, [st, handles = std::move(handles)] {
