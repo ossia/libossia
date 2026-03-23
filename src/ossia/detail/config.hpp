@@ -67,8 +67,16 @@
 #endif
 #endif
 
+#if defined(__SANITIZE_THREAD__)
+#define OSSIA_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define OSSIA_TSAN 1
+#endif
+#endif
+
 ///  RapidJSON
-#if !defined(OSSIA_ASAN)
+#if !defined(OSSIA_ASAN) && !defined(OSSIA_TSAN)
 #if defined(__AVX__)
 #define RAPIDJSON_SSE42 1
 #elif defined(__SSE2__)

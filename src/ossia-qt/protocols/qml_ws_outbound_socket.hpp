@@ -1,7 +1,8 @@
 #pragma once
 #include <ossia/network/context.hpp>
 #include <ossia/network/sockets/udp_socket.hpp>
-#include <ossia/network/sockets/websocket_client.hpp>
+#include <ossia/network/sockets/websocket_client_beast.hpp>
+#include <ossia/network/sockets/websocket_common.hpp>
 
 #include <ossia-qt/protocols/utils.hpp>
 
@@ -23,18 +24,18 @@ class qml_websocket_outbound_socket
 {
   W_OBJECT(qml_websocket_outbound_socket)
 public:
-  //! Owns the transport and every websocketpp-side callback.
+  //! Owns the transport and every network-side callback.
   //!
   //! The Nano::Observer lives here and not on the QObject on purpose: the
   //! signals it listens to belong to `client`, a member of this very object, so
   //! the unsynchronized slot lists can only be mutated while the whole state is
   //! being destroyed, at which point no handler can still be running. The
-  //! QObject, destroyed on the Qt thread while the websocketpp thread may be
+  //! QObject, destroyed on the Qt thread while the network thread may be
   //! firing, is only ever reached under qt_mutex.
   struct state : Nano::Observer
   {
     std::string url;
-    std::unique_ptr<ossia::net::websocket_client> client;
+    std::unique_ptr<ossia::net::websocket_client_beast> client;
     std::atomic_bool alive{true};
     //! The script's onClose is reported at most once, be it a peer-initiated
     //! close or an explicit one.
@@ -51,13 +52,13 @@ public:
       self = nullptr;
     }
 
-    //! Nano slots, always on the websocketpp thread.
+    //! Nano slots, always on the network thread.
     void fire_open();
     void fire_fail();
     void fire_close();
 
-    //! Message delivery, always on the websocketpp thread.
-    void fire_message(websocketpp::frame::opcode::value opcode, std::string msg);
+    //! Message delivery, always on the network thread.
+    void fire_message(ossia::net::ws_opcode opcode, std::string msg);
   };
 
   qml_websocket_outbound_socket() { }
@@ -67,7 +68,7 @@ public:
     if(m_state)
     {
       m_state->alive = false;
-      // No websocketpp -> Qt call may start from here on. shutdown() then only
+      // No network -> Qt call may start from here on. shutdown() then only
       // touches the transport: the QQmlEngine that owns our QJSValues is being
       // destroyed, so calling into the script here would be a use-after-free.
       m_state->detach();
@@ -85,12 +86,14 @@ public:
     m_state->url = "ws://" + conf.host + ":" + std::to_string(conf.port); // FIXME wss
     m_state->self = this;
     auto st = m_state;
-    m_state->client = std::make_unique<ossia::net::websocket_client>(
-        ctx, [st](auto hdl, auto opcode, const std::string& msg) {
+    m_state->client = std::make_unique<ossia::net::websocket_client_beast>(
+        ctx, ossia::net::ws_client_message_handler{
+                 [st](const ossia::net::ws_connection_handle&,
+                      ossia::net::ws_opcode opcode, std::string& msg) {
       if(!st->alive)
         return;
       st->fire_message(opcode, msg);
-    });
+    }});
 
     if(onOpen.isCallable())
       m_state->client->on_open.connect<&state::fire_open>(m_state.get());
@@ -104,13 +107,13 @@ public:
 
   //! Always called on the Qt thread, by state::fire_message.
   void deliver_message(
-      websocketpp::frame::opcode::value opcode, const std::string& msg)
+      ossia::net::ws_opcode opcode, const std::string& msg)
   {
-    if(opcode == websocketpp::frame::opcode::text && onTextMessage.isCallable())
+    if(opcode == ossia::net::ws_opcode::text && onTextMessage.isCallable())
     {
       onTextMessage.call({QString::fromStdString(msg)});
     }
-    else if(opcode == websocketpp::frame::opcode::binary && onBinaryMessage.isCallable())
+    else if(opcode == ossia::net::ws_opcode::binary && onBinaryMessage.isCallable())
     {
       if(auto engine = qjsEngine(this))
         onBinaryMessage.call({engine->toScriptValue(QByteArray(msg.data(), msg.size()))});
@@ -145,12 +148,8 @@ public:
     if(!m_state)
       return;
     auto st = m_state;
-    boost::asio::dispatch(
-        st->client->context(),
-        [st, msg = message.toStdString()] {
-      if(st->alive)
-        st->client->send_message(msg);
-    });
+    if(st->alive)
+      st->client->send_message(message.toStdString());
   }
   W_SLOT(write)
 
@@ -159,12 +158,9 @@ public:
     if(!m_state)
       return;
     auto st = m_state;
-    boost::asio::dispatch(
-        st->client->context(),
-        [st, buf = std::string(buffer.data(), buffer.size())] {
-      if(st->alive)
-        st->client->send_binary_message(buf);
-    });
+    if(st->alive)
+      st->client->send_binary_message(
+          std::string_view(buffer.data(), buffer.size()));
   }
   W_SLOT(writeBinary)
 
@@ -223,7 +219,7 @@ inline void qml_websocket_outbound_socket::state::fire_close()
 }
 
 inline void qml_websocket_outbound_socket::state::fire_message(
-    websocketpp::frame::opcode::value opcode, std::string msg)
+    ossia::net::ws_opcode opcode, std::string msg)
 {
   // The QJSValue callbacks must run on the Qt thread: nothing but plain data is
   // touched here.
