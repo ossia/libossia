@@ -26,6 +26,8 @@ using ws_client_message_handler = std::function<
 class OSSIA_EXPORT websocket_client_interface
 {
 public:
+  using connection_handler = ws_connection_handle;
+
   virtual ~websocket_client_interface();
 
   /// Start an async connection to the given URI.
