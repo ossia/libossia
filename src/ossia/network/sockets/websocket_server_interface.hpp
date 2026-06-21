@@ -29,6 +29,8 @@ using ws_close_handler = std::function<void(ws_connection_handle)>;
 class OSSIA_EXPORT websocket_server_interface
 {
 public:
+  using connection_handler = ws_connection_handle;
+
   virtual ~websocket_server_interface();
 
   virtual void listen(uint16_t port) = 0;
