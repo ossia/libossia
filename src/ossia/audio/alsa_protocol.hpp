@@ -367,7 +367,7 @@ private:
   {
     tick_start();
 
-    if(stop_processing)
+    if(tick_skipped())
     {
       tick_clear();
       return;

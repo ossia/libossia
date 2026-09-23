@@ -484,7 +484,7 @@ private:
     float* buffer = nullptr;
 
     auto clt = self.m_stream.load();
-    if(self.stop_processing || !clt)
+    if(self.tick_skipped() || !clt)
     {
       self.tick_clear();
       return write_silence(stream, requested_bytes);
@@ -499,6 +499,7 @@ private:
         {
           // we're in huge trouble
           std::cerr << "no pa_stream_begin_write\n";
+          self.tick_end();
           return;
         }
 
@@ -542,6 +543,7 @@ private:
            res != 0)
         {
           // we're in huge trouble
+          self.tick_end();
           return;
         }
 

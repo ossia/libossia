@@ -22,7 +22,8 @@ class OSSIA_EXPORT audio_parameter : public ossia::net::parameter_base
 {
 
 public:
-  ossia::small_vector<std::span<float>, 8> audio;
+  static constexpr std::size_t inline_channels = 8;
+  ossia::small_vector<std::span<float>, inline_channels> audio;
 
   //! A parameter whose gain also applies to this one: /in/main for the
   //! inputs.
@@ -86,14 +87,45 @@ class OSSIA_EXPORT virtual_audio_parameter final : public audio_parameter
 public:
   virtual_audio_parameter(int num_channels, ossia::net::node_base& n);
 
-  void set_buffer_size(int bs)
+  //! Buffers for another channel count, made off the audio thread.
+  struct channels
   {
-    const auto chan = m_audio_data.size();
-    audio.resize(chan);
-    for(std::size_t i = 0; i < chan; i++)
+    std::vector<ossia::float_vector> data;
+    ossia::small_vector<std::span<float>, inline_channels> spans;
+
+    // The spans of a copy would be those of the original.
+    channels() = default;
+    channels(channels&&) noexcept = default;
+    channels& operator=(channels&&) noexcept = default;
+  };
+  [[nodiscard]] channels make_channels(int num_channels) const;
+  //! Takes buffers made by make_channels, between two ticks; `c` gets the
+  //! previous ones, to be freed off the audio thread.
+  void swap_channels(channels& c) noexcept
+  {
+    std::swap(m_audio_data, c.data);
+    std::swap(audio, c.spans);
+  }
+
+  //! Changes the channel count; only while the audio callback does not run.
+  void set_channels(int num_channels)
+  {
+    auto c = make_channels(num_channels);
+    swap_channels(c);
+  }
+
+  //! The buffers are made for the longest tick: only a longer one allocates.
+  void set_buffer_size(std::size_t bs)
+  {
+    for(std::size_t i = 0; i < m_audio_data.size(); i++)
     {
-      m_audio_data[i].resize(bs);
-      audio[i] = m_audio_data[i];
+      auto& chan = m_audio_data[i];
+      if(chan.size() < bs)
+        chan.resize(bs);
+      // What a longer buffer left there is not of this one.
+      if(const auto had = audio[i].size(); had < bs)
+        std::fill(chan.begin() + had, chan.begin() + bs, 0.f);
+      audio[i] = {chan.data(), bs};
     }
   }
 

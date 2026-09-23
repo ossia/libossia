@@ -126,7 +126,7 @@ private:
     // count we are given is the only thing we can trust.
     const int frames = bytes / int(sizeof(float) * out_chan);
 
-    if(self.stop_processing || frames <= 0)
+    if(self.tick_skipped() || frames <= 0)
     {
       self.tick_clear();
       memset(data, 0, bytes);

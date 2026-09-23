@@ -403,6 +403,12 @@ private:
 #endif
 
     auto& self = *static_cast<miniaudio_engine*>(pDevice->pUserData);
+#if !defined(__EMSCRIPTEN__)
+    // miniaudio runs nothing of ours on its thread before this callback (and
+    // CoreAudio's thread is not even miniaudio's). Output is pre-silenced.
+    if(ossia::warm_up_thread_allocator()) [[unlikely]]
+      return;
+#endif
     self.tick_start();
 #if !defined(__EMSCRIPTEN__)
     // Not on WASM: steady_clock is unavailable in an AudioWorklet, and a
@@ -411,17 +417,13 @@ private:
     self.m_last_callback.store(
         std::chrono::steady_clock::now().time_since_epoch().count(),
         std::memory_order_release);
-    // miniaudio runs nothing of ours on its thread before this callback (and
-    // CoreAudio's thread is not even miniaudio's). Output is pre-silenced.
-    if(ossia::warm_up_thread_allocator()) [[unlikely]]
-      return;
 #endif
     // Zero when the backend does not report it
     self.observed_sample_rate.store(
         self.m_hal->rate.load(std::memory_order_relaxed), std::memory_order_relaxed);
 
     // Output pre-silenced by miniaudio: nothing plays.
-    if(self.stop_processing || self.m_lost.load(std::memory_order_acquire)
+    if(self.tick_skipped() || self.m_lost.load(std::memory_order_acquire)
        || self.m_hal->dead.load(std::memory_order_acquire))
     {
       self.tick_clear();

@@ -311,7 +311,7 @@ private:
     self.tick_start();
     auto clt = self.m_stream.load();
 
-    if(self.stop_processing || !clt)
+    if(self.tick_skipped() || !clt)
     {
       self.tick_clear();
       return clearBuffers(((float**)output), nframes, self.effective_outputs);
