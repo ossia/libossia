@@ -885,6 +885,8 @@ struct OSSIA_EXPORT graph_base : graph_interface
     // auto& bench = *ossia::bench_ptr();
     // bench[n.get()];
 
+    reset_inlet_channels(*n);
+
     auto vtx = boost::add_vertex(n, m_graph);
     // m_nodes.insert({std::move(n), vtx});
     m_node_list.push_back(n.get());

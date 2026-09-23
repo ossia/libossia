@@ -356,6 +356,18 @@ private:
   // to ramp from for those only.
   std::size_t m_applied_channels{};
   bool m_pan_changed{};
+
+public:
+  //! How a signal narrower than upmix_channels is widened, before gain and
+  //! pan apply.
+  enum class upmix_mode : uint8_t
+  {
+    none,
+    repeat, //!< channel c takes input channel c modulo the input width
+    pad,    //!< silent channels are added
+  };
+  upmix_mode upmix{upmix_mode::none};
+  uint16_t upmix_channels{};
 };
 
 #if BOOST_VERSION >= 107200
