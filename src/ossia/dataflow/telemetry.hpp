@@ -36,11 +36,15 @@ struct OSSIA_EXPORT meter_levels
   //! Widest signal seen. 0 with ticks > 0: the tap ran and carried nothing.
   uint32_t channels{};
   std::array<float, max_meter_channels> peak{};
-  std::array<float, max_meter_channels> sum_squares{};
+  //! Per channel, over the frames that channel was there for.
+  std::array<double, max_meter_channels> sum_squares{};
+  std::array<uint64_t, max_meter_channels> channel_frames{};
   std::array<uint32_t, max_meter_channels / 32> clipped{};
 
   void clear() noexcept;
   void merge(const meter_levels& other) noexcept;
+  //! Copies what is in use of `other`: its channels, not the whole capacity.
+  void assign(const meter_levels& other) noexcept;
   void accumulate(const ossia::audio_vector& chans) noexcept;
   void accumulate(const float* const* chans, int count, std::size_t frames) noexcept;
 
@@ -86,6 +90,21 @@ struct bench_tap
   bench_levels pending;
 };
 
+//! Where something that runs in time is: written by the tick, the latest
+//! value wins.
+struct playhead_tap
+{
+  int64_t date{};
+  bool running{};
+};
+
+struct playhead_slot
+{
+  uint32_t generation{};
+  int64_t date{};
+  bool running{};
+};
+
 enum class tap_kind : uint8_t
 {
   none,
@@ -113,17 +132,18 @@ struct frame
   uint64_t frames{};
   //! Frames the slots cover: since the previous frame that was read.
   uint64_t window_frames{};
+  //! How long they last, in nanoseconds: the rate can change in between.
+  double window_ns{};
   int32_t sample_rate{};
   std::vector<meter_slot> meters;
   std::vector<bench_slot> benches;
+  std::vector<playhead_slot> playheads;
 
   //! Share of the real time a bench slot's node took to run, 1 being all of
   //! it.
   [[nodiscard]] double load(const bench_slot& b) const noexcept
   {
-    if(window_frames == 0 || sample_rate <= 0)
-      return 0.;
-    return double(b.levels.ns) * sample_rate / (1e9 * double(window_frames));
+    return window_ns > 0. ? double(b.levels.ns) / window_ns : 0.;
   }
 };
 
@@ -131,7 +151,9 @@ class OSSIA_EXPORT arena
 {
 public:
   //! Allocates everything the audio thread will ever touch.
-  explicit arena(std::size_t meter_capacity, std::size_t bench_capacity = 0);
+  explicit arena(
+      std::size_t meter_capacity, std::size_t bench_capacity = 0,
+      std::size_t playhead_capacity = 0);
   ~arena();
 
   arena(const arena&) = delete;
@@ -141,6 +163,10 @@ public:
   [[nodiscard]] std::size_t bench_capacity() const noexcept
   {
     return m_benchSources.size();
+  }
+  [[nodiscard]] std::size_t playhead_capacity() const noexcept
+  {
+    return m_playheadSources.size();
   }
 
   // Audio thread //
@@ -153,6 +179,10 @@ public:
   //! Same, for a timed node.
   void attach_bench(
       std::size_t index, uint32_t generation, std::shared_ptr<bench_tap>& tap) noexcept;
+  //! Same, for a playhead.
+  void attach_playhead(
+      std::size_t index, uint32_t generation,
+      std::shared_ptr<playhead_tap>& tap) noexcept;
 
   //! Feeds the hardware taps from the driver's buffers. Call after the mix.
   void accumulate_hardware(const ossia::audio_tick_state& st) noexcept;
@@ -176,6 +206,9 @@ public:
 
 private:
   void publish() noexcept;
+  //! Fills the buffer's write slot with what came since the previous
+  //! publication, plus what was not read yet if `with_unread`.
+  void stage(bool with_unread) noexcept;
 
   struct source
   {
@@ -190,13 +223,24 @@ private:
     uint32_t generation{};
   };
 
-  // Audio thread only.
+  // Audio thread only. What came since the previous publication, and what the
+  // interface has not read yet besides.
   std::vector<source> m_sources;
   std::vector<meter_slot> m_unread;
+  std::vector<meter_levels> m_delta;
   std::vector<bench_source> m_benchSources;
   std::vector<bench_slot> m_benchUnread;
+  std::vector<bench_levels> m_benchDelta;
+
+  struct playhead_source
+  {
+    std::shared_ptr<playhead_tap> tap;
+    uint32_t generation{};
+  };
+  std::vector<playhead_source> m_playheadSources;
   uint64_t m_unreadFrames{};
-  frame m_staging;
+  double m_unread_ns{};
+  double m_ns_since_publish{};
   uint64_t m_frames{};
   uint64_t m_frames_since_publish{};
   uint64_t m_seq{};

@@ -153,6 +153,16 @@ TEST_CASE("A signal that widens and narrows keeps its widest count", "[telemetry
   CHECK(f.slot().levels.peak[2] == Catch::Approx(0.3));
 }
 
+TEST_CASE("A channel that appears mid-way reads its own level", "[telemetry]")
+{
+  Fixture f;
+  f.tick(constant({0.5}));
+  f.tick(constant({0.5, 0.5}));
+  REQUIRE(f.a.consume());
+  CHECK(f.slot().levels.rms(0) == Catch::Approx(0.5));
+  CHECK(f.slot().levels.rms(1) == Catch::Approx(0.5));
+}
+
 TEST_CASE("A tap that did not run reads as not running", "[telemetry]")
 {
   Fixture f;
@@ -250,6 +260,37 @@ TEST_CASE("A timed node's share of the real time comes back", "[telemetry][bench
   CHECK(f.load(s) == Catch::Approx(0.5).epsilon(0.01));
 }
 
+TEST_CASE("The load follows the rate of each buffer", "[telemetry][bench]")
+{
+  arena a{0, 1};
+  a.set_publish_interval(1);
+  auto tap = std::make_shared<bench_tap>();
+  auto* t = tap.get();
+  a.attach_bench(0, 1, tap);
+
+  // 1 ms out of 10, twice
+  t->pending.add(1'000'000);
+  a.tick(480, 48000);
+  t->pending.add(1'000'000);
+  a.tick(960, 96000);
+  REQUIRE(a.consume());
+  CHECK(a.latest().load(a.latest().benches[0]) == Catch::Approx(0.1));
+}
+
+TEST_CASE("The level holds however long it is not read", "[telemetry]")
+{
+  using ossia::telemetry::meter_levels;
+  auto sum = std::make_unique<meter_levels>();
+  auto part = std::make_unique<meter_levels>();
+  sum->accumulate(constant({0.5}));
+  for(int i = 0; i < 40; i++)
+  {
+    part->assign(*sum);
+    sum->merge(*part);
+  }
+  CHECK(sum->rms(0) == Catch::Approx(0.5));
+}
+
 TEST_CASE("Time not read yet is folded into the next frame", "[telemetry][bench]")
 {
   arena a{0, 1};
@@ -267,4 +308,25 @@ TEST_CASE("Time not read yet is folded into the next frame", "[telemetry][bench]
   CHECK(a.latest().benches[0].levels.ns == 400);
   CHECK(a.latest().benches[0].levels.max_ns == 300);
   CHECK(a.latest().window_frames == 2 * frames);
+}
+
+TEST_CASE("A playhead publishes its latest position", "[telemetry][playhead]")
+{
+  arena a{0, 0, 2};
+  a.set_publish_interval(frames);
+  auto tap = std::make_shared<playhead_tap>();
+  auto* t = tap.get();
+  a.attach_playhead(1, 4, tap);
+
+  t->running = true;
+  t->date = 100;
+  t->date = 250;
+  a.tick(frames, 48000);
+
+  REQUIRE(a.consume());
+  const auto& p = a.latest().playheads[1];
+  CHECK(p.generation == 4);
+  CHECK(p.running);
+  CHECK(p.date == 250);
+  CHECK(!a.latest().playheads[0].running);
 }
