@@ -23,6 +23,16 @@ void for_each_inlet(const ossia::graph_node& node, Fin&& fin) noexcept
   }
 }
 
+//! A node is prepared for the default channels of its inlets. The first tick of
+//! new inlets has those of their sources only, as the next ones.
+inline void reset_inlet_channels(const ossia::graph_node& node) noexcept
+{
+  for_each_inlet(node, [](ossia::inlet& port) {
+    if(auto audio = port.target<ossia::audio_port>())
+      audio->set_channels(0);
+  });
+}
+
 template <typename Fin>
 bool any_of_inlet(const ossia::graph_node& node, Fin&& fin) noexcept
 {
