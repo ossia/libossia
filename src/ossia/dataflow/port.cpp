@@ -5,6 +5,7 @@
 #include <ossia/dataflow/dataflow.hpp>
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/port.hpp>
+#include <ossia/dataflow/telemetry.hpp>
 #include <ossia/math/safe_math.hpp>
 #include <ossia/network/value/destination.hpp>
 #include <ossia/protocols/midi/midi_parameter.hpp>
@@ -324,6 +325,8 @@ void audio_outlet::post_process()
     m_applied_gain = gain;
     m_applied_channels = 0;
     m_pan_changed = false;
+    if(meter)
+      meter->pending.accumulate(data.get());
     return;
   }
 
@@ -395,6 +398,9 @@ void audio_outlet::post_process()
   m_applied_gain = gain;
   if(after_end)
     gain = next;
+
+  if(meter)
+    meter->pending.accumulate(data.get());
 }
 
 midi_inlet::~midi_inlet() = default;
