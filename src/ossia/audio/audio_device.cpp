@@ -44,6 +44,8 @@ audio_device::audio_device(
   engine = std::unique_ptr<ossia::audio_engine>(make_audio_engine(
       default_protocol, name, default_in, default_out, ins, outs, rate, bs));
 
+  if(engine->effective_buffer_size > 0)
+    protocol.set_max_frames(engine->effective_buffer_size);
   protocol.setup_tree(engine->effective_inputs, engine->effective_outputs);
   m_bs = bs;
   m_sr = rate;

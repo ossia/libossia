@@ -446,7 +446,7 @@ private:
 
     const auto inputs = self.input_ports.size();
     const auto outputs = self.output_ports.size();
-    if(self.stop_processing)
+    if(self.tick_skipped())
     {
       self.tick_clear();
       return clear_buffers(self, nframes, outputs);

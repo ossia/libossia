@@ -85,7 +85,7 @@ public:
         }
         end = clk::now();
         tick_start();
-        if(stop_processing)
+        if(tick_skipped())
         {
           start = clk::now();
           tick_clear();
