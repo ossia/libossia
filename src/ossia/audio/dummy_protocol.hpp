@@ -12,21 +12,23 @@ class dummy_engine final : public audio_engine
 {
   int effective_sample_rate{}, effective_buffer_size{};
   std::atomic_bool m_active;
-  // Inputs that only ever hear silence, for what needs some to exist
-  std::vector<float> m_silence;
-  std::vector<float*> m_inputs;
 
 public:
-  dummy_engine(int rate, int bs, int inputs = 0)
+  //! Silent inputs and discarded outputs, so that a graph can be routed and
+  //! metered without a sound card.
+  dummy_engine(int rate, int bs, int inputs = 0, int outputs = 0)
   {
     effective_sample_rate = rate;
     effective_buffer_size = bs;
-    effective_inputs = std::max(0, inputs);
-    effective_outputs = 0;
+    effective_inputs = std::max(inputs, 0);
+    effective_outputs = std::max(outputs, 0);
 
-    m_silence.assign(std::size_t(effective_inputs) * std::max(bs, 1), 0.f);
-    for(int i = 0; i < effective_inputs; i++)
-      m_inputs.push_back(m_silence.data() + std::size_t(i) * std::max(bs, 1));
+    m_inputs.resize(effective_inputs, std::vector<float>(bs));
+    m_outputs.resize(effective_outputs, std::vector<float>(bs));
+    for(auto& c : m_inputs)
+      m_inputPtrs.push_back(c.data());
+    for(auto& c : m_outputs)
+      m_outputPtrs.push_back(c.data());
 
     setup_thread();
   }
@@ -102,12 +104,8 @@ public:
           samples = 0;
 
         ossia::audio_tick_state ts{
-            m_inputs.empty() ? nullptr : m_inputs.data(),
-            nullptr,
-            effective_inputs,
-            0,
-            (uint64_t)samples,
-            ns_total / 1e9};
+            m_inputPtrs.data(), m_outputPtrs.data(), effective_inputs,
+            effective_outputs, (uint64_t)samples,    ns_total / 1e9};
         audio_tick(ts);
 
         start = clk::now();
@@ -131,6 +129,10 @@ public:
   ~dummy_engine() override { stop(); }
 
 private:
+  std::vector<std::vector<float>> m_inputs;
+  std::vector<std::vector<float>> m_outputs;
+  std::vector<float*> m_inputPtrs;
+  std::vector<float*> m_outputPtrs;
   ossia::thread m_runThread;
 };
 }
