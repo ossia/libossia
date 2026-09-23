@@ -173,11 +173,28 @@ net::parameter_base& audio_parameter::set_bounding(bounding_mode)
 
 virtual_audio_parameter::virtual_audio_parameter(int num_channels, net::node_base& n)
     : audio_parameter{n}
-    , m_audio_data(num_channels)
 {
-  set_buffer_size(512);
+  set_channels(num_channels);
   auto& proto = static_cast<ossia::audio_protocol&>(n.get_device().get_protocol());
   proto.register_parameter(*this);
+}
+
+auto virtual_audio_parameter::make_channels(int num_channels) const -> channels
+{
+  auto& proto
+      = static_cast<ossia::audio_protocol&>(get_node().get_device().get_protocol());
+  const std::size_t n = std::max(num_channels, 0);
+  channels c;
+  c.data.resize(n);
+  // Always on the heap: swapping inline storage with it would allocate, on the
+  // audio thread.
+  c.spans.reserve(std::max(n, inline_channels + 1));
+  for(auto& d : c.data)
+  {
+    d.resize(proto.max_frames());
+    c.spans.push_back(d);
+  }
+  return c;
 }
 
 void virtual_audio_parameter::push_value(const audio_port& port)
@@ -222,6 +239,7 @@ mapped_audio_parameter::mapped_audio_parameter(
     , is_output{output}
 {
   stage = output ? gain_stage::push : gain_stage::pull;
+  audio.resize(mapping.size());
   auto& proto = static_cast<ossia::audio_protocol&>(n.get_device().get_protocol());
   proto.register_parameter(*this);
 }

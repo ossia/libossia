@@ -343,6 +343,43 @@ TEST_CASE("A playhead publishes its latest position", "[telemetry][playhead]")
   CHECK(!a.latest().playheads[0].running);
 }
 
+TEST_CASE("A virtual port meters what the graph writes to it", "[telemetry][audio]")
+{
+  ossia::audio_protocol* proto{};
+  ossia::net::generic_device dev{
+      [&] {
+    auto p = std::make_unique<ossia::audio_protocol>();
+    proto = p.get();
+    return p;
+  }(),
+      "audio"};
+  auto& node = ossia::net::create_node(dev.get_root_node(), "/bus");
+  node.set_parameter(std::make_unique<ossia::virtual_audio_parameter>(2, node));
+  auto& param = static_cast<ossia::virtual_audio_parameter&>(*node.get_parameter());
+  proto->setup_buffers(
+      {.inputs = nullptr, .outputs = nullptr, .n_in = 0, .n_out = 0, .frames = frames});
+
+  ossia::audio_port port;
+  port.set_channels(2);
+  port.channel(0).assign(frames, 0.5);
+  port.channel(1).assign(frames, -0.75);
+
+  // Nothing is metered without a tap.
+  param.push_value(port);
+
+  meter_tap tap;
+  param.meter = &tap;
+  param.push_value(port);
+  CHECK(tap.pending.ticks == 1);
+  CHECK(tap.pending.channels == 2);
+  CHECK(tap.pending.peak[0] == Catch::Approx(0.5));
+  CHECK(tap.pending.peak[1] == Catch::Approx(0.75));
+
+  param.meter = nullptr;
+  param.push_value(port);
+  CHECK(tap.pending.ticks == 1);
+}
+
 TEST_CASE("A virtual port does not meter earlier buffers again", "[telemetry][audio]")
 {
   ossia::audio_protocol* proto{};
@@ -393,6 +430,44 @@ TEST_CASE("A virtual port does not meter earlier buffers again", "[telemetry][au
   CHECK(tap.pending.is_clipped(0));
   CHECK(tap.pending.peak[1] == 0.f);
   CHECK(tap.pending.frames == frames);
+}
+
+TEST_CASE("A parameter not written to during a tick is not touched", "[telemetry][audio]")
+{
+  // The execution keeps an entry per parameter it ever wrote to; a parameter
+  // may be destroyed since, so only the ones written this tick are pushed.
+  ossia::audio_protocol* proto{};
+  ossia::net::generic_device dev{
+      [&] {
+    auto p = std::make_unique<ossia::audio_protocol>();
+    proto = p.get();
+    return p;
+  }(),
+      "audio"};
+  auto& node = ossia::net::create_node(dev.get_root_node(), "/bus");
+  node.set_parameter(std::make_unique<ossia::virtual_audio_parameter>(1, node));
+  auto& param = static_cast<ossia::virtual_audio_parameter&>(*node.get_parameter());
+  proto->setup_buffers(
+      {.inputs = nullptr, .outputs = nullptr, .n_in = 0, .n_out = 0, .frames = frames});
+
+  meter_tap tap;
+  param.meter = &tap;
+
+  ossia::execution_state st;
+  ossia::audio_port port;
+  port.set_channels(1);
+  port.channel(0).assign(frames, 0.5);
+  st.insert(param, port);
+  st.commit();
+  CHECK(tap.pending.ticks == 1);
+
+  st.commit();
+  CHECK(tap.pending.ticks == 1);
+
+  st.insert(param, port);
+  st.commit();
+  CHECK(tap.pending.ticks == 2);
+  param.meter = nullptr;
 }
 
 TEST_CASE("Nothing is lost while the interface reads as the audio runs", "[telemetry]")

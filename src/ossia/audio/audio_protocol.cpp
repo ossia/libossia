@@ -201,7 +201,7 @@ void audio_protocol::advance_tick(std::size_t count)
     }
   }
 
-  for(auto in : in_mappings)
+  for(auto in : (m_deferred ? m_live.in_mappings : in_mappings))
   {
     for(auto& chan : in->audio)
     {
@@ -223,7 +223,7 @@ void audio_protocol::advance_tick(std::size_t count)
     }
   }
 
-  for(auto out : out_mappings)
+  for(auto out : (m_deferred ? m_live.out_mappings : out_mappings))
   {
     for(auto& chan : out->audio)
     {
@@ -275,6 +275,16 @@ void audio_protocol::set_device(ossia::net::device_base& dev)
   m_dev = &dev;
 }
 
+namespace
+{
+template <typename T>
+void erase_one(std::vector<T*>& v, T* p)
+{
+  if(auto it = ossia::find(v, p); it != v.end())
+    v.erase(it);
+}
+}
+
 void audio_protocol::register_parameter(mapped_audio_parameter& p)
 {
   p.hardware_inputs = &audio_ins;
@@ -291,18 +301,9 @@ void audio_protocol::register_parameter(mapped_audio_parameter& p)
 
 void audio_protocol::unregister_parameter(mapped_audio_parameter& p)
 {
-  if(p.is_output)
-  {
-    auto it = ossia::find(out_mappings, &p);
-    if(it != out_mappings.end())
-      out_mappings.erase(it);
-  }
-  else
-  {
-    auto it = ossia::find(in_mappings, &p);
-    if(it != in_mappings.end())
-      in_mappings.erase(it);
-  }
+  // Wherever it is: its direction may have changed since it was registered.
+  erase_one(out_mappings, &p);
+  erase_one(in_mappings, &p);
 }
 
 void audio_protocol::register_parameter(virtual_audio_parameter& p)
@@ -312,9 +313,23 @@ void audio_protocol::register_parameter(virtual_audio_parameter& p)
 
 void audio_protocol::unregister_parameter(virtual_audio_parameter& p)
 {
-  auto it = ossia::find(virtaudio, &p);
-  if(it != virtaudio.end())
-    virtaudio.erase(it);
+  erase_one(virtaudio, &p);
+}
+
+void audio_protocol::defer_port_changes(bool b)
+{
+  m_deferred = b;
+  m_live = b ? current_ports() : ports{};
+}
+
+audio_protocol::ports audio_protocol::current_ports() const
+{
+  return {in_mappings, out_mappings, virtaudio};
+}
+
+void audio_protocol::swap_ports(ports& p) noexcept
+{
+  std::swap(m_live, p);
 }
 
 void audio_protocol::setup_buffers(ossia::audio_tick_state state)
@@ -328,10 +343,12 @@ void audio_protocol::setup_buffers(ossia::audio_tick_state state)
   const std::span<float>::size_type fc = state.frames;
   m_tick = state;
   m_tick_pos = 0;
+  if(fc > max_frames())
+    m_max_frames.store(fc, std::memory_order_relaxed);
   each_output_gain([&](audio_parameter& p, float gain) { p.m_sent.begin(gain, fc); });
 
   // Prepare virtual audio inputs
-  for(auto virt : virtaudio)
+  for(auto virt : (m_deferred ? m_live.virtaudio : virtaudio))
   {
     virt->set_buffer_size(state.frames);
   }
@@ -343,7 +360,7 @@ void audio_protocol::setup_buffers(ossia::audio_tick_state state)
     audio_ins[i]->audio[0] = {state.inputs[i], fc};
   }
 
-  for(auto mapped : in_mappings)
+  for(auto mapped : (m_deferred ? m_live.in_mappings : in_mappings))
   {
     mapped->audio.resize(mapped->mapping.size());
     for(std::size_t i = 0; i < mapped->mapping.size(); i++)
@@ -371,7 +388,7 @@ void audio_protocol::setup_buffers(ossia::audio_tick_state state)
     audio_outs[i]->audio[0] = {state.outputs[i], fc};
   }
 
-  for(auto mapped : out_mappings)
+  for(auto mapped : (m_deferred ? m_live.out_mappings : out_mappings))
   {
     mapped->audio.resize(mapped->mapping.size());
     for(std::size_t i = 0; i < mapped->mapping.size(); i++)

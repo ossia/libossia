@@ -668,7 +668,7 @@ public:
 
     const auto inputs = input_ports.size();
     const auto outputs = output_ports.size();
-    if (stop_processing)
+    if (tick_skipped())
     {
       tick_clear();
       clear_buffers(*this, nframes, outputs);
