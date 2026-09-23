@@ -529,6 +529,7 @@ void execution_state::init_midi_timings()
 
 void execution_state::begin_tick()
 {
+  tick_index++;
   // Before anything reads the MIDI streams: those of the devices removed
   // since may be destroyed already.
   apply_device_changes();

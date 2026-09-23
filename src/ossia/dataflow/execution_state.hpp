@@ -128,6 +128,7 @@ struct OSSIA_EXPORT execution_state : public Nano::Observer
   double modelToSamplesRatio{1.};
   double samplesToModelRatio{1.};
   int64_t samples_since_start{};
+  uint64_t tick_index{};
   double start_date{}; // in ns, for vst
   double cur_date{};
 
