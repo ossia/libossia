@@ -3,16 +3,22 @@
 
 #include <ossia/detail/config.hpp>
 
+#include <ossia/audio/audio_parameter.hpp>
+#include <ossia/audio/audio_protocol.hpp>
+#include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/port.hpp>
 #include <ossia/dataflow/telemetry.hpp>
+#include <ossia/network/generic/generic_device.hpp>
 #include <ossia/math/safe_math.hpp>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <atomic>
 #include <limits>
 #include <memory>
+#include <thread>
 
 using namespace ossia::telemetry;
 
@@ -329,4 +335,98 @@ TEST_CASE("A playhead publishes its latest position", "[telemetry][playhead]")
   CHECK(p.running);
   CHECK(p.date == 250);
   CHECK(!a.latest().playheads[0].running);
+}
+
+TEST_CASE("A virtual port does not meter earlier buffers again", "[telemetry][audio]")
+{
+  ossia::audio_protocol* proto{};
+  ossia::net::generic_device dev{
+      [&] {
+    auto p = std::make_unique<ossia::audio_protocol>();
+    proto = p.get();
+    return p;
+  }(),
+      "audio"};
+  auto& node = ossia::net::create_node(dev.get_root_node(), "/bus");
+  node.set_parameter(std::make_unique<ossia::virtual_audio_parameter>(2, node));
+  auto& param = static_cast<ossia::virtual_audio_parameter&>(*node.get_parameter());
+  const ossia::audio_tick_state st{
+      .inputs = nullptr, .outputs = nullptr, .n_in = 0, .n_out = 0, .frames = frames};
+  meter_tap tap;
+  param.meter = &tap;
+
+  ossia::audio_port port;
+  auto tick = [&](std::initializer_list<double> levels) {
+    port.set_channels(levels.size());
+    for(std::size_t c = 0; double level : levels)
+      port.channel(c++).assign(frames, level);
+    tap.pending.clear();
+    proto->setup_buffers(st);
+    param.push_value(port);
+  };
+
+  tick({1.5, 1.5});
+  CHECK(tap.pending.peak[1] == Catch::Approx(1.5));
+  tick({});
+  CHECK(tap.pending.ticks == 1);
+  CHECK(tap.pending.peak[0] == 0.f);
+  CHECK(tap.pending.peak[1] == 0.f);
+  tick({1., 1.});
+  tick({0.25});
+  CHECK(tap.pending.peak[0] == Catch::Approx(0.25));
+  CHECK(tap.pending.peak[1] == 0.f);
+
+  // What the graph mixed for a mono source: the second channel is empty
+  port.set_channels(2);
+  port.channel(0).assign(frames, 1.5);
+  port.channel(1).clear();
+  tap.pending.clear();
+  proto->setup_buffers(st);
+  param.push_value(port);
+  CHECK(tap.pending.peak[0] == Catch::Approx(1.5));
+  CHECK(tap.pending.is_clipped(0));
+  CHECK(tap.pending.peak[1] == 0.f);
+  CHECK(tap.pending.frames == frames);
+}
+
+TEST_CASE("Nothing is lost while the interface reads as the audio runs", "[telemetry]")
+{
+  constexpr uint64_t N = 200'000;
+  arena a{4, 1};
+  a.set_publish_interval(frames);
+  auto meter = std::make_shared<meter_tap>();
+  auto* m = meter.get();
+  a.attach(1, 7, tap_kind::node, meter);
+  auto bench = std::make_shared<bench_tap>();
+  auto* b = bench.get();
+  a.attach_bench(0, 3, bench);
+
+  std::atomic_bool done{};
+  std::thread audio{[&] {
+    const auto signal = constant({0.5});
+    for(uint64_t i = 0; i < N; i++)
+    {
+      m->pending.accumulate(signal);
+      b->pending.add(1);
+      a.tick(frames, 48000);
+    }
+    done = true;
+  }};
+
+  uint64_t ticks{}, window{}, ns{};
+  auto read = [&] {
+    if(!a.consume())
+      return;
+    ticks += a.latest().meters[1].levels.ticks;
+    ns += a.latest().benches[0].levels.ns;
+    window += a.latest().window_frames;
+  };
+  while(!done)
+    read();
+  audio.join();
+  read();
+
+  CHECK(ticks == N);
+  CHECK(ns == N);
+  CHECK(window == N * frames);
 }

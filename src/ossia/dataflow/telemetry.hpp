@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 /**
@@ -47,6 +48,8 @@ struct OSSIA_EXPORT meter_levels
   void assign(const meter_levels& other) noexcept;
   void accumulate(const ossia::audio_vector& chans) noexcept;
   void accumulate(const float* const* chans, int count, std::size_t frames) noexcept;
+  //! Each with its own length.
+  void accumulate(std::span<const std::span<const float>> chans) noexcept;
 
   [[nodiscard]] bool is_clipped(std::size_t chan) const noexcept
   {

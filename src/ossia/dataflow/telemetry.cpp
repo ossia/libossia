@@ -91,17 +91,30 @@ void accumulate_channel(
 }
 }
 
+namespace
+{
+void accumulate_all(meter_levels& m, const auto& chans) noexcept
+{
+  grow_to(m, chans.size());
+  std::size_t n = 0;
+  for(std::size_t c = 0; c < m.channels && c < chans.size(); c++)
+  {
+    accumulate_channel(m, c, chans[c].data(), chans[c].size());
+    n = std::max(n, std::size_t(chans[c].size()));
+  }
+  m.ticks++;
+  m.frames += n;
+}
+}
+
 void meter_levels::accumulate(const ossia::audio_vector& chans) noexcept
 {
-  grow_to(*this, chans.size());
-  std::size_t n = 0;
-  for(std::size_t c = 0; c < channels && c < chans.size(); c++)
-  {
-    accumulate_channel(*this, c, chans[c].data(), chans[c].size());
-    n = std::max(n, chans[c].size());
-  }
-  ticks++;
-  frames += n;
+  accumulate_all(*this, chans);
+}
+
+void meter_levels::accumulate(std::span<const std::span<const float>> chans) noexcept
+{
+  accumulate_all(*this, chans);
 }
 
 void meter_levels::accumulate(

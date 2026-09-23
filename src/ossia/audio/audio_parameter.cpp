@@ -3,9 +3,13 @@
 #include "audio_protocol.hpp"
 
 #include <ossia/dataflow/execution_state.hpp>
+#include <ossia/dataflow/telemetry.hpp>
 #include <ossia/detail/math.hpp>
+#include <ossia/detail/small_vector.hpp>
 #include <ossia/math/safe_math.hpp>
 #include <ossia/network/common/complex_type.hpp>
+
+#include <utility>
 
 namespace ossia
 {
@@ -190,6 +194,17 @@ void virtual_audio_parameter::push_value(const audio_port& port)
       // Important: here we must not mix
       dst[i] = float(src[i] * g);
     }
+  }
+
+  if(auto m = meter.load(std::memory_order_acquire))
+  {
+    // Only what was written now: the rest is from earlier buffers.
+    constexpr auto max = ossia::telemetry::max_meter_channels;
+    ossia::static_vector<std::span<const float>, max> written;
+    for(std::size_t chan = 0, n = std::min(min_chan, max); chan < n; chan++)
+      written.push_back(
+          audio[chan].first(std::min(port.channel(chan).size(), audio[chan].size())));
+    m->pending.accumulate(std::span{std::as_const(written)});
   }
 }
 
