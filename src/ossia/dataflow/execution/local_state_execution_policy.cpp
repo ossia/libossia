@@ -245,7 +245,11 @@ void local_state_execution_policy::insert(
 {
 #if defined(OSSIA_PROTOCOL_AUDIO)
   OSSIA_EXEC_STATE_LOCK_WRITE(*this);
-  mix(v.get(), m_audioState[&param].get());
+  auto [it, inserted] = m_audioState.try_emplace(&param);
+  // It has the channels of what is written, not the default ones.
+  if(inserted)
+    it->second.set_channels(0);
+  mix(v.get(), it->second.get());
 #endif
 }
 
