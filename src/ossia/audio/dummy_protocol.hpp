@@ -1,31 +1,36 @@
 #pragma once
 #include <ossia/audio/audio_engine.hpp>
+#include <ossia/detail/pod_vector.hpp>
 #include <ossia/detail/thread.hpp>
 
 #include <algorithm>
 #include <thread>
-#include <vector>
 
 namespace ossia
 {
 class dummy_engine final : public audio_engine
 {
   std::atomic_bool m_active;
-  // Inputs that only ever hear silence, for what needs some to exist
-  std::vector<float> m_silence;
-  std::vector<float*> m_inputs;
 
 public:
-  dummy_engine(int rate, int bs, int inputs = 0)
+  //! Silent inputs and discarded outputs, so that a graph can be routed and
+  //! metered without a sound card.
+  dummy_engine(int rate, int bs, int inputs = 0, int outputs = 0)
   {
     effective_sample_rate = rate;
     effective_buffer_size = bs;
-    effective_inputs = std::max(0, inputs);
-    effective_outputs = 0;
+    effective_inputs = std::max(inputs, 0);
+    effective_outputs = std::max(outputs, 0);
 
-    m_silence.assign(std::size_t(effective_inputs) * std::max(bs, 1), 0.f);
-    for(int i = 0; i < effective_inputs; i++)
-      m_inputs.push_back(m_silence.data() + std::size_t(i) * std::max(bs, 1));
+    const std::size_t frames = std::max(bs, 1);
+    m_samples.resize(frames * (effective_inputs + effective_outputs), 0.f);
+    m_inputs.reserve(effective_inputs);
+    m_outputs.reserve(effective_outputs);
+    float* channel = m_samples.data();
+    for(int i = 0; i < effective_inputs; i++, channel += frames)
+      m_inputs.push_back(channel);
+    for(int i = 0; i < effective_outputs; i++, channel += frames)
+      m_outputs.push_back(channel);
 
     setup_thread();
   }
@@ -102,12 +107,8 @@ public:
           samples = 0;
 
         ossia::audio_tick_state ts{
-            m_inputs.empty() ? nullptr : m_inputs.data(),
-            nullptr,
-            effective_inputs,
-            0,
-            (uint64_t)samples,
-            ns_total / 1e9};
+            m_inputs.data(),   m_outputs.data(),  effective_inputs,
+            effective_outputs, (uint64_t)samples, ns_total / 1e9};
         audio_tick(ts);
 
         start = clk::now();
@@ -131,6 +132,10 @@ public:
   ~dummy_engine() override { stop(); }
 
 private:
+  //! The channels one after the other, the inputs first
+  ossia::float_vector m_samples;
+  ossia::pod_vector<float*> m_inputs;
+  ossia::pod_vector<float*> m_outputs;
   ossia::thread m_runThread;
 };
 }
