@@ -820,6 +820,7 @@ set(OSSIA_DATAFLOW_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_parameter.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_protocol.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_tick.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/gain_ramp.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/chunks/wire.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/chunks/wav.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/chunks/aiff.h"

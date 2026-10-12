@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ossia/audio/gain_ramp.hpp>
 #include <ossia/dataflow/audio_port.hpp>
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/pod_vector.hpp>
@@ -8,6 +9,7 @@
 #include <ossia/network/value/value.hpp>
 
 #include <atomic>
+#include <vector>
 
 namespace ossia
 {
@@ -17,17 +19,22 @@ class OSSIA_EXPORT audio_parameter : public ossia::net::parameter_base
 public:
   ossia::small_vector<std::span<float>, 8> audio;
 
+  //! A parameter whose gain also applies to this one: /in/main for the
+  //! inputs.
+  const audio_parameter* upstream{};
+
+  const std::vector<audio_parameter*>* hardware_inputs{};
+
   //! Where gain() is applied, so that it is applied exactly once.
   enum class gain_stage : uint8_t
   {
     push,     //!< on what the graph writes (outputs, virtual ports)
     pull,     //!< on what the graph reads (inputs)
-    external, //!< by whoever owns the buffers, after the sum (/out/main)
+    external, //!< by whoever owns the buffers, after the sum (/out/main, /out/N)
   } stage{gain_stage::push};
 
-  //! A parameter whose gain also applies to this one: /in/main for the
-  //! inputs.
-  const audio_parameter* upstream{};
+  [[nodiscard]] virtual int hardware_channel(std::size_t chan) const noexcept;
+  [[nodiscard]] double read_gain(std::size_t chan) const noexcept;
 
   explicit audio_parameter(ossia::net::node_base& n);
 
@@ -59,7 +66,11 @@ public:
   net::parameter_base& set_bounding(bounding_mode) override;
 
 protected:
+  friend class audio_protocol;
   std::atomic<float> m_gain{1.f};
+  //! What the outputs of the card get: for /out/N, with the gain of /out/main.
+  //! Two ramps would let some sound through when a mute goes from one to the other.
+  gain_ramp m_sent;
 };
 
 class OSSIA_EXPORT virtual_audio_parameter final : public audio_parameter
@@ -93,6 +104,8 @@ public:
   audio_mapping mapping;
   bool is_output{false};
   mapped_audio_parameter(bool output, audio_mapping m, ossia::net::node_base& n);
+
+  [[nodiscard]] int hardware_channel(std::size_t chan) const noexcept override;
 
   virtual ~mapped_audio_parameter();
 };

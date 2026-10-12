@@ -1,5 +1,6 @@
 #pragma once
 #include <ossia/audio/audio_tick.hpp>
+#include <ossia/detail/pod_vector.hpp>
 #include <ossia/network/base/protocol.hpp>
 #include <ossia/network/generic/generic_device.hpp>
 
@@ -24,13 +25,18 @@ public:
   // Drops every span pointing into the driver's buffers.
   void clear_buffers() noexcept;
 
-  // Scales every hardware output by the gain of /out/main, once the whole
-  // tick has been summed into them: /out/main is the master, whichever address
-  // a signal was sent to. A gain change ramps over the buffer.
+  // Scales every hardware output by the gain of /out/main and of its /out/N,
+  // once the whole tick has been summed into them: /out/main is the master and
+  // /out/N the channel, whichever address a signal was sent to. A gain change
+  // ramps over the buffer, or over the part it was made in when the buffer is
+  // played in several, that advance_tick ends.
   void apply_main_gain(const audio_tick_state& state) noexcept;
-  //! The next apply_main_gain starts at the gain of /out/main instead of
+  //! The next apply_main_gain starts at the gains of /out/main and /out/N instead of
   //! ramping from the one of its previous call, which may be long ago.
-  void reset_main_gain_ramp() noexcept { m_main_gain_reset = true; }
+  void reset_main_gain_ramp() noexcept
+  {
+    m_main_gain_reset.store(true, std::memory_order_relaxed);
+  }
 
   bool pull(ossia::net::parameter_base&) override;
   bool push(const ossia::net::parameter_base&, const ossia::value& v) override;
@@ -61,7 +67,14 @@ protected:
   ossia::net::device_base* m_dev{};
 
 private:
-  float m_main_gain{1.f};
+  template <typename F>
+  void each_output_gain(F f) noexcept;
+  void scale_outputs(
+      const audio_tick_state& state, std::size_t from, std::size_t count) noexcept;
+
+  // What the card gave for the tick, and how much of it is played already.
+  audio_tick_state m_tick;
+  std::size_t m_tick_pos{};
   std::atomic_bool m_main_gain_reset{true};
 };
 

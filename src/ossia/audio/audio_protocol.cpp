@@ -3,6 +3,8 @@
 #include <ossia/network/base/device.hpp>
 #include <ossia/network/base/node_functions.hpp>
 
+#include <utility>
+
 namespace ossia
 {
 audio_protocol::audio_protocol()
@@ -14,6 +16,9 @@ audio_protocol::~audio_protocol() = default;
 
 void audio_protocol::clear_buffers() noexcept
 {
+  m_tick = {};
+  m_tick_pos = 0;
+
   auto clear = [](ossia::audio_parameter* p) {
     if(p)
       for(auto& chan : p->audio)
@@ -66,7 +71,10 @@ void audio_protocol::setup_tree(int inputs, int outputs)
   {
     audio_outs.push_back(ossia::net::find_parameter_or_create_node<ossia::audio_parameter>(
         root, "/out/" + std::to_string(i + 1)));
+    audio_outs.back()->stage = audio_parameter::gain_stage::external;
   }
+  reset_main_gain_ramp();
+  main_audio_in->hardware_inputs = &audio_ins;
 
   main_audio_in->audio.resize(inputs);
   for(int i = 0; i < inputs; i++)
@@ -75,7 +83,12 @@ void audio_protocol::setup_tree(int inputs, int outputs)
   }
 
   for(auto p : in_mappings)
+  {
     p->upstream = main_audio_in;
+    p->hardware_inputs = &audio_ins;
+  }
+  for(auto p : out_mappings)
+    p->hardware_inputs = &audio_ins;
 
   main_audio_out->audio.resize(outputs);
   for(int i = 0; i < outputs; i++)
@@ -84,44 +97,78 @@ void audio_protocol::setup_tree(int inputs, int outputs)
   }
 }
 
-void audio_protocol::apply_main_gain(const audio_tick_state& state) noexcept
+namespace
 {
-  const float target = main_audio_out ? main_audio_out->gain() : 1.f;
-  if(m_main_gain_reset.exchange(false, std::memory_order_relaxed))
-    m_main_gain = target;
-  const float start = m_main_gain;
-  m_main_gain = target;
-
-  const auto frames = state.frames;
-  if(frames == 0)
-    return;
-
+void scale(float* out, std::size_t frames, float start, float target) noexcept
+{
   if(start == target)
   {
     if(target == 1.f)
       return;
-
-    for(int c = 0; c < state.n_out; c++)
-    {
-      float* out = state.outputs[c];
-      for(std::size_t i = 0; i < frames; i++)
-        out[i] *= target;
-    }
+    for(std::size_t i = 0; i < frames; i++)
+      out[i] *= target;
   }
   else
   {
     const float step = (target - start) / float(frames);
-    for(int c = 0; c < state.n_out; c++)
-    {
-      float* out = state.outputs[c];
-      for(std::size_t i = 0; i < frames; i++)
-        out[i] *= start + step * float(i + 1);
-    }
+    for(std::size_t i = 0; i < frames; i++)
+      out[i] *= start + step * float(i + 1);
   }
+}
+}
+
+void audio_protocol::apply_main_gain(const audio_tick_state& state) noexcept
+{
+  const std::size_t from = std::exchange(m_tick_pos, 0);
+  m_tick = {};
+  if(from < state.frames)
+    scale_outputs(state, from, state.frames - from);
+}
+
+template <typename F>
+void audio_protocol::each_output_gain(F f) noexcept
+{
+  const float main = main_audio_out ? main_audio_out->gain() : 1.f;
+  if(main_audio_out)
+    f(*main_audio_out, main);
+  for(auto out : audio_outs)
+    f(*out, main * out->gain());
+}
+
+void audio_protocol::scale_outputs(
+    const audio_tick_state& state, std::size_t from, std::size_t count) noexcept
+{
+  if(count == 0)
+    return;
+  const bool reset = m_main_gain_reset.exchange(false, std::memory_order_relaxed);
+  // Read here rather than at the start of the tick: what the graph did to the
+  // gain during this part applies to it.
+  each_output_gain([&](audio_parameter& p, float gain) {
+    p.m_sent.jump |= reset;
+    p.m_sent.set(gain, count);
+  });
+
+  for(int c = 0; c < state.n_out; c++)
+  {
+    const auto* out = ossia::valid_index(c, audio_outs) ? audio_outs[c] : main_audio_out;
+    if(out)
+      scale(state.outputs[c] + from, count, out->m_sent.from, out->m_sent.after(count));
+  }
+
+  each_output_gain([&](audio_parameter& p, float) { p.m_sent.advance(count); });
 }
 
 void audio_protocol::advance_tick(std::size_t count)
 {
+  // This part of the buffer is complete: it gets the gains it ended with, that
+  // the next parts can change.
+  if(m_tick_pos < m_tick.frames)
+  {
+    count = std::min(count, std::size_t(m_tick.frames - m_tick_pos));
+    scale_outputs(m_tick, m_tick_pos, count);
+    m_tick_pos += count;
+  }
+
   if(main_audio_in)
   {
     for(auto& chan : main_audio_in->audio)
@@ -230,6 +277,7 @@ void audio_protocol::set_device(ossia::net::device_base& dev)
 
 void audio_protocol::register_parameter(mapped_audio_parameter& p)
 {
+  p.hardware_inputs = &audio_ins;
   if(p.is_output)
   {
     out_mappings.push_back(&p);
@@ -278,6 +326,9 @@ void audio_protocol::setup_buffers(ossia::audio_tick_state state)
 
   // using idx_t = std::span<float>::index_type;
   const std::span<float>::size_type fc = state.frames;
+  m_tick = state;
+  m_tick_pos = 0;
+  each_output_gain([&](audio_parameter& p, float gain) { p.m_sent.begin(gain, fc); });
 
   // Prepare virtual audio inputs
   for(auto virt : virtaudio)
