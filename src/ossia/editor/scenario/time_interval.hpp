@@ -252,6 +252,14 @@ public:
 
   bool graphal{};
 
+  //! In a scenario playing its exclusive groups, starting this interval stops
+  //! the running ones of the same group. -1: in no group.
+  int exclusive_group{-1};
+
+  //! How many times the interval started since the last reset_runs().
+  int64_t runs() const noexcept { return m_runs; }
+  void reset_runs() noexcept { m_runs = 0; }
+
 private:
   time_interval(const time_interval&) = delete;
   time_interval(time_interval&&) = delete;
@@ -294,6 +302,7 @@ private:
 
   time_value m_date{};
   time_value m_offset{}; /// the date the clock will run from
+  int64_t m_runs{};
 
   time_value m_tick_offset{}; /// offset in the current tick
 

@@ -501,6 +501,8 @@ void time_interval::start()
   if(m_nominal <= m_offset)
     return stop();
 
+  m_runs++;
+
   // start all time processes
   for(const auto& timeProcess : get_time_processes())
   {
