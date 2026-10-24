@@ -133,6 +133,9 @@ public:
    */
   void set_loop_duration(time_value v);
 
+  [[nodiscard]] bool loops() const noexcept { return m_loops; }
+  [[nodiscard]] time_value loop_duration() const noexcept { return m_loop_duration; }
+
 protected:
   //! Reimplement this to have a special behaviour on mute
   virtual void mute_impl(bool);
@@ -162,6 +165,10 @@ class looping_process : public time_process
 {
 public:
   using time_process::time_process;
+  //! When a loop wraps: by default, the same as a seek to the loop's start.
+  //! A process with state of its own that a wrap must keep overrides it.
+  void loop_impl(ossia::time_value date) { static_cast<T*>(this)->transport_impl(date); }
+
   void state(const ossia::token_request& tok) override
   {
     if(!this->m_loops)
@@ -176,7 +183,7 @@ public:
       tok.loop(
           this->m_start_offset, this->m_loop_duration,
           [this](const token_request& tr) { state_from_zero(tr); },
-          [this](const time_value& t) { static_cast<T*>(this)->transport_impl(t); });
+          [this](const time_value& t) { static_cast<T*>(this)->loop_impl(t); });
     }
   }
 

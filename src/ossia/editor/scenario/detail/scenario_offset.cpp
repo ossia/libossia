@@ -120,11 +120,28 @@ void process_offset(
     }
   }
 }
-static void stop_no_longer_running(const interval_set& before, const interval_set& after)
+void scenario::stop_no_longer_running(
+    const interval_set& before, const interval_set& after)
 {
   for(time_interval* itv : before)
+  {
     if(after.find(itv) == after.end())
+    {
+      if(itv->running())
+        record(*itv, scenario_execution_event::stopped);
       itv->stop();
+    }
+  }
+  for(time_interval* itv : after)
+    if(before.find(itv) == before.end())
+      record(*itv, scenario_execution_event::started);
+}
+
+void scenario::loop_impl(ossia::time_value offset)
+{
+  m_looping = true;
+  transport_impl(offset);
+  m_looping = false;
 }
 
 void scenario::transport_impl(ossia::time_value offset)
@@ -359,14 +376,20 @@ void scenario::offset_impl(ossia::time_value offset)
 void scenario::prepare_offset()
 {
   // The offset recomputes all of this from the new date: clear what the
-  // execution or a previous offset left.
+  // execution or a previous offset left. A pending finish goes first, so
+  // that the durations saved for the offset are the interval's own.
+  while(!m_finishing.empty())
+    restore_finished(*m_finishing.begin()->first);
   restore_durations();
   for(const auto& node : m_nodes)
     node->reset();
 
   m_runningIntervals.clear();
-  m_itv_to_start.clear();
-  m_itv_to_stop.clear();
+  if(!m_looping)
+  {
+    m_itv_to_start.clear();
+    m_itv_to_stop.clear();
+  }
   m_pendingEvents.clear();
   m_maxReachedEvents.clear();
   m_overticks.clear();

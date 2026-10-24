@@ -45,13 +45,21 @@ void scenario::make_happen(
 {
   event.m_status = time_event::status::HAPPENED;
 
+  const auto into = tick_offset - tok.offset;
   // stop previous TimeIntervals
+  bool through_graphal = false;
   for(const std::shared_ptr<ossia::time_interval>& timeInterval :
       event.previous_time_intervals())
   {
+    if(timeInterval->running())
+    {
+      record(*timeInterval, scenario_execution_event::ended, into);
+      through_graphal |= timeInterval->graphal;
+    }
     timeInterval->stop();
     mark_end_discontinuous{}(*timeInterval);
     stopped.erase(timeInterval.get());
+    restore_finished(*timeInterval);
   }
 
   event.tick(0_tv, tick_offset, tok.speed);
@@ -62,8 +70,15 @@ void scenario::make_happen(
   {
     timeInterval->set_parent_speed(tok.speed);
     timeInterval->start();
-    // timeInterval->tick_current(tick_offset, tok);
     mark_start_discontinuous{}(*timeInterval);
+    record(
+        *timeInterval,
+        through_graphal ? scenario_execution_event::looped
+                        : scenario_execution_event::started,
+        into);
+    if(m_mode == scenario_execution_mode::exclusive_groups
+       && timeInterval->exclusive_group >= 0)
+      m_cascade_group_starts.emplace_back(timeInterval.get(), into);
 
     started.insert(timeInterval.get());
   }
@@ -93,6 +108,7 @@ void scenario::make_dispose(time_event& event, interval_set& stopped)
     timeInterval->stop();
     mark_end_discontinuous{}(*timeInterval);
     stopped.erase(timeInterval.get());
+    restore_finished(*timeInterval);
   }
 
   // dispose next TimeIntervals end event if everything is disposed before
@@ -312,9 +328,15 @@ void scenario::run_interval(
   }
 }
 
-void scenario::stop_interval(time_interval& itv)
+void scenario::stop_interval(time_interval& itv, ossia::time_value into)
 {
+  if(itv.running())
+  {
+    record(itv, scenario_execution_event::stopped, into);
+    mark_end_discontinuous{}(itv);
+  }
   itv.stop();
+  restore_finished(itv);
 
   m_runningIntervals.erase(&itv);
   m_itv_end_map.erase(&itv);
@@ -325,6 +347,14 @@ void scenario::state_impl(const ossia::token_request& tk)
 #if defined(OSSIA_SCENARIO_DATAFLOW)
   node->request(tk);
 #endif
+  if(m_record_events)
+  {
+    ++m_event_tick;
+    if(m_retain_ticks > 0)
+      std::erase_if(m_events, [this](const scenario_execution_event& e) {
+        return e.tick + m_retain_ticks <= m_event_tick;
+      });
+  }
   // ossia::logger().info("scenario::state starts");
   // if (date != m_lastDate)
   {
@@ -419,6 +449,50 @@ void scenario::state_impl(const ossia::token_request& tk)
     };
     ossia::small_vector<late_start, 2> late_starts;
 
+    // When in this tick a request falls: a date of the scenario, else the next
+    // point of its musical grid (the start of the tick for a ratio of 0).
+    const auto when = [&](const quantized_interval& q) -> std::optional<time_value> {
+      if(!q.date.infinite())
+      {
+        if(q.date >= tk.date)
+          return std::nullopt;
+        return q.date > tk.prev_date ? q.date - tk.prev_date : 0_tv;
+      }
+      if(auto date = tk.get_quantification_date(q.quantization_ratio))
+        return *date - tk.prev_date;
+      return std::nullopt;
+    };
+
+    // In exclusive groups, what starts `itv` stops the other running members
+    // of its group, at the same point.
+    const auto stop_group_of = [&](time_interval& itv, ossia::time_value into) {
+      if(m_mode != scenario_execution_mode::exclusive_groups || itv.exclusive_group < 0)
+        return;
+      for(auto running : m_runningIntervals)
+        if(running != &itv && running->exclusive_group == itv.exclusive_group)
+          play_until(*running, into);
+      // Members launched earlier in this tick have not played yet.
+      for(auto it = late_starts.begin(); it != late_starts.end();)
+      {
+        if(it->interval != &itv && it->interval->exclusive_group == itv.exclusive_group)
+        {
+          stop_interval(*it->interval, into);
+          it = late_starts.erase(it);
+        }
+        else
+          ++it;
+      }
+      stop_group_members(itv, into);
+    };
+    // The intervals a sync starts when it fires.
+    const auto next_of = [](time_sync& sync) {
+      ossia::small_vector<time_interval*, 4> res;
+      for(auto& ev : sync.get_time_events())
+        for(auto& itv : ev->next_time_intervals())
+          res.push_back(itv.get());
+      return res;
+    };
+
     for(auto& n : m_rootNodes)
     {
       if(!n->is_observing_expression())
@@ -432,8 +506,15 @@ void scenario::state_impl(const ossia::token_request& tk)
       }
 
       // Manual request (user clicked on the trigger)
-      if(!n->trigger_request || m_waitingNodes.find(n) != m_waitingNodes.end())
+      if(!n->trigger_request)
         continue;
+      // Already waiting: the request is for it, even after a reset of its
+      // component (by an exclusive group) put it back to not evaluating.
+      if(m_waitingNodes.find(n) != m_waitingNodes.end())
+      {
+        n->m_evaluating = true;
+        continue;
+      }
 
       const auto playing = running_in(component_of(*n), true);
       if(playing.empty())
@@ -490,6 +571,8 @@ void scenario::state_impl(const ossia::token_request& tk)
           if(m_exclusive)
             for(auto other : running_in(component_of(*n), false))
               play_until(*other, into);
+          for(auto itv : next_of(*n))
+            stop_group_of(*itv, into);
           m_pendingEvents.clear();
           res = process_this(
               *n, m_pendingEvents, m_maxReachedEvents, started, m_runningIntervals,
@@ -497,6 +580,9 @@ void scenario::state_impl(const ossia::token_request& tk)
         }
       }
 
+      if(res == sync_status::DONE && into <= 0_tv)
+        for(auto itv : started)
+          stop_group_of(*itv, 0_tv);
       for(auto itv : started)
       {
         if(res == sync_status::DONE && into > 0_tv)
@@ -522,64 +608,100 @@ void scenario::state_impl(const ossia::token_request& tk)
 
     m_pendingEvents.clear();
 
+    // Starts a requested interval at `into` in this tick.
+    const auto launch = [&](const quantized_interval& q, ossia::time_value into) {
+      auto* itv = q.interval;
+      auto from = q.from;
+      // Where the legato source is at the launch point, in this tick.
+      if(auto src = q.legato; src && src->running())
+      {
+        const auto nominal = itv->get_nominal_duration().impl;
+        const double s = std::max(src->local_time_factor(tk), 0.);
+        const auto at = src->get_date().impl + int64_t(into.impl * s);
+        if(nominal > 0)
+          from = time_value{at % nominal};
+      }
+
+      // Starting an interval of an exclusive scenario stops the other
+      // components, at the same point.
+      if(m_exclusive)
+      {
+        auto& start_sync = itv->get_start_event().get_time_sync();
+        const auto& component = component_of(start_sync);
+        ossia::small_vector<time_interval*, 4> others;
+        for(auto running : m_runningIntervals)
+          if(!component.contains(&running->get_start_event().get_time_sync()))
+            others.push_back(running);
+        for(auto other : others)
+          play_until(*other, into);
+        reset_all_components_except(start_sync);
+      }
+      stop_group_of(*itv, into);
+
+      // After an offset, an interval can be running without start() having
+      // been called.
+      if(itv->running() || m_runningIntervals.contains(itv))
+      {
+        play_until(*itv, into);
+        mark_end_discontinuous{}(*itv);
+        itv->stop();
+        record(*itv, scenario_execution_event::stopped, into);
+        m_runningIntervals.erase(itv);
+      }
+      restore_finished(*itv);
+      // Starting at or past the nominal end would make start() stop the
+      // interval at once.
+      auto start_from = from;
+      const auto& nominal = itv->get_nominal_duration();
+      if(start_from.impl < 0)
+        start_from.impl = 0;
+      else if(start_from >= nominal && nominal.impl > 0)
+        start_from.impl = nominal.impl - 1;
+      itv->set_offset(start_from);
+      itv->set_parent_speed(tk.speed);
+      itv->start();
+      // start() puts the processes at their beginning.
+      if(start_from.impl > 0)
+        itv->transport(start_from);
+      // A fade of an earlier stop does not carry over.
+      if(auto n = static_cast<ossia::nodes::interval*>(itv->node.get()))
+      {
+        if(q.fade > 0_tv)
+        {
+          const double s = std::max(itv->local_time_factor(tk), 0.);
+          n->set_fade(
+              start_from, start_from + time_value{int64_t(q.fade.impl * s)}, 0., 1.);
+        }
+        else
+          n->clear_fade();
+      }
+      record(*itv, scenario_execution_event::started, into);
+
+      if(into > 0_tv)
+        late_starts.push_back({itv, into});
+      else
+        m_runningIntervals.insert(itv);
+      auto& start_ev = itv->get_start_event();
+      start_ev.set_status(ossia::time_event::status::HAPPENED);
+      auto& end_ev = itv->get_end_event();
+      end_ev.set_status(ossia::time_event::status::NONE);
+    };
+
     // Check intervals that have been quantized through manual interaction
-    // (the little play / stop buttons)
+    // (the little play / stop buttons). Those that wait for another one to
+    // end are started from the cascade.
     for(auto it = m_itv_to_start.begin(); it != m_itv_to_start.end();)
     {
-      auto [itv, ratio, from] = *it;
-      if(auto date = tk.get_quantification_date(ratio))
+      if(it->after)
       {
-        const auto into = *date - tk.prev_date;
-
-        // Starting an interval of an exclusive scenario stops the other
-        // components, at the same point.
-        if(m_exclusive)
-        {
-          auto& start_sync = itv->get_start_event().get_time_sync();
-          const auto& component = component_of(start_sync);
-          ossia::small_vector<time_interval*, 4> others;
-          for(auto running : m_runningIntervals)
-            if(!component.contains(&running->get_start_event().get_time_sync()))
-              others.push_back(running);
-          for(auto other : others)
-            play_until(*other, into);
-          reset_all_components_except(start_sync);
-        }
-
-        // After an offset, an interval can be running without start() having
-        // been called.
-        if(itv->running() || m_runningIntervals.contains(itv))
-        {
-          play_until(*itv, into);
-          mark_end_discontinuous{}(*itv);
-          itv->stop();
-          m_runningIntervals.erase(itv);
-        }
-        // Starting at or past the nominal end would make start() stop the
-        // interval at once.
-        auto start_from = from;
-        const auto& nominal = itv->get_nominal_duration();
-        if(start_from.impl < 0)
-          start_from.impl = 0;
-        else if(start_from >= nominal && nominal.impl > 0)
-          start_from.impl = nominal.impl - 1;
-        itv->set_offset(start_from);
-        itv->set_parent_speed(tk.speed);
-        itv->start();
-        // start() puts the processes at their beginning.
-        if(start_from.impl > 0)
-          itv->transport(start_from);
-
-        if(into > 0_tv)
-          late_starts.push_back({itv, into});
-        else
-          m_runningIntervals.insert(itv);
-        auto& start_ev = itv->get_start_event();
-        start_ev.set_status(ossia::time_event::status::HAPPENED);
-        auto& end_ev = itv->get_end_event();
-        end_ev.set_status(ossia::time_event::status::NONE);
-
+        ++it;
+        continue;
+      }
+      if(auto when_into = when(*it))
+      {
+        const auto q = *it;
         it = m_itv_to_start.erase(it);
+        launch(q, *when_into);
       }
       else
       {
@@ -589,15 +711,72 @@ void scenario::state_impl(const ossia::token_request& tk)
     for(auto it = m_itv_to_stop.begin(); it != m_itv_to_stop.end();)
     {
       auto* itv = it->interval;
-      const double ratio = it->quantization_ratio;
-      if(auto date = tk.get_quantification_date(ratio))
+      const bool running = itv->running() || m_runningIntervals.contains(itv);
+      std::optional<time_value> into;
+      if(it->mode == interval_stop_mode::loop_end)
       {
-        if(itv->running() || m_runningIntervals.contains(itv))
+        // The next end of a loop of the interval: of its looping processes, or
+        // of the interval itself.
+        int64_t loop = 0;
+        for(auto& proc : itv->get_time_processes())
+          if(proc->loops() && proc->loop_duration().impl > loop)
+            loop = proc->loop_duration().impl;
+        if(loop <= 0)
+          loop = itv->get_nominal_duration().impl;
+        const double s = itv->local_time_factor(tk);
+        if(!running || loop <= 0 || s <= 0.)
+          into = 0_tv;
+        else
         {
-          play_until(*itv, *date - tk.prev_date);
-          // mark_end_discontinuous{}(*itv);
-          itv->stop();
+          const int64_t d = itv->get_date().impl;
+          const int64_t target = ((d / loop) + 1) * loop;
+          const auto to_target = int64_t((target - d) / s);
+          if(to_target < tick_ms.impl)
+            into = time_value{to_target};
         }
+      }
+      else
+      {
+        into = when(*it);
+      }
+
+      if(!into)
+      {
+        ++it;
+        continue;
+      }
+
+      if(running && it->mode == interval_stop_mode::stop && it->fade > 0_tv)
+      {
+        // Fades out from that point, and stops once silent.
+        const double s = std::max(itv->local_time_factor(tk), 0.);
+        const auto from = itv->get_date() + time_value{int64_t(into->impl * s)};
+        if(auto n = static_cast<ossia::nodes::interval*>(itv->node.get()))
+          n->set_fade(from, from + time_value{int64_t(it->fade.impl * s)}, 1., 0.);
+        it->date = tk.prev_date + *into + it->fade;
+        it->quantization_ratio = 0.;
+        it->fade = time_value{};
+        ++it;
+        continue;
+      }
+      if(running && it->mode != interval_stop_mode::stop)
+      {
+        // It ends at that point: its end sync fires and what follows plays.
+        const double s = std::max(itv->local_time_factor(tk), 0.);
+        finish_at(*itv, itv->get_date() + time_value{int64_t(into->impl * s)});
+        if(!m_runningIntervals.contains(itv))
+          m_runningIntervals.insert(itv);
+      }
+      else
+      {
+        if(running)
+        {
+          play_until(*itv, *into);
+          mark_end_discontinuous{}(*itv);
+          itv->stop();
+          record(*itv, scenario_execution_event::stopped, *into);
+        }
+        restore_finished(*itv);
 
         if(auto running_it = m_runningIntervals.find(itv);
            running_it != m_runningIntervals.end())
@@ -607,13 +786,9 @@ void scenario::state_impl(const ossia::token_request& tk)
                 late_starts.begin(), late_starts.end(),
                 [itv](const late_start& l) { return l.interval == itv; }),
             late_starts.end());
+      }
 
-        it = m_itv_to_stop.erase(it);
-      }
-      else
-      {
-        ++it;
-      }
+      it = m_itv_to_stop.erase(it);
     }
 
     // First check timesyncs already past their min
@@ -770,6 +945,39 @@ void scenario::state_impl(const ossia::token_request& tk)
       m_retry_syncs.clear();
 
     } while(!m_maxReachedEvents.empty() || !m_endNodes.empty());
+
+    // What follows an interval that ended in this tick, from that point.
+    for(std::size_t i = 0; i < m_follows.size(); i++)
+    {
+      const auto [q, into] = m_follows[i];
+      if(!owns(*q.interval))
+        continue;
+      launch(q, into);
+      if(!q.interval->running())
+        continue;
+      late_starts.erase(
+          std::remove_if(
+              late_starts.begin(), late_starts.end(),
+              [&](const late_start& l) { return l.interval == q.interval; }),
+          late_starts.end());
+      m_runningIntervals.erase(q.interval);
+      if(into < tick_ms)
+        run_interval(
+            *q.interval, tk, tick_ms, tick_ms - into, tk.offset + into, sample_at(into),
+            span_end);
+      m_runningIntervals.insert(q.interval);
+    }
+    m_follows.clear();
+
+    // Not inside the cascade, which walks the running intervals: the members
+    // of the groups it started stop here, having played this tick.
+    for(std::size_t i = 0; i < m_cascade_group_starts.size(); i++)
+    {
+      auto [itv, into] = m_cascade_group_starts[i];
+      if(itv->running())
+        stop_group_members(*itv, into);
+    }
+    m_cascade_group_starts.clear();
   }
 
   // ossia::logger().info("scenario::state ends");
