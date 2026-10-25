@@ -1,5 +1,6 @@
 // This is an open source non-commercial project. Dear PVS-Studio, please check
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
+#include <ossia/editor/scenario/detail/continuity.hpp>
 #include <ossia/dataflow/graph/graph_utils.hpp>
 #include <ossia/dataflow/nodes/forward_node.hpp>
 #include <ossia/editor/exceptions.hpp>
@@ -33,6 +34,12 @@ scenario::scenario()
   m_itv_end_map.reserve(m_intervals.capacity());
   m_endNodes.reserve(m_nodes.capacity());
   m_retry_syncs.reserve(8);
+  // Caches the tick fills: never grown on the audio thread
+  m_ready_overticks.reserve(m_nodes.capacity());
+  m_ready_cascaded.reserve(m_nodes.capacity());
+  m_started.reserve(m_intervals.capacity());
+  m_launched.reserve(m_intervals.capacity());
+  m_cascade_group_starts.reserve(64);
   // m_rootNodes.reserve(1024);
 
   m_runningIntervals.reserve(1024);
@@ -52,6 +59,8 @@ scenario::~scenario()
 
 void scenario::start()
 {
+  m_running = true;
+  m_launched.clear();
   m_runningIntervals.reserve(m_intervals.size());
   m_waitingNodes.reserve(m_nodes.size());
   m_pendingEvents.reserve(m_nodes.size() * 2);
@@ -62,8 +71,15 @@ void scenario::start()
   m_component_visit_cache.reserve(m_nodes.size());
   m_component_visit_stack.reserve(m_nodes.size());
   m_retry_syncs.reserve(8);
+  // Caches the tick fills: never grown on the audio thread
+  m_ready_overticks.reserve(m_nodes.capacity());
+  m_ready_cascaded.reserve(m_nodes.capacity());
+  m_started.reserve(m_intervals.capacity());
+  m_launched.reserve(m_intervals.capacity());
+  m_cascade_group_starts.reserve(64);
   m_rootNodes = get_roots();
-  if(!m_looping)
+  // Not after a seek, which began the execution or goes on with it.
+  if(!m_looping && m_last_date.infinite())
   {
     m_events.clear();
     for(auto& itv : m_intervals)
@@ -157,25 +173,37 @@ void scenario::stop()
   {
     time_interval& cst = *timeInterval;
     if(cst.running())
+    {
       record(cst, scenario_execution_event::stopped);
+      mark_end_discontinuous{}(cst);
+    }
     cst.stop();
   }
 
   for(const std::shared_ptr<ossia::time_sync>& node : m_nodes)
   {
+    // A latched request does not outlive the execution it was made in. A
+    // wrap is the same execution: triggers are kept as the launches are, the
+    // one of a root waiting for its grid point included.
+    const bool waiting = m_looping && node->is_start() && node->is_being_triggered();
     node->reset();
-    // A latched request does not outlive the execution it was made in.
-    node->end_trigger_request();
+    if(!m_looping)
+      node->end_trigger_request();
+    else if(waiting)
+      node->start_trigger_request();
   }
 
   m_runningIntervals.clear();
+  clear_abandoned_fades();
+  // The events stay, the stops above included: whoever reads them does so
+  // after the scenario stopped. The next start clears them.
   if(!m_looping)
   {
     m_itv_to_start.clear();
     m_itv_to_stop.clear();
-    m_events.clear();
   }
   m_follows.clear();
+  m_stopped_between_loops.clear();
   while(!m_finishing.empty())
     restore_finished(*m_finishing.begin()->first);
   m_waitingNodes.clear();
@@ -187,6 +215,9 @@ void scenario::stop()
   m_itv_end_map.clear();
   restore_durations();
   m_last_date = ossia::Infinite;
+  // A wrap stops and starts within one execution.
+  if(!m_looping)
+    m_running = false;
 }
 
 void scenario::pause()
@@ -260,8 +291,17 @@ void scenario::remove_time_interval(const std::shared_ptr<time_interval>& itv)
     if(auto it = ossia::find(m_itv_to_stop, itv.get()); it != m_itv_to_stop.end())
       m_itv_to_stop.erase(it);
 
+    m_abandoned_fades.erase(
+        std::remove(m_abandoned_fades.begin(), m_abandoned_fades.end(), itv.get()),
+        m_abandoned_fades.end());
     m_itv_end_map.erase(itv.get());
     m_offset_durations.erase(itv.get());
+    m_launched.erase(itv.get());
+    m_stopped_between_loops.erase(
+        std::remove_if(
+            m_stopped_between_loops.begin(), m_stopped_between_loops.end(),
+            [&](const auto& s) { return s.first == itv.get(); }),
+        m_stopped_between_loops.end());
     restore_finished(*itv);
     for(auto& q : m_itv_to_start)
       if(q.legato == itv.get())
@@ -350,6 +390,8 @@ void scenario::reset_subgraph(
 
   for(const std::shared_ptr<ossia::time_interval>& itv : itvs)
   {
+    if(itv->running())
+      mark_end_discontinuous{}(*itv);
     itv->stop();
     m_runningIntervals.erase(itv.get());
     m_itv_end_map.erase(itv.get());
@@ -372,16 +414,14 @@ void scenario::finish_at(time_interval& itv, time_value date)
 {
   if(!m_finishing.contains(&itv))
     m_finishing.insert({&itv, {itv.get_min_duration(), itv.get_max_duration()}});
-  itv.set_min_duration(date);
-  itv.set_max_duration(date);
+  itv.set_run_bounds(date, date);
 }
 
 void scenario::restore_finished(time_interval& itv)
 {
   if(auto it = m_finishing.find(&itv); it != m_finishing.end())
   {
-    itv.set_min_duration(it->second.first);
-    itv.set_max_duration(it->second.second);
+    itv.set_run_bounds(it->second.first, it->second.second);
     m_finishing.erase(it);
   }
 }
@@ -403,6 +443,28 @@ void scenario::record(
       else
         ++it;
     }
+  }
+  // Stopped before its end (by hand, a group, a seek or a wrap): what waited
+  // for that end does not come.
+  else if(kind == scenario_execution_event::stopped)
+  {
+    m_itv_to_start.erase(
+        std::remove_if(
+            m_itv_to_start.begin(), m_itv_to_start.end(),
+            [&](const quantized_interval& q) { return q.after == &itv; }),
+        m_itv_to_start.end());
+  }
+  // A stop is asked of the run that plays: it goes with a run that is cut,
+  // and does not reach a run the interval's sync or a seek starts. A run that
+  // reached its end keeps it, for the loop that may carry it on.
+  if(kind == scenario_execution_event::stopped
+     || kind == scenario_execution_event::started)
+  {
+    m_itv_to_stop.erase(
+        std::remove_if(
+            m_itv_to_stop.begin(), m_itv_to_stop.end(),
+            [&](const quantized_interval& q) { return q.interval == &itv; }),
+        m_itv_to_stop.end());
   }
   if(!m_record_events && !on_interval_event)
     return;
@@ -450,8 +512,9 @@ bool scenario::request_stop_interval(
 {
   if(!owns(itv))
     return false;
-  cancel_interval_requests(itv);
+  const bool fading = replace_stop(itv);
   m_itv_to_stop.emplace_back(quantized_interval{&itv, ratio, {}, ossia::Infinite, mode});
+  m_itv_to_stop.back().fading_out = fading;
   return true;
 }
 
@@ -485,8 +548,9 @@ bool scenario::request_stop_interval_at(
 {
   if(!owns(itv))
     return false;
-  cancel_interval_requests(itv);
+  const bool fading = replace_stop(itv);
   m_itv_to_stop.emplace_back(quantized_interval{&itv, 0., {}, date, mode});
+  m_itv_to_stop.back().fading_out = fading;
   return true;
 }
 
@@ -500,9 +564,62 @@ void scenario::set_request_fade(time_interval& itv, ossia::time_value fade)
       q.fade = fade;
 }
 
+void scenario::abandon(const quantized_interval& stop) noexcept
+{
+  if(stop.fading_out && stop.interval)
+    if(auto n = static_cast<ossia::nodes::interval*>(stop.interval->node.get()))
+      n->clear_fade();
+}
+
+void scenario::abandon_later(const quantized_interval& stop)
+{
+  if(stop.fading_out && stop.interval)
+    m_abandoned_fades.push_back(stop.interval);
+}
+
+void scenario::clear_abandoned_fades() noexcept
+{
+  for(auto itv : m_abandoned_fades)
+    if(auto n = static_cast<ossia::nodes::interval*>(itv->node.get()))
+      n->clear_fade();
+  m_abandoned_fades.clear();
+}
+
+bool scenario::replace_stop(time_interval& itv)
+{
+  auto is = [&](const quantized_interval& q) { return q.interval == &itv; };
+  const bool fading = ossia::any_of(
+      m_itv_to_stop, [&](const quantized_interval& q) { return is(q) && q.fading_out; });
+  m_itv_to_start.erase(
+      std::remove_if(m_itv_to_start.begin(), m_itv_to_start.end(), is),
+      m_itv_to_start.end());
+  m_itv_to_stop.erase(
+      std::remove_if(m_itv_to_stop.begin(), m_itv_to_stop.end(), is),
+      m_itv_to_stop.end());
+  return fading;
+}
+
+bool scenario::fading_out(const time_interval& itv) const noexcept
+{
+  return ossia::any_of(m_itv_to_stop, [&](const quantized_interval& q) {
+    return q.interval == &itv && q.fading_out;
+  });
+}
+
+void scenario::cancel_requests()
+{
+  for(const auto& q : m_itv_to_stop)
+    abandon_later(q);
+  m_itv_to_start.clear();
+  m_itv_to_stop.clear();
+}
+
 void scenario::cancel_interval_requests(time_interval& itv)
 {
   auto is = [&](const quantized_interval& q) { return q.interval == &itv; };
+  for(const auto& q : m_itv_to_stop)
+    if(is(q))
+      abandon_later(q);
   m_itv_to_start.erase(
       std::remove_if(m_itv_to_start.begin(), m_itv_to_start.end(), is),
       m_itv_to_start.end());
@@ -529,7 +646,7 @@ bool scenario::stop_pending(const time_interval& itv) const noexcept
       m_itv_to_stop, [&](const quantized_interval& q) { return q.interval == &itv; });
 }
 
-void scenario::reset_all_components_except(ossia::time_sync& n)
+void scenario::reset_all_components_except(ossia::time_sync& n, ossia::time_value into)
 {
   // For all nodes not in the component of n:
   // If:
@@ -577,7 +694,7 @@ void scenario::reset_all_components_except(ossia::time_sync& n)
     continue;
 
   disable_component:
-    reset_component(*n);
+    reset_component(*n, into);
   }
 }
 
@@ -641,15 +758,13 @@ void scenario::stop_group_members(time_interval& itv, ossia::time_value into)
     bool alone = !component.contains(&own);
     if(alone)
     {
-      for(auto running : m_runningIntervals)
-      {
-        if(running != other
-           && component.contains(&running->get_start_event().get_time_sync()))
-        {
-          alone = false;
-          break;
-        }
-      }
+      // Not only the running set: one launched earlier in this tick joins
+      // it once the tick is played.
+      for(auto sync : component)
+        for(auto& ev : sync->get_time_events())
+          for(auto& cst : ev->next_time_intervals())
+            if(cst.get() != other && cst->running())
+              alone = false;
     }
     if(alone)
       reset_component(start, into);

@@ -502,6 +502,9 @@ void time_interval::start()
     return stop();
 
   m_runs++;
+  // A fade belongs to one run.
+  if(auto n = static_cast<ossia::nodes::interval*>(node.get()))
+    n->clear_fade();
 
   // start all time processes
   for(const auto& timeProcess : get_time_processes())
@@ -535,6 +538,19 @@ void time_interval::stop()
   m_running = false;
   if(m_callback)
     (*m_callback)(false, m_date);
+}
+
+void time_interval::enter_run()
+{
+  if(m_running)
+    return;
+  m_running = true;
+  m_runs++;
+#if defined(OSSIA_SCENARIO_DATAFLOW)
+  // A fade belongs to one run.
+  if(auto n = static_cast<ossia::nodes::interval*>(node.get()))
+    n->clear_fade();
+#endif
 }
 
 void time_interval::offset(ossia::time_value date)

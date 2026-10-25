@@ -146,15 +146,32 @@ sync_status scenario::trigger_sync(
   // or a condition comes from outside, on buffer boundaries: what follows
   // starts at the next buffer.
   bool cascade = maximalDurationReached;
-  if(!cascade && !m_ready_cascaded.contains(&sync)
-     && !m_overticks.contains(&sync))
+  // Its only interval was cut at its min, as at a max (see run_interval)
+  if(!cascade && fires_by_itself(sync))
+    if(auto o = m_overticks.find(&sync); o != m_overticks.end())
+    {
+      tick_offset = o->second.offset;
+      cascade = true;
+    }
+  const auto only_graphal = [&] {
+    for(const auto& ev : sync.get_time_events())
+      for(const auto& itv : ev->previous_time_intervals())
+        if(!itv->graphal && itv->running())
+          return false;
+    return true;
+  };
+  if(!cascade && !m_overticks.contains(&sync) && only_graphal())
   {
     if(auto g = m_ready_overticks.find(&sync); g != m_ready_overticks.end())
     {
-      m_overticks.insert({&sync, g->second});
-      m_ready_cascaded.insert(&sync);
-      tick_offset = g->second.offset;
-      cascade = true;
+      const auto handed = m_ready_cascaded.find(&sync);
+      if(handed == m_ready_cascaded.end() || g->second.max < handed->second)
+      {
+        m_overticks.insert({&sync, g->second});
+        m_ready_cascaded[&sync] = g->second.max;
+        tick_offset = g->second.offset;
+        cascade = true;
+      }
     }
   }
 
