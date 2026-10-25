@@ -158,6 +158,11 @@ public:
    \return std::shared_ptr<#State> */
   void offset(ossia::time_value);
 
+  //! A seek lands inside the interval: it counts as running, and as a run,
+  //! from the date it is then moved to. Its processes are not started, they
+  //! are moved with it.
+  void enter_run();
+
   void transport(ossia::time_value);
 
   /*! sets a new callback for the interval
@@ -193,6 +198,15 @@ public:
    \param const #TimeValue& maximal duration
    \return #time_interval the interval */
   time_interval& set_max_duration(ossia::time_value);
+
+  //! Where the interval may end during its current run, when that is decided
+  //! while it plays: its nominal duration does not follow, unlike with
+  //! set_min_duration and set_max_duration.
+  void set_run_bounds(ossia::time_value min, ossia::time_value max) noexcept
+  {
+    m_min = min;
+    m_max = max;
+  }
 
   /*! get the event from where the #time_interval starts
    \return std::shared_ptr<#time_event> start event */

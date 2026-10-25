@@ -205,7 +205,8 @@ public:
       ossia::time_interval&, ossia::time_value date, ossia::time_value from = {},
       ossia::time_interval* legato = nullptr);
   //! Starts the interval when `after` reaches its end, at that point of the
-  //! tick. Not when `after` is stopped: a cue stopped by hand does not follow.
+  //! tick. Stopping `after` before its end drops the request: a cue stopped
+  //! by hand does not follow.
   bool request_start_interval_after(
       ossia::time_interval&, ossia::time_interval& after, ossia::time_value from = {});
   bool request_stop_interval_at(
@@ -218,6 +219,8 @@ public:
 
   //! Forgets the start and stop requests of the interval not yet carried out.
   void cancel_interval_requests(ossia::time_interval&);
+  //! Forgets every start and stop request not yet carried out.
+  void cancel_requests();
   [[nodiscard]] bool start_pending(const ossia::time_interval&) const noexcept;
   [[nodiscard]] bool stop_pending(const ossia::time_interval&) const noexcept;
   //! Whether the interval is one of this scenario's.
@@ -257,6 +260,10 @@ public:
 
   ossia::time_value last_date() const noexcept { return m_last_date; }
 
+  //! Between its start and its stop. A launch asked outside of them waits
+  //! for the next start.
+  bool running() const noexcept { return m_running; }
+
   void set_exclusive(bool excl) noexcept;
   bool exclusive(bool excl) const noexcept;
 
@@ -269,6 +276,7 @@ private:
   void restore_durations();
   ossia::time_value m_last_date{ossia::Infinite};
   bool m_looping{};
+  bool m_running{};
 
   //! Durations overridden by an offset, restored on the next offset or stop.
   struct saved_durations
@@ -293,9 +301,15 @@ private:
   // trigger, a trigger, an expression), so what follows starts at that point
   // instead of on the next tick.
   overtick_map m_ready_overticks; // used as cache
-  // Syncs that already handed such a remainder on in this tick: a loop
-  // shorter than a tick plays once per tick, never forever.
-  sync_set m_ready_cascaded; // used as cache
+  //! What a sync starts, in the tick: reused, as it is filled on every firing
+  interval_set m_started;
+  //! Launched by hand while the intervals before them played: the end of
+  //! those does not start them again
+  interval_set m_launched;
+  // Syncs that already handed such a remainder on in this tick, and how
+  // much: a loop comes back to its sync with less each time, one that takes
+  // no time does not and waits for the next tick.
+  ossia::flat_map<time_sync*, time_value> m_ready_cascaded; // used as cache
   ossia::flat_map<time_interval*, time_value> m_itv_end_map;
   sync_set m_retry_syncs; // used as cache
   sync_set m_endNodes;    // used as cache
@@ -341,6 +355,9 @@ private:
     //! A start fades in over this long, a stop fades out over this long
     //! before the interval stops; in the scenario's time.
     ossia::time_value fade{};
+    //! A stop whose fade out has begun, or that replaced one: the interval
+    //! plays on, fading.
+    bool fading_out{};
     operator ossia::time_interval*() const noexcept { return interval; }
   };
 
@@ -348,6 +365,31 @@ private:
   //! Requests waiting on an interval that ended in this tick, and where.
   ossia::small_vector<std::pair<quantized_interval, ossia::time_value>, 2> m_follows;
   ossia::small_vector<quantized_interval, 2> m_itv_to_stop;
+  //! Stops carried out in this tick on an interval between two of its loops,
+  //! and where: the loop that comes back at that point does not restart it.
+  ossia::small_vector<std::pair<ossia::time_interval*, ossia::time_value>, 2>
+      m_stopped_between_loops;
+  [[nodiscard]] bool
+  stopped_between_loops(const time_interval& itv, ossia::time_value into) const noexcept
+  {
+    for(const auto& [stopped, at] : m_stopped_between_loops)
+      if(stopped == &itv && at == into)
+        return true;
+    return false;
+  }
+  //! A fading stop dropped before its end leaves its interval playing: at
+  //! full gain again, not silent.
+  static void abandon(const quantized_interval& stop) noexcept;
+  //! The same for a stop dropped from outside the scenario's tick, by a
+  //! script or the GUI: the node of the interval may be running on another
+  //! thread then, and its fade is only cleared in the next tick or stop.
+  void abandon_later(const quantized_interval& stop);
+  void clear_abandoned_fades() noexcept;
+  ossia::small_vector<ossia::time_interval*, 4> m_abandoned_fades;
+  //! A new stop takes the place of the interval's requests. Returns whether
+  //! a fade out was in progress: it goes on, the new stop starts from it.
+  bool replace_stop(time_interval& itv);
+  [[nodiscard]] bool fading_out(const time_interval& itv) const noexcept;
 
   void make_happen(
       time_event& event, interval_set& started, interval_set& stopped,
@@ -382,10 +424,12 @@ private:
   //! [start_sample; end_sample[ is the window of the audio buffer this
   //! dispatch stands for; when the interval ends inside it, the cut is
   //! decided here, in samples, and everything after the sync starts from it.
+  //! `rest` is what the tick still holds after this dispatch, when it stops
+  //! short of the end of the tick.
   void run_interval(
       ossia::time_interval& interval, const ossia::token_request& tk,
       const time_value& tick_ms, ossia::time_value tick, ossia::time_value offset,
-      int32_t start_sample, int32_t end_sample);
+      int32_t start_sample, int32_t end_sample, ossia::time_value rest = {});
 
   //! A sync with no trigger or condition: it fires once its intervals reach
   //! their min, at a point known to the sample, as a max is
@@ -403,7 +447,7 @@ private:
   //! stopped once the cascade is over.
   ossia::small_vector<std::pair<ossia::time_interval*, ossia::time_value>, 4>
       m_cascade_group_starts;
-  void reset_all_components_except(ossia::time_sync& n);
+  void reset_all_components_except(ossia::time_sync& n, ossia::time_value into = {});
   //! The syncs connected to n through intervals, n included. Valid until the
   //! next call, or the next reset.
   const sync_set& component_of(ossia::time_sync& n);
