@@ -344,6 +344,39 @@ struct geometry
     void* sampler_handle{};
   };
   ossia::small_vector<auxiliary_texture, 2> auxiliary_textures;
+  // An acceleration structure for ray tracing that travels with the geometry.
+  // Not a buffer and not a texture: `handle` points at an object of the
+  // renderer that built it, which stays where it is while the structure
+  // behind it is rebuilt or replaced, so that a new structure does not make
+  // this a new geometry.
+  struct auxiliary_acceleration_structure
+  {
+    std::string name;  // Shader-visible name (e.g. "scene_tlas")
+    // Which consumers the structure was built for: what a consumer's hit
+    // shaders are, hence which shader each instance runs, is part of the
+    // structure. 0: any consumer may use it.
+    uint64_t profile{};
+    std::shared_ptr<void> handle;
+  };
+  ossia::small_vector<auxiliary_acceleration_structure, 1>
+      auxiliary_acceleration_structures;
+  // The structure called `name` built for `profile`, else one built for any
+  // consumer. A `profile` of 0 asks for any structure of that name.
+  const auxiliary_acceleration_structure* find_auxiliary_acceleration_structure(
+      std::string_view name, uint64_t profile = 0) const noexcept
+  {
+    const auxiliary_acceleration_structure* any = nullptr;
+    for(auto& a : auxiliary_acceleration_structures)
+    {
+      if(a.name != name)
+        continue;
+      if(a.profile == profile)
+        return &a;
+      if(!any && (profile == 0 || a.profile == 0))
+        any = &a;
+    }
+    return any;
+  }
   const auxiliary_buffer* find_auxiliary(std::string_view name) const noexcept
   {
     for(auto& a : auxiliary)
