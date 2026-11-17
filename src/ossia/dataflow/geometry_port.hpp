@@ -1216,19 +1216,31 @@ struct point_cloud_component
 };
 using point_cloud_component_ptr = std::shared_ptr<const point_cloud_component>;
 
-struct volume_channel
+// One sparse grid of a volume, as a NanoVDB grid: `data` holds the bytes of a
+// nanovdb::GridData followed by its tree, which is what a shader walks with
+// PNanoVDB.h. The index-to-world transform of the grid is inside it.
+struct volume_grid
 {
+  std::string name; // "density", "temperature", "v"...
   buffer_resource_ptr data;
-  enum class type : uint8_t { scalar_float, vector_float, scalar_half } data_type{};
+
+  enum class value_type : uint8_t { scalar_float, vector_float } type{};
+  enum class grid_class : uint8_t { unknown, level_set, fog_volume, staggered } cls{};
+
+  // Inclusive index-space bounds of the active voxels.
+  int32_t index_min[3]{};
+  int32_t index_max[3]{-1, -1, -1};
 };
 
+// A volume: grids sharing one index space (density, temperature, velocity...).
 struct volume_component
 {
-  ossia::small_vector<volume_channel, 4> channels;
-  buffer_resource_ptr active_voxel_indices;
+  ossia::small_vector<volume_grid, 4> grids;
 
-  uint32_t resolution[3]{};
-  float voxel_size{0.1f};
+  // Index space to the space of the node holding the component, column-major.
+  float index_to_local[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+
+  // Bounds in the space of the node.
   float bounds_min[3]{};
   float bounds_max[3]{};
 
