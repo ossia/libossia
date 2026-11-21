@@ -1259,6 +1259,13 @@ struct instance_component
 
   uint32_t instance_count{};
 
+  // By how much the instance transforms multiply the prototype's surface
+  // areas, as far as the producer knows without reading the transforms back
+  // (they may only exist on the GPU): |det|^(2/3) of the linear part common
+  // to all of them. 1 when unknown. Used to weigh the group against other
+  // light emitters; a wrong value changes sampling noise, not the result.
+  float area_scale{1.f};
+
   enum class transform_format : uint8_t
   {
     mat4,         // 16 floats per instance (full 4x4 matrix)
