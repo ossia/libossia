@@ -165,8 +165,10 @@ void scenario::make_dispose(time_event& event, interval_set& stopped)
     for(auto& previousTimeInterval :
         nextTimeInterval->get_end_event().previous_time_intervals())
     {
-      if(previousTimeInterval->get_start_event().get_status()
-         != time_event::status::DISPOSED)
+      // An event disposed earlier is DISPOSED | FINISHED
+      const auto status = uint8_t(previousTimeInterval->get_start_event().get_status());
+      if((status & uint8_t(time_event::status::DISPOSED))
+         != uint8_t(time_event::status::DISPOSED))
       {
         dispose = false;
         break;
@@ -1038,37 +1040,20 @@ void scenario::state_impl(const ossia::token_request& tk)
           const int32_t cut = ot->start_sample;
           const int32_t cut_end = cut >= 0 ? span_end : -1;
 
-          // It starts part of the way through the tick in the music too:
-          // handed the tick's whole musical span, it would place a bar line
-          // it starts on somewhere after its first sample.
-          ossia::token_request from_cut = tk;
-          if(tick_ms.impl > 0 && remaining_tick.impl >= 0
-             && remaining_tick.impl < tick_ms.impl)
-          {
-            const double done
-                = double(tick_ms.impl - remaining_tick.impl) / double(tick_ms.impl);
-            from_cut.musical_start_position
-                = tk.musical_start_position
-                  + done * (tk.musical_end_position - tk.musical_start_position);
-            // A sync quantized to a bar is triggered a flick before its line:
-            // it is on it
-            constexpr double a_flick = 1e-6;
-            if(from_cut.musical_start_position + a_flick >= tk.musical_end_last_bar
-               && tk.musical_end_last_bar > tk.musical_start_last_bar)
-            {
-              from_cut.musical_start_last_bar = tk.musical_end_last_bar;
-              if(from_cut.musical_start_position < tk.musical_end_last_bar)
-                from_cut.musical_start_position = tk.musical_end_last_bar;
-            }
-          }
           for(const auto& interval : ev.next_time_intervals())
           {
-            // Not one the sync left stopped.
+            // Not one the sync left stopped, nor one of some length whose own
+            // end happened earlier in this tick and ended it there. One of no
+            // length (the graphal interval of a loop) is gone through each
+            // pass: its end is marked happened from the first pass on.
             if(!interval->running()
-               && stopped_between_loops(*interval, tick_ms - remaining_tick))
+               && (stopped_between_loops(*interval, tick_ms - remaining_tick)
+                   || (interval->get_nominal_duration() > 0_tv
+                       && (uint8_t(interval->get_end_event().get_status())
+                           & uint8_t(time_event::status::HAPPENED)))))
               continue;
             run_interval(
-                *interval, from_cut, tick_ms, remaining_tick, offset, cut, cut_end);
+                *interval, tk, tick_ms, remaining_tick, offset, cut, cut_end);
           }
         }
       }
