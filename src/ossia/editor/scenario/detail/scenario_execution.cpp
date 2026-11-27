@@ -13,6 +13,7 @@
 #include <ossia/editor/scenario/time_interval.hpp>
 #include <ossia/editor/scenario/time_sync.hpp>
 
+#include <algorithm>
 #include <cmath>
 
 #include <boost/graph/breadth_first_search.hpp>
@@ -127,12 +128,18 @@ enum progress_mode
 
 static const constexpr progress_mode mode{PROGRESS_MAX};
 
+bool scenario::fires_by_itself(time_sync& sync) noexcept
+{
+  return !sync.m_expression || is_expression_true(*sync.m_expression);
+}
+
 void scenario::run_interval(
     ossia::time_interval& interval, const ossia::token_request& tk,
     const time_value& tick_ms, ossia::time_value tick, ossia::time_value offset,
     int32_t start_sample, int32_t end_sample)
 {
   const auto& cst_old_date = interval.get_date();
+  const ossia::time_value date_before = interval.get_date();
   auto cst_max_dur = interval.get_max_duration();
   const auto end_node = &interval.get_end_event().get_time_sync();
 
@@ -140,6 +147,20 @@ void scenario::run_interval(
   if(it != m_itv_end_map.end() && it->second < cst_max_dur)
   {
     cst_max_dur = it->second;
+  }
+
+  // The only interval into a sync with no trigger or condition ends at its
+  // min, where the sync fires: cut there as at a max, so that what follows
+  // does not play along with the rest of its tick. With several such
+  // intervals, what follows starts at the next tick.
+  if(!interval.graphal && fires_by_itself(*end_node)
+     && interval.get_min_duration() < cst_max_dur)
+  {
+    std::size_t before = 0;
+    for(const auto& ev : end_node->get_time_events())
+      before += ev->previous_time_intervals().size();
+    if(before == 1)
+      cst_max_dur = interval.get_min_duration();
   }
 
   interval.set_parent_speed(tk.speed);
@@ -165,6 +186,36 @@ void scenario::run_interval(
     return c < start_sample ? start_sample : (c > end_sample ? end_sample : c);
   };
 
+  // Where in this tick a graphal interval passed its min (at once if it
+  // already had): its end sync can fire from there, the point being known to
+  // the sample. With several intervals before a sync, the latest point
+  // counts. A sync fired by a trigger or a condition, which come from outside
+  // on buffer boundaries, starts what follows at the next buffer; one with
+  // neither is cut at the min of its interval, below.
+  const auto record_ready = [&](ossia::time_value old_date) {
+    if(!interval.graphal)
+      return;
+    const auto& min = interval.get_min_duration();
+    if(interval.get_date() < min)
+      return;
+    const double s = interval.local_time_factor(tk);
+    if(s <= 0.)
+      return;
+    const auto to_min
+        = old_date >= min ? int64_t(0) : int64_t((min - old_date).impl / s);
+    const auto remaining = ossia::time_value{tick.impl - to_min};
+    if(remaining <= 0_tv)
+      return;
+    const overtick ot{
+        remaining, remaining, offset + ossia::time_value{to_min},
+        cut_at(double(to_min))};
+    auto it = m_ready_overticks.find(end_node);
+    if(it == m_ready_overticks.end())
+      m_ready_overticks.insert({end_node, ot});
+    else if(remaining < it->second.max)
+      it->second = ot;
+  };
+
   // Tick without going over the max
   // so that the state is not 1.01*automation for instance.
   if(!cst_max_dur.infinite())
@@ -177,6 +228,7 @@ void scenario::run_interval(
       {
         if(tick != 0_tv)
           interval.tick_offset(tick, offset, tk, start_sample, window);
+        record_ready(date_before);
       }
       else
       {
@@ -243,6 +295,7 @@ void scenario::run_interval(
   else
   {
     interval.tick_offset(tick, offset, tk, start_sample, window);
+    record_ready(date_before);
   }
   if(interval.get_date() >= interval.get_min_duration())
   {
@@ -295,6 +348,8 @@ void scenario::state_impl(const ossia::token_request& tk)
     }
 
     m_overticks.clear();
+    m_ready_overticks.clear();
+    m_ready_cascaded.clear();
     m_endNodes.clear();
     m_retry_syncs.clear();
 
@@ -322,6 +377,48 @@ void scenario::state_impl(const ossia::token_request& tk)
     m_pendingEvents.clear();
     m_maxReachedEvents.clear();
 
+    // The window of the audio buffer this tick stands for, when known.
+    int32_t span_begin = -1, span_end = -1;
+    if(tk.start_sample >= 0 && tk.length_sample >= 0)
+    {
+      span_begin = tk.start_sample;
+      span_end = tk.start_sample + tk.length_sample;
+    }
+    // The sample at which a point `into` the tick falls.
+    const auto sample_at = [&](ossia::time_value into) -> int32_t {
+      if(span_begin < 0)
+        return -1;
+      if(tick_ms.impl <= 0 || into.impl <= 0)
+        return span_begin;
+      if(into >= tick_ms)
+        return span_end;
+      return span_begin
+             + int32_t(std::llround(
+                 (span_end - span_begin) * (double(into.impl) / double(tick_ms.impl))));
+    };
+    // An interval stopped at a point inside the tick plays up to that point.
+    const auto play_until = [&](time_interval& itv, ossia::time_value into) {
+      if(into > 0_tv && m_runningIntervals.contains(&itv))
+        run_interval(itv, tk, tick_ms, into, tk.offset, span_begin, sample_at(into));
+    };
+    // The running intervals of the syncs in `component`, or outside of it.
+    const auto running_in = [&](const sync_set& component, bool inside) {
+      ossia::small_vector<time_interval*, 4> res;
+      for(auto running : m_runningIntervals)
+        if(component.contains(&running->get_start_event().get_time_sync()) == inside)
+          res.push_back(running);
+      return res;
+    };
+
+    // Intervals launched inside the tick, run from their launch point once the
+    // others have been run.
+    struct late_start
+    {
+      time_interval* interval{};
+      ossia::time_value into{};
+    };
+    ossia::small_vector<late_start, 2> late_starts;
+
     for(auto& n : m_rootNodes)
     {
       if(!n->is_observing_expression())
@@ -335,33 +432,79 @@ void scenario::state_impl(const ossia::token_request& tk)
       }
 
       // Manual request (user clicked on the trigger)
-      if(n->trigger_request)
-      {
-        if(m_waitingNodes.find(n) != m_waitingNodes.end())
-        {
-          // it will execute soon after
-          continue;
-        }
-        else
-        {
-          reset_component(*n);
-          if(n->is_autotrigger())
-            n->m_evaluating = true;
+      if(!n->trigger_request || m_waitingNodes.find(n) != m_waitingNodes.end())
+        continue;
 
-          m_waitingNodes.insert(n);
-        }
+      const auto playing = running_in(component_of(*n), true);
+      if(playing.empty())
+      {
+        // Nothing of it plays: the request starts it.
+        reset_component(*n);
+        n->m_evaluating = true;
+        m_waitingNodes.insert(n);
+        continue;
+      }
+
+      // It plays: the request stops it, and restarts it if the sync is
+      // auto-triggered. A quantized sync does so at its next grid point,
+      // the request waits until the tick that holds it.
+      ossia::time_value into{};
+      if(n->has_sync_rate())
+      {
+        const auto date = tk.get_quantification_date(n->get_sync_rate());
+        if(!date)
+          continue;
+        into = *date - tk.prev_date;
+        for(auto itv : playing)
+          play_until(*itv, into);
+      }
+      reset_component(*n);
+      if(n->is_autotrigger())
+      {
+        n->m_evaluating = true;
+        m_waitingNodes.insert(n);
+      }
+      else
+      {
+        n->end_trigger_request();
       }
     }
 
     for(auto it = m_waitingNodes.begin(); it != m_waitingNodes.end();)
     {
       auto n = *it;
-      // Note: we pass m_runningIntervals as stopped because it does not
-      // matter: by design, no interval could be stopped at this point since
-      // it's the root scenarios. So this prevents initializing a dummy class.
+      // What the sync starts: run from its date in this tick, or from the
+      // start of the tick when it fires at once.
+      interval_set started;
       sync_status res = process_this(
-          *n, m_pendingEvents, m_maxReachedEvents, m_runningIntervals,
-          m_runningIntervals, tk.offset, tk);
+          *n, m_pendingEvents, m_maxReachedEvents, started, m_runningIntervals,
+          tk.offset, tk);
+
+      ossia::time_value into{};
+      if(res == sync_status::RETRY && n->has_trigger_date())
+      {
+        // A quantized sync whose grid point is in this tick fires there.
+        into = n->get_trigger_date() - tk.prev_date;
+        if(into >= 0_tv && into < tick_ms)
+        {
+          if(m_exclusive)
+            for(auto other : running_in(component_of(*n), false))
+              play_until(*other, into);
+          m_pendingEvents.clear();
+          res = process_this(
+              *n, m_pendingEvents, m_maxReachedEvents, started, m_runningIntervals,
+              tk.offset + into, tk);
+        }
+      }
+
+      for(auto itv : started)
+      {
+        if(res == sync_status::DONE && into > 0_tv)
+          late_starts.push_back({itv, into});
+        else
+          m_runningIntervals.insert(itv);
+      }
+
       switch(res)
       {
         case sync_status::NOT_READY:
@@ -386,12 +529,31 @@ void scenario::state_impl(const ossia::token_request& tk)
       auto [itv, ratio, from] = *it;
       if(auto date = tk.get_quantification_date(ratio))
       {
+        const auto into = *date - tk.prev_date;
+
+        // Starting an interval of an exclusive scenario stops the other
+        // components, at the same point.
+        if(m_exclusive)
+        {
+          auto& start_sync = itv->get_start_event().get_time_sync();
+          const auto& component = component_of(start_sync);
+          ossia::small_vector<time_interval*, 4> others;
+          for(auto running : m_runningIntervals)
+            if(!component.contains(&running->get_start_event().get_time_sync()))
+              others.push_back(running);
+          for(auto other : others)
+            play_until(*other, into);
+          reset_all_components_except(start_sync);
+        }
+
         // After an offset, an interval can be running without start() having
         // been called.
         if(itv->running() || m_runningIntervals.contains(itv))
         {
+          play_until(*itv, into);
           mark_end_discontinuous{}(*itv);
           itv->stop();
+          m_runningIntervals.erase(itv);
         }
         // Starting at or past the nominal end would make start() stop the
         // interval at once.
@@ -407,29 +569,17 @@ void scenario::state_impl(const ossia::token_request& tk)
         // start() puts the processes at their beginning.
         if(start_from.impl > 0)
           itv->transport(start_from);
-        // itv->tick_current(*date, tk);
-        // mark_start_discontinuous{}(*itv);
 
-        m_runningIntervals.insert(itv);
+        if(into > 0_tv)
+          late_starts.push_back({itv, into});
+        else
+          m_runningIntervals.insert(itv);
         auto& start_ev = itv->get_start_event();
         start_ev.set_status(ossia::time_event::status::HAPPENED);
         auto& end_ev = itv->get_end_event();
         end_ev.set_status(ossia::time_event::status::NONE);
 
-        if(m_exclusive)
-        {
-          for(auto& running : m_runningIntervals)
-          {
-            running->stop();
-          }
-          m_runningIntervals.clear();
-          m_itv_to_start.clear();
-          break;
-        }
-        else
-        {
-          it = m_itv_to_start.erase(it);
-        }
+        it = m_itv_to_start.erase(it);
       }
       else
       {
@@ -444,6 +594,7 @@ void scenario::state_impl(const ossia::token_request& tk)
       {
         if(itv->running() || m_runningIntervals.contains(itv))
         {
+          play_until(*itv, *date - tk.prev_date);
           // mark_end_discontinuous{}(*itv);
           itv->stop();
         }
@@ -451,6 +602,11 @@ void scenario::state_impl(const ossia::token_request& tk)
         if(auto running_it = m_runningIntervals.find(itv);
            running_it != m_runningIntervals.end())
           m_runningIntervals.erase(running_it);
+        late_starts.erase(
+            std::remove_if(
+                late_starts.begin(), late_starts.end(),
+                [itv](const late_start& l) { return l.interval == itv; }),
+            late_starts.end());
 
         it = m_itv_to_stop.erase(it);
       }
@@ -477,50 +633,99 @@ void scenario::state_impl(const ossia::token_request& tk)
       }
     }
 
-    // The window of the audio buffer this tick stands for, when known.
-    int32_t span_begin = -1, span_end = -1;
-    if(tk.start_sample >= 0 && tk.length_sample >= 0)
-    {
-      span_begin = tk.start_sample;
-      span_end = tk.start_sample + tk.length_sample;
-    }
-
     for(time_interval* interval : m_runningIntervals)
     {
       run_interval(*interval, tk, tick_ms, tick_ms, tk.offset, span_begin, span_end);
+    }
+
+    for(const auto& [itv, into] : late_starts)
+    {
+      // A later launch of an exclusive scenario may have stopped it.
+      if(!itv->running())
+        continue;
+      run_interval(
+          *itv, tk, tick_ms, tick_ms - into, tk.offset + into, sample_at(into),
+          span_end);
+      m_runningIntervals.insert(itv);
     }
 
     // Handle time syncs / events... if they are not finished, intervals in
     // running_interval are in cur_cst
     // else, add the next intervals
 
+    // A sync's remaining tick is handed on once: a loop that comes back to the
+    // sync within the tick brings a new, smaller remainder.
+    ossia::small_vector<std::pair<time_sync*, overtick>, 4> consumed;
+    // A cycle that takes no time never runs out of remaining tick: past this
+    // many passes the rest of the cascade waits for the next tick.
+    constexpr int max_passes = 1 << 16;
+    int passes = 0;
     do
     {
+      if(++passes > max_passes)
+        break;
+      consumed.clear();
       for(const auto& timeEvent : m_maxReachedEvents)
       {
         time_event& ev = *timeEvent;
         auto& tn = ev.get_time_sync();
         // Propagate the remaining tick to the next intervals
-        auto it = m_overticks.find(&tn);
-        if(it == m_overticks.end())
+        overtick* ot{};
+        if(auto c = ossia::find_if(consumed, [&](const auto& p) { return p.first == &tn; });
+           c != consumed.end())
+        {
+          ot = &c->second;
+        }
+        else if(auto it = m_overticks.find(&tn); it != m_overticks.end())
+        {
+          consumed.emplace_back(&tn, it->second);
+          m_overticks.erase(it);
+          ot = &consumed.back().second;
+        }
+
+        if(!ot)
         {
           continue;
         }
         else
         {
-          const time_value remaining_tick
-              = (mode == PROGRESS_MAX) ? it->second.max : it->second.min;
+          const time_value remaining_tick = (mode == PROGRESS_MAX) ? ot->max : ot->min;
 
           const auto offset = tk.offset + tick_ms - remaining_tick;
-          const_cast<overtick&>(it->second).offset = offset;
+          ot->offset = offset;
 
           // What follows the sync starts writing at the sample the cut was
           // taken at, and runs to the end of the parent's window.
-          const int32_t cut = it->second.start_sample;
+          const int32_t cut = ot->start_sample;
           const int32_t cut_end = cut >= 0 ? span_end : -1;
+
+          // It starts part of the way through the tick in the music too:
+          // handed the tick's whole musical span, it would place a bar line
+          // it starts on somewhere after its first sample.
+          ossia::token_request from_cut = tk;
+          if(tick_ms.impl > 0 && remaining_tick.impl >= 0
+             && remaining_tick.impl < tick_ms.impl)
+          {
+            const double done
+                = double(tick_ms.impl - remaining_tick.impl) / double(tick_ms.impl);
+            from_cut.musical_start_position
+                = tk.musical_start_position
+                  + done * (tk.musical_end_position - tk.musical_start_position);
+            // A sync quantized to a bar is triggered a flick before its line:
+            // it is on it
+            constexpr double a_flick = 1e-6;
+            if(from_cut.musical_start_position + a_flick >= tk.musical_end_last_bar
+               && tk.musical_end_last_bar > tk.musical_start_last_bar)
+            {
+              from_cut.musical_start_last_bar = tk.musical_end_last_bar;
+              if(from_cut.musical_start_position < tk.musical_end_last_bar)
+                from_cut.musical_start_position = tk.musical_end_last_bar;
+            }
+          }
           for(const auto& interval : ev.next_time_intervals())
           {
-            run_interval(*interval, tk, tick_ms, remaining_tick, offset, cut, cut_end);
+            run_interval(
+                *interval, from_cut, tick_ms, remaining_tick, offset, cut, cut_end);
           }
         }
       }

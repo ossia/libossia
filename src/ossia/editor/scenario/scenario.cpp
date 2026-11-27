@@ -157,6 +157,8 @@ void scenario::stop()
   for(const std::shared_ptr<ossia::time_sync>& node : m_nodes)
   {
     node->reset();
+    // A latched request does not outlive the execution it was made in.
+    node->end_trigger_request();
   }
 
   m_runningIntervals.clear();
@@ -166,6 +168,8 @@ void scenario::stop()
   m_pendingEvents.clear();
   m_maxReachedEvents.clear();
   m_overticks.clear();
+  m_ready_overticks.clear();
+  m_ready_cascaded.clear();
   m_itv_end_map.clear();
   restore_durations();
   m_last_date = ossia::Infinite;
@@ -283,6 +287,8 @@ void scenario::remove_time_sync(const std::shared_ptr<time_sync>& timeSync)
     if(it != m_rootNodes.end())
       m_rootNodes.erase(it);
     m_overticks.erase(timeSync.get());
+    m_ready_overticks.erase(timeSync.get());
+    m_ready_cascaded.erase(timeSync.get());
     m_endNodes.erase(timeSync.get());
     m_retry_syncs.erase(timeSync.get());
 
@@ -366,45 +372,7 @@ void scenario::reset_all_components_except(ossia::time_sync& n)
   sync_set nodes_to_process;
   // 1. Compute the set of nodes to process
   {
-    auto& stack = m_component_visit_stack;
-    auto& cache = m_component_visit_cache;
-
-    stack.clear();
-    cache.clear();
-
-    cache.insert(&n);
-    stack.push_back(&n);
-
-    while(!stack.empty())
-    {
-      auto n = stack.back();
-      stack.pop_back();
-
-      for(auto& ev : n->get_time_events())
-      {
-        for(auto& cst : ev->previous_time_intervals())
-        {
-          auto& pn = cst->get_start_event().get_time_sync();
-          if(cache.find(&pn) == cache.end())
-          {
-            cache.insert(&pn);
-            stack.push_back(&pn);
-          }
-        }
-
-        for(auto& cst : ev->next_time_intervals())
-        {
-          auto& pn = cst->get_end_event().get_time_sync();
-          if(cache.find(&pn) == cache.end())
-          {
-            cache.insert(&pn);
-            stack.push_back(&pn);
-          }
-        }
-      }
-    }
-
-    // At this point, "cache" contains the entire component of n
+    const auto& cache = component_of(n);
     for(auto& node : m_nodes)
       if(!cache.contains(node.get()))
         nodes_to_process.insert(node.get());
@@ -441,6 +409,48 @@ void scenario::reset_all_components_except(ossia::time_sync& n)
   disable_component:
     reset_component(*n);
   }
+}
+
+const sync_set& scenario::component_of(ossia::time_sync& n)
+{
+  auto& stack = m_component_visit_stack;
+  auto& cache = m_component_visit_cache;
+
+  stack.clear();
+  cache.clear();
+
+  cache.insert(&n);
+  stack.push_back(&n);
+
+  while(!stack.empty())
+  {
+    auto n = stack.back();
+    stack.pop_back();
+
+    for(auto& ev : n->get_time_events())
+    {
+      for(auto& cst : ev->previous_time_intervals())
+      {
+        auto& pn = cst->get_start_event().get_time_sync();
+        if(cache.find(&pn) == cache.end())
+        {
+          cache.insert(&pn);
+          stack.push_back(&pn);
+        }
+      }
+
+      for(auto& cst : ev->next_time_intervals())
+      {
+        auto& pn = cst->get_end_event().get_time_sync();
+        if(cache.find(&pn) == cache.end())
+        {
+          cache.insert(&pn);
+          stack.push_back(&pn);
+        }
+      }
+    }
+  }
+  return cache;
 }
 
 void scenario::reset_component(ossia::time_sync& n)

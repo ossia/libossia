@@ -169,6 +169,11 @@ public:
   [[nodiscard]] bool is_autotrigger() const noexcept;
   void set_autotrigger(bool) noexcept;
 
+  //! A latched sync keeps a trigger request received before it evaluates,
+  //! and fires on it once it is reached, instead of dropping it.
+  [[nodiscard]] bool is_trigger_latched() const noexcept { return m_latch; }
+  void set_trigger_latched(bool l) noexcept { m_latch = l; }
+
   [[nodiscard]] bool is_start() const noexcept;
   void set_start(bool) noexcept;
 
@@ -240,6 +245,7 @@ private:
   bool m_muted : 1;
   bool m_autotrigger : 1;
   bool m_is_being_triggered : 1;
+  bool m_latch : 1;
 };
 
 }

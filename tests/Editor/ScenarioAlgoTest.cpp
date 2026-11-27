@@ -3,6 +3,8 @@
 
 #include "TestUtils.hpp"
 
+#include <cmath>
+
 #include <ossia/detail/config.hpp>
 
 #include <ossia/dataflow/execution/merged_policy.hpp>
@@ -322,6 +324,7 @@ TEST_CASE("test_exec_chain_multi_infinite", "test_exec_chain_multi_infinite")
     REQUIRE(c0->get_date() == 0_tv);
     REQUIRE(e1->get_status() & time_event::status::FINISHED);
 
+    // e1's condition became true from outside: c1 starts at the next tick.
     REQUIRE(c1->get_date() == 0_tv);
     REQUIRE(e2->get_status() == time_event::status::NONE);
 
@@ -423,28 +426,23 @@ TEST_CASE("test_exec_two_branch_infinite", "test_exec_two_branch_infinite")
   e1->get_time_sync().set_expression(ossia::expressions::make_expression_atom(
       1, ossia::expressions::comparator::EQUAL, 1));
 
-  // TODO we would like another behaviour :
-  // right now there is an additional tick needed for triggering e2 after e1, while we would like them to happen directly
-  // however this means that c2 would not execute at all...
+  // e1 fires at the start of the tick, c2 (min 0) makes e2 ready at once and
+  // c0 is at its max: e2 fires in the same tick and c3 gets all of it.
   {
     s.interval->tick(2_tv, default_request());
     std::cout << e1->get_status() << " " << e2->get_status() << " " << e3->get_status()
               << std::endl;
 
-    // FIXME there is some indeterminism here. Hypothesis is that this is due because of a pointer set.
-    //REQUIRE(c0->get_date() == 0_tv);
-    REQUIRE(c0->get_date() == 25_tv);
+    REQUIRE(c0->get_date() == 0_tv);
     REQUIRE(e1->get_status() & time_event::status::FINISHED);
 
     REQUIRE(c1->get_date() == 0_tv);
-    //REQUIRE(e2->get_status() & time_event::status::FINISHED);
-    REQUIRE(e2->get_status() == time_event::status::NONE);
+    REQUIRE(e2->get_status() & time_event::status::FINISHED);
 
     REQUIRE(c2->get_date() == 0_tv);
     REQUIRE(e3->get_status() == time_event::status::NONE);
 
-    //REQUIRE(c3->get_date() == 2_tv);
-    REQUIRE(c3->get_date() == 0_tv);
+    REQUIRE(c3->get_date() == 2_tv);
   }
 
   {
@@ -461,8 +459,7 @@ TEST_CASE("test_exec_two_branch_infinite", "test_exec_two_branch_infinite")
     REQUIRE(c2->get_date() == 0_tv);
     REQUIRE(e3->get_status() == time_event::status::NONE);
 
-    //REQUIRE(c3->get_date() == 4_tv);
-    REQUIRE(c3->get_date() == 2_tv);
+    REQUIRE(c3->get_date() == 4_tv);
   }
 }
 
@@ -492,13 +489,14 @@ TEST_CASE("test_min", "test_min")
   s.interval->tick(
       1500_tv, default_request()); // Get into the min; the node is triggered
   REQUIRE(c0->get_date() == 0_tv);
-  REQUIRE(c1->get_date() == 0_tv);
+  // c0 reached its min 1000 into the tick: c1 gets the other 500.
+  REQUIRE(c1->get_date() == 500_tv);
 
   // whole tick goes in the next interval
   s.interval->tick(5000_tv, default_request());
 
   REQUIRE(c0->get_date() == 0_tv);
-  REQUIRE(c1->get_date() == 5000_tv);
+  REQUIRE(c1->get_date() == 5500_tv);
 }
 
 TEST_CASE("test_max", "test_max")
@@ -731,6 +729,8 @@ TEST_CASE("test_trigger", "test_trigger")
   s.interval->tick(15_tv, default_request());
   std::cout << c0->get_date() << c1->get_date() << std::endl;
   REQUIRE(c0->get_date() == 0_tv); // executed, we go on to the next one
+  // c0 reached its min 5 into the tick, its condition is true: a condition
+  // comes from outside, c1 starts at the next tick.
   REQUIRE(c1->get_date() == 0_tv);
   REQUIRE(e1->get_status() & ossia::time_event::status::FINISHED);
 
@@ -1154,6 +1154,24 @@ TEST_CASE("test_offset", "test_offset")
   //        }
 }
 
+namespace
+{
+//! A tick of the root whose musical span is [start; end[ in quarters, so that
+//! quantized syncs only fire on the grid points it contains.
+ossia::token_request musical_request(double start, double end)
+{
+  ossia::token_request req;
+  req.tempo = 120;
+  req.speed = 1.;
+  req.signature = {4, 4};
+  req.musical_start_last_bar = std::floor(start / 4.) * 4.;
+  req.musical_end_last_bar = std::floor(end / 4.) * 4.;
+  req.musical_start_position = start;
+  req.musical_end_position = end;
+  return req;
+}
+}
+
 TEST_CASE("test_musical_bar", "test_musical_bar")
 {
 
@@ -1201,7 +1219,7 @@ TEST_CASE("test_musical_bar", "test_musical_bar")
 
   // Tick a bit : nothing happens
   {
-    s.interval->tick(500_tv, default_request());
+    s.interval->tick(500_tv, musical_request(5. / 22050., 505. / 22050.));
 
     REQUIRE(c0->get_date() == 505_tv);
     REQUIRE(e1->get_status() == time_event::status::PENDING);
@@ -1210,7 +1228,7 @@ TEST_CASE("test_musical_bar", "test_musical_bar")
     REQUIRE(e2->get_status() == time_event::status::NONE);
   }
   {
-    s.interval->tick(500_tv, default_request());
+    s.interval->tick(500_tv, musical_request(505. / 22050., 1005. / 22050.));
 
     REQUIRE(c0->get_date() == 1005_tv);
     REQUIRE(e1->get_status() == time_event::status::PENDING);
@@ -1219,7 +1237,7 @@ TEST_CASE("test_musical_bar", "test_musical_bar")
     REQUIRE(e2->get_status() == time_event::status::NONE);
   }
   {
-    s.interval->tick(22050_tv - 1005_tv, default_request());
+    s.interval->tick(22050_tv - 1005_tv, musical_request(1005. / 22050., 1.));
 
     REQUIRE(c0->get_date() == 22050_tv);
     REQUIRE(e1->get_status() == time_event::status::PENDING);
@@ -1247,7 +1265,7 @@ TEST_CASE("test_musical_bar", "test_musical_bar")
 
     REQUIRE(e1->get_status() & time_event::status::FINISHED);
     ossia::simple_token_request_vec expected0{
-        {.prev_date = 22050_tv, .date = 88199_tv, .offset = 0_tv}};
+        {.prev_date = 22050_tv, .date = 88200_tv, .offset = 0_tv}};
 
     REQUIRE(c0->get_date() == 0_tv);
 
@@ -1256,11 +1274,11 @@ TEST_CASE("test_musical_bar", "test_musical_bar")
 
     ossia::simple_token_request_vec expected1{
         ossia::simple_token_request{
-            .prev_date = 0_tv, .date = 22051_tv, .offset = 66149_tv}
+            .prev_date = 0_tv, .date = 22050_tv, .offset = 66150_tv}
         // == 88200_tv - 22050_tv
     };
 
-    REQUIRE(c1->get_date() == 22051_tv);
+    REQUIRE(c1->get_date() == 22050_tv);
     REQUIRE(!c1->node->requested_tokens.empty());
     REQUIRE(c1->node->requested_tokens == expected1);
     REQUIRE(e2->get_status() == time_event::status::PENDING);
@@ -1320,9 +1338,11 @@ TEST_CASE("test_musical_bar_offset", "test_musical_bar_offset")
   e1->get_time_sync().set_expression(ossia::expressions::make_expression_atom(
       1, ossia::expressions::comparator::EQUAL, 1));
 
-  // Tick a bit : nothing happens
+  // Tick a bit : nothing happens. The tick starts just past the bar at quarter
+  // 8: the trigger waits for the next one.
   {
-    s.interval->tick(500_tv, default_request());
+    s.interval->tick(
+        500_tv, musical_request(8. + 1e-6, (88200_tv * 2 + 500_tv).impl / 22050.));
 
     REQUIRE(c0->get_date() == 88200_tv * 0.5 + 500_tv); // 44600
     REQUIRE(e1->get_status() == time_event::status::PENDING);
@@ -1357,7 +1377,7 @@ TEST_CASE("test_musical_bar_offset", "test_musical_bar_offset")
 
     REQUIRE(e1->get_status() & time_event::status::FINISHED);
     ossia::simple_token_request_vec expected0{
-        {.prev_date = 44600_tv, .date = 44600_tv + 87700_tv - 1_tv, .offset = 0_tv}};
+        {.prev_date = 44600_tv, .date = 44600_tv + 87700_tv, .offset = 0_tv}};
 
     REQUIRE(c0->get_date() == 0_tv);
 
@@ -1365,9 +1385,9 @@ TEST_CASE("test_musical_bar_offset", "test_musical_bar_offset")
     REQUIRE(c0->node->requested_tokens == expected0);
 
     ossia::simple_token_request_vec expected1{
-        {.prev_date = 0_tv, .date = 501_tv, .offset = 88200_tv - 501_tv}};
+        {.prev_date = 0_tv, .date = 500_tv, .offset = 88200_tv - 500_tv}};
 
-    REQUIRE(c1->get_date() == 501_tv);
+    REQUIRE(c1->get_date() == 500_tv);
     REQUIRE(!c1->node->requested_tokens.empty());
     REQUIRE(c1->node->requested_tokens == expected1);
     REQUIRE(e2->get_status() == time_event::status::PENDING);
@@ -1457,7 +1477,7 @@ TEST_CASE("test_musical_quarter", "test_musical_quarter")
 
     REQUIRE(e1->get_status() & time_event::status::FINISHED);
     ossia::simple_token_request_vec expected0{
-        {.prev_date = 20050_tv, .date = 22049_tv, .offset = 0_tv}};
+        {.prev_date = 20050_tv, .date = 22050_tv, .offset = 0_tv}};
 
     REQUIRE(c0->get_date() == 0_tv);
 
@@ -1466,11 +1486,11 @@ TEST_CASE("test_musical_quarter", "test_musical_quarter")
 
     ossia::simple_token_request_vec expected1{
         ossia::simple_token_request{
-            .prev_date = 0_tv, .date = 3001_tv, .offset = 1999_tv}
+            .prev_date = 0_tv, .date = 3000_tv, .offset = 2000_tv}
         // == 88200_tv - 22050_tv
     };
 
-    REQUIRE(c1->get_date() == 3001_tv);
+    REQUIRE(c1->get_date() == 3000_tv);
     REQUIRE(!c1->node->requested_tokens.empty());
     REQUIRE(c1->node->requested_tokens == expected1);
     REQUIRE(e2->get_status() == time_event::status::PENDING);
@@ -1559,7 +1579,7 @@ TEST_CASE("test_musical_eighth", "test_musical_eighth")
 
     REQUIRE(e1->get_status() & time_event::status::FINISHED);
     ossia::simple_token_request_vec expected0{
-        {.prev_date = 60_tv, .date = 11024_tv, .offset = 0_tv}};
+        {.prev_date = 60_tv, .date = 11025_tv, .offset = 0_tv}};
 
     REQUIRE(c0->get_date() == 0_tv);
 
@@ -1567,9 +1587,9 @@ TEST_CASE("test_musical_eighth", "test_musical_eighth")
     REQUIRE(c0->node->requested_tokens == expected0);
 
     ossia::simple_token_request_vec expected1{
-        {.prev_date = 0_tv, .date = 9036_tv, .offset = 10964_tv}};
+        {.prev_date = 0_tv, .date = 9035_tv, .offset = 10965_tv}};
 
-    REQUIRE(c1->get_date() == 9036_tv);
+    REQUIRE(c1->get_date() == 9035_tv);
     REQUIRE(!c1->node->requested_tokens.empty());
     REQUIRE(c1->node->requested_tokens == expected1);
     REQUIRE(e2->get_status() == time_event::status::PENDING);
