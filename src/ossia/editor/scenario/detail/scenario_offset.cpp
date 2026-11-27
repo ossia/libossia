@@ -370,6 +370,8 @@ void scenario::prepare_offset()
   m_pendingEvents.clear();
   m_maxReachedEvents.clear();
   m_overticks.clear();
+  m_ready_overticks.clear();
+  m_ready_cascaded.clear();
   m_itv_end_map.clear();
 }
 

@@ -27,6 +27,7 @@ time_sync::time_sync()
     , m_muted{}
     , m_autotrigger{}
     , m_is_being_triggered{}
+    , m_latch{}
 {
   m_timeEvents.reserve(4);
 }

@@ -186,6 +186,14 @@ private:
   small_event_vec m_pendingEvents;
   small_event_vec m_maxReachedEvents;
   overtick_map m_overticks; // used as cache
+  // Where, in this tick, the intervals before a sync all passed their min:
+  // used when that sync fires without any interval reaching its max (no
+  // trigger, a trigger, an expression), so what follows starts at that point
+  // instead of on the next tick.
+  overtick_map m_ready_overticks; // used as cache
+  // Syncs that already handed such a remainder on in this tick: a loop
+  // shorter than a tick plays once per tick, never forever.
+  sync_set m_ready_cascaded; // used as cache
   ossia::flat_map<time_interval*, time_value> m_itv_end_map;
   sync_set m_retry_syncs; // used as cache
   sync_set m_endNodes;    // used as cache
@@ -253,6 +261,9 @@ private:
   void stop_interval(ossia::time_interval& itv);
   void reset_component(ossia::time_sync& n);
   void reset_all_components_except(ossia::time_sync& n);
+  //! The syncs connected to n through intervals, n included. Valid until the
+  //! next call, or the next reset.
+  const sync_set& component_of(ossia::time_sync& n);
 
   void state_impl_backward(const ossia::token_request& tk, time_value tick_amount);
   void run_interval_backward(

@@ -10,6 +10,8 @@
 
 #include <boost/config.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <csignal>
 
 namespace ossia
@@ -307,6 +309,54 @@ int64_t time_interval::take_backward_step(
   return -take_step(-double(date.impl) * f);
 }
 
+namespace
+{
+//! The parent's request as seen by a tick that covers only part of the
+//! parent's tick: [offset; offset + length[ in the parent's dates. An interval
+//! without a signature of its own reads its musical position from the
+//! parent's, which spans the whole parent tick.
+const ossia::token_request& musical_slice(
+    const ossia::token_request& parent, ossia::time_value offset, double length,
+    ossia::token_request& storage) noexcept
+{
+  const double whole = double((parent.date - parent.prev_date).impl);
+  const double span = parent.musical_end_position - parent.musical_start_position;
+  if(whole <= 0. || span <= 0. || length < 0.)
+    return parent;
+
+  const double from = double((offset - parent.offset).impl);
+  const double to = from + length;
+  if(from <= 0. && to >= whole)
+    return parent;
+
+  storage = parent;
+  const bool valid_sig = parent.signature.upper > 0 && parent.signature.lower > 0;
+  const double quarters_in_bar
+      = valid_sig ? 4. * parent.signature.upper / parent.signature.lower : 4.;
+  const double base = parent.musical_start_last_signature;
+  const auto last_bar = [&](double position) {
+    return base + std::floor((position - base) / quarters_in_bar) * quarters_in_bar;
+  };
+
+  if(from > 0.)
+  {
+    // The dates are whole flicks, truncated: the position of a point the
+    // slice starts on comes back a hair late. Lean early so that the point
+    // belongs to this slice.
+    storage.musical_start_position
+        = parent.musical_start_position + span * (from / whole) - 1e-9;
+    storage.musical_start_last_bar = std::max(
+        parent.musical_start_last_bar, last_bar(storage.musical_start_position));
+  }
+  if(to < whole)
+  {
+    storage.musical_end_position = parent.musical_start_position + span * (to / whole);
+    storage.musical_end_last_bar = last_bar(storage.musical_end_position);
+  }
+  return storage;
+}
+}
+
 void time_interval::tick_offset(
     time_value date, ossia::time_value offset,
     const ossia::token_request& parent_request, int32_t start_sample,
@@ -339,15 +389,18 @@ void time_interval::tick_offset(
     double speed
         = (m_speed * speed_override() * t0 / ossia::root_tempo) / parent_request.speed;
 
+    ossia::token_request slice;
     tick_impl(
         m_date, m_date + take_step(date.impl * speed), to_local_offset(offset, speed),
-        parent_request);
+        musical_slice(parent_request, offset, double(date.impl), slice));
   }
   else
   {
+    ossia::token_request slice;
     tick_impl(
         m_date, m_date + take_step(date.impl * m_speed),
-        to_local_offset(offset, m_speed), parent_request);
+        to_local_offset(offset, m_speed),
+        musical_slice(parent_request, offset, double(date.impl), slice));
   }
 }
 
@@ -358,9 +411,13 @@ void time_interval::tick_offset_speed_precomputed(
 {
   m_tick_start_sample = start_sample;
   m_tick_length_sample = length_sample;
+  // date is in this interval's frame here, the slice in the parent's.
+  const double f = local_time_factor(parent_request);
+  ossia::token_request slice;
   tick_impl(
-      m_date, m_date + date.impl,
-      to_local_offset(offset, local_time_factor(parent_request)), parent_request);
+      m_date, m_date + date.impl, to_local_offset(offset, f),
+      f > 0. ? musical_slice(parent_request, offset, double(date.impl) / f, slice)
+             : parent_request);
 }
 
 time_signature time_interval::signature(
