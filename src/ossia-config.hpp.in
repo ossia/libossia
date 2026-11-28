@@ -17,6 +17,7 @@
 #cmakedefine OSSIA_PROTOCOL_HID
 #cmakedefine OSSIA_PROTOCOL_WIIMOTE
 #cmakedefine OSSIA_PROTOCOL_ARTNET
+#cmakedefine OSSIA_ENABLE_LINK
 #cmakedefine OSSIA_PROTOCOL_MQTT5
 
 // Additional features

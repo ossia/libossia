@@ -8,7 +8,7 @@ namespace ossia
 class audio_parameter;
 class virtual_audio_parameter;
 class mapped_audio_parameter;
-class OSSIA_EXPORT audio_protocol final : public ossia::net::protocol_base
+class OSSIA_EXPORT audio_protocol : public ossia::net::protocol_base
 {
 public:
   audio_protocol();

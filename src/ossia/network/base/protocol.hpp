@@ -185,6 +185,9 @@ public:
   // Use this to refresh audio buffers for non-audio-protocol devices.
   virtual void pre_tick(std::size_t buffer_size) { }
 
+  // Called at the end of each audio tick, once the values have been committed.
+  virtual void post_tick(std::size_t buffer_size) { }
+
   // By default feedback is enabled. Disabling it means that the protocol
   // won't send any data, just apply the incoming messages - useful for preventing feedback loops while
   // loading things

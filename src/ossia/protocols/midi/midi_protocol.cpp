@@ -6,6 +6,8 @@
 #include <ossia/protocols/midi/midi_device.hpp>
 #include <ossia/protocols/midi/midi_protocol.hpp>
 
+#include <chrono>
+
 #include <libremidi/backends/alsa_seq/config.hpp>
 #include <libremidi/libremidi.hpp>
 #include <libremidi/message.hpp>
@@ -668,6 +670,15 @@ void midi_protocol::midi_callback(libremidi::message&& mess)
   {
     on_learn(mess);
     return;
+  }
+
+  if(mess.bytes[0] >= 0xF0 && !system_listeners.empty())
+  {
+    const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                         std::chrono::steady_clock::now().time_since_epoch())
+                         .count();
+    system_listeners.dispatch(
+        std::span<const uint8_t>(mess.bytes.data(), mess.bytes.size()), now);
   }
 
   if(m_registers)

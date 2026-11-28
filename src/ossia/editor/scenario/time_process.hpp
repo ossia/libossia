@@ -30,6 +30,9 @@ public:
   /*! destructor */
   virtual ~time_process();
 
+  //! The interval the process is in, while it is in one
+  time_interval* parent_interval{};
+
   /*! get a #StateElement from the process on its parent #time_interval
    offset
    \details don't call offset when the parent #time_interval is running

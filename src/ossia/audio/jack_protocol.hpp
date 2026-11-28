@@ -387,6 +387,7 @@ private:
     ossia::audio_tick_state ts{
         float_input, float_output,    (int)inputs,      (int)outputs,
         nframes,     pos.usecs / 1e6, transport_frames, st};
+    ts.host_time_ns = int64_t(pos.usecs) * 1000;
     self.audio_tick(ts);
 
     self.tick_end();
