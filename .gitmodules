@@ -130,3 +130,6 @@
 [submodule "3rdparty/abseil-cpp"]
 	path = 3rdparty/abseil-cpp
 	url = https://github.com/abseil/abseil-cpp
+[submodule "3rdparty/link"]
+	path = 3rdparty/link
+	url = https://github.com/Ableton/link.git
