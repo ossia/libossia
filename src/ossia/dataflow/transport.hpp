@@ -21,6 +21,7 @@ struct tick_transport_info
   quarter_note musical_start_last_signature{};
 
   quarter_note musical_start_last_bar{};
+  int64_t musical_start_bar_index{};
   quarter_note musical_start_position{};
 
   quarter_note musical_end_last_bar{};

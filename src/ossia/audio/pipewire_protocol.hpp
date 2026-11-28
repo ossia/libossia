@@ -646,6 +646,7 @@ public:
       ossia::audio_tick_state ts{
           m_chunk_in.data(), m_chunk_out.data(), (int)inputs, (int)outputs,
           n, secs + offset / rate};
+      ts.host_time_ns = int64_t((secs + offset / rate) * 1e9);
       audio_tick(ts);
     });
     tick_end();
