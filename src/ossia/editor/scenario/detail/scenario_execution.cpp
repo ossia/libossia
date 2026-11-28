@@ -393,14 +393,13 @@ void scenario::state_impl(const ossia::token_request& tk)
           mark_end_discontinuous{}(*itv);
           itv->stop();
         }
-        // Starting at or past the nominal end would make start() stop the
-        // interval at once.
+        // Starting at or past the max would make start() stop the interval at once.
         auto start_from = from;
-        const auto& nominal = itv->get_nominal_duration();
+        const auto& max = itv->get_max_duration();
         if(start_from.impl < 0)
           start_from.impl = 0;
-        else if(start_from >= nominal && nominal.impl > 0)
-          start_from.impl = nominal.impl - 1;
+        else if(!max.infinite() && start_from >= max && max.impl > 0)
+          start_from.impl = max.impl - 1;
         itv->set_offset(start_from);
         itv->set_parent_speed(tk.speed);
         itv->start();

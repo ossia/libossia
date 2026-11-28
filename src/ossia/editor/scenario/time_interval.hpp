@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <ossia/detail/config.hpp>
 
 #include <ossia/dataflow/transport.hpp>
@@ -85,6 +86,45 @@ public:
   void set_speed(double g) noexcept { m_speed = g; }
 
   void set_parent_speed(double sp) noexcept { m_parentSpeed = sp; }
+
+  //! A follower drives this interval: it owns the speed factor, and the
+  //! Tempo process's Speed and Position inlets are ignored
+  void set_driven(bool d) noexcept
+  {
+    m_driven = d;
+    m_drive_speed = 1.;
+  }
+  [[nodiscard]] bool driven() const noexcept { return m_driven; }
+  //! While driven: multiplies the interval's own speed
+  void set_drive_speed(double s) noexcept { m_drive_speed = s; }
+  [[nodiscard]] double drive_speed() const noexcept { return m_driven ? m_drive_speed : 1.; }
+  //! Something else tried to drive the interval while it was driven: the
+  //! Speed or Position inlet, or a second follower
+  void note_drive_conflict() noexcept
+  {
+    m_drive_conflicts.fetch_add(1, std::memory_order_relaxed);
+  }
+  //! How many times that happened; any thread
+  [[nodiscard]] uint64_t drive_conflicts() const noexcept
+  {
+    return m_drive_conflicts.load(std::memory_order_relaxed);
+  }
+  //! How many times transport() or offset() moved the interval
+  [[nodiscard]] uint64_t relocations() const noexcept { return m_relocations; }
+  [[nodiscard]] double get_parent_speed() const noexcept { return m_parentSpeed; }
+  [[nodiscard]] bool has_tempo_curve() const noexcept { return m_hasTempo; }
+  //! Quarter notes from the start, at the current date
+  [[nodiscard]] double quarters() const noexcept
+  {
+    return double(m_date.impl) / m_quarter_duration;
+  }
+  [[nodiscard]] double quarter_duration() const noexcept { return m_quarter_duration; }
+  //! The tempo the curve, or the Tempo inlet, gives at `date`
+  [[nodiscard]] double tempo_at(time_value date) const noexcept { return tempo(date); }
+  //! Seconds of real time from the interval's start to `date`, through its tempo
+  [[nodiscard]] double physical_seconds(time_value date) const noexcept;
+  //! The date reached after `seconds` of real time from the interval's start
+  [[nodiscard]] time_value date_at_physical(double seconds) const noexcept;
   tick_transport_info current_transport_info() const noexcept;
 
   void
@@ -299,12 +339,17 @@ private:
   ossia::quarter_note m_musical_start_last_signature{};
 
   ossia::quarter_note m_musical_start_last_bar{};
+  int64_t m_musical_start_bar_index{};
   ossia::quarter_note m_musical_start_position{};
 
   ossia::quarter_note m_musical_end_last_bar{};
   ossia::quarter_note m_musical_end_position{};
 
   double m_speed{1.}; /// tick length is multiplied by this
+  double m_drive_speed{1.};
+  uint64_t m_relocations{};
+  bool m_driven{false};
+  std::atomic<uint64_t> m_drive_conflicts{};
   double m_date_residue{}; /// sub-flick part of the advance, carried to the next tick
   double m_globalSpeed{1.};
   double m_parentSpeed{1.};

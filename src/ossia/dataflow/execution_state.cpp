@@ -632,6 +632,9 @@ bool execution_state::in_local_scope(net::parameter_base& other) const
 void execution_state::commit()
 {
   m_policy->commit();
+
+  for(auto& dev : m_devices_exec)
+    dev->get_protocol().post_tick(bufferSize);
 }
 void execution_state::insert(
     ossia::net::parameter_base& dest, const ossia::value_port& v)
@@ -696,6 +699,11 @@ double exec_state_facade::startDate() const noexcept
 double exec_state_facade::currentDate() const noexcept
 {
   return impl->cur_date;
+}
+
+int64_t exec_state_facade::hostTime() const noexcept
+{
+  return impl->host_time_ns;
 }
 
 ossia::net::node_base* exec_state_facade::find_node(std::string_view name) const noexcept

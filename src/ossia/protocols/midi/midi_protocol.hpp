@@ -10,6 +10,8 @@
 #include <ossia/protocols/midi/detail/channel.hpp>
 #include <ossia/protocols/midi/midi_stream.hpp>
 
+#include <ossia/network/common/raw_listener.hpp>
+
 #include <libremidi/api.hpp>
 #include <libremidi/configurations.hpp>
 #include <libremidi/detail/conversion.hpp>
@@ -114,6 +116,10 @@ public:
   void set_learning(bool);
 
   libremidi::midi_in* midi_in() const noexcept override { return m_input.get(); }
+
+  //! System common and real-time messages and system exclusive (MTC, clock,
+  //! MMC, MSC), on the MIDI thread, timestamped with std::chrono::steady_clock
+  ossia::net::raw_listener_set system_listeners;
 
   //! A channel node stands for its channel; everything else for the whole
   //! stream.
