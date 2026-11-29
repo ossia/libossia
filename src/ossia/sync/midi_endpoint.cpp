@@ -57,27 +57,16 @@ void midi_endpoint::publish_mtc(int64_t host_ns, bool running) noexcept
   const auto pos = m_mtc.position();
   const double seconds = to_seconds(pos);
   const double direction = m_mtc.forward() ? 1. : -1.;
+  double speed = direction;
   if(running)
   {
-    if(m_mtc_speed_valid && m_mtc_speed * direction < 0.)
-      m_mtc_speed_valid = false;
-    if(m_mtc_prev_ns != 0)
-    {
-      const double dt = double(host_ns - m_mtc_prev_ns) * 1e-9;
-      const double dp = seconds - m_mtc_prev_position;
-      if(dt > 0. && dt < 0.5 && std::abs(dp) < 1. && dp * direction > 0.)
-      {
-        const double inst = dp / dt;
-        m_mtc_speed = m_mtc_speed_valid ? m_mtc_speed + 0.25 * (inst - m_mtc_speed) : inst;
-        m_mtc_speed_valid = true;
-      }
-    }
-    m_mtc_prev_position = seconds;
-    m_mtc_prev_ns = host_ns;
+    if(m_mtc_speed.valid && m_mtc_speed.speed * direction < 0.)
+      m_mtc_speed.reset();
+    speed = m_mtc_speed.update(seconds, host_ns, direction);
   }
   else
   {
-    m_mtc_prev_ns = 0;
+    m_mtc_speed.restart();
   }
 
   source_sample s;
@@ -85,7 +74,7 @@ void midi_endpoint::publish_mtc(int64_t host_ns, bool running) noexcept
   s.running = running;
   s.domain = time_domain::seconds;
   s.rate = pos.rate;
-  s.speed = m_mtc_speed_valid ? m_mtc_speed : direction;
+  s.speed = speed;
   s.position
       = seconds
         - (running && !m_mtc.from_full_frame() ? direction * 0.25 / exact_fps(pos.rate) : 0.);
@@ -116,10 +105,7 @@ void midi_endpoint::receive(std::span<const uint8_t> b, int64_t host_ns) noexcep
       if(m_opts.mtc_in && b.size() >= 2)
       {
         if(m_last_qf_ns != 0 && host_ns - m_last_qf_ns > int64_t(100'000'000))
-        {
-          m_mtc_speed_valid = false;
-          m_mtc_prev_ns = 0;
-        }
+          m_mtc_speed.reset();
         m_last_qf_ns = host_ns;
         if(m_mtc.quarter_frame(b[1]))
           publish_mtc(host_ns, true);

@@ -14,6 +14,44 @@ enum class time_domain : uint8_t
   quarters
 };
 
+//! The speed of a clock that only sends where it is, from its last positions
+struct speed_estimator
+{
+  double speed{1.};
+  bool valid{};
+  double last_position{};
+  int64_t last_ns{};
+
+  //! A position of the running clock at host_ns; the speed, or `fallback`
+  //! until it is measured. A jump keeps the speed measured before it.
+  double update(double position, int64_t host_ns, double fallback = 1.) noexcept
+  {
+    if(last_ns != 0)
+    {
+      const double dt = double(host_ns - last_ns) * 1e-9;
+      const double dp = position - last_position;
+      if(dt > 0. && dt < 0.5 && dp != 0. && dp > -1. && dp < 1.)
+      {
+        const double inst = dp / dt;
+        if(valid && inst * speed < 0.)
+          valid = false;
+        speed = valid ? speed + 0.25 * (inst - speed) : inst;
+        valid = true;
+      }
+    }
+    last_position = position;
+    last_ns = host_ns;
+    return valid ? speed : fallback;
+  }
+  //! The next position starts a new measure; the speed is kept
+  void restart() noexcept { last_ns = 0; }
+  void reset() noexcept
+  {
+    valid = false;
+    last_ns = 0;
+  }
+};
+
 //! Where an external clock was at a moment of the host clock.
 struct source_sample
 {

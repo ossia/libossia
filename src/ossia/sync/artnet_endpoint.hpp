@@ -62,5 +62,6 @@ private:
 
   // Receiving: the socket's thread only
   int64_t m_last_frame{-1};
+  speed_estimator m_speed;
 };
 }

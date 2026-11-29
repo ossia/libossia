@@ -73,7 +73,8 @@ private:
   osc_endpoint_options m_opts;
   std::mutex m_receive_mutex;
   bool m_playing{};
-  int64_t m_last_position_ns{};
+  int64_t m_next_position_ns{};
+  speed_estimator m_speed;
 
   //! Formatted once: the audio thread only changes their values
   ossia::net::full_parameter_data m_position[4];
