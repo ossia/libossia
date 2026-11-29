@@ -19,6 +19,18 @@ osc_endpoint::osc_endpoint(ossia::net::device_base& dev, osc_endpoint_options op
     m_opts.prefix.pop_back();
   if(!m_opts.prefix.empty() && !m_opts.prefix.starts_with('/'))
     m_opts.prefix.insert(0, 1, '/');
+  const auto& p = m_opts.prefix;
+  m_position[0] = {p + "/position", 0.f};
+  m_position[1] = {p + "/smpte", to_string(smpte_time{.rate = m_opts.rate})};
+  m_position[2] = {p + "/playing", false};
+  m_position[3] = {p + "/tempo", 0.f};
+  if(m_opts.command_map)
+  {
+    m_play = m_opts.command_map->format(msg::play{}, m_opts.rate);
+    m_stop = m_opts.command_map->format(msg::stop{}, m_opts.rate);
+    m_locate = m_opts.command_map->format(
+        msg::locate{smpte_time{.rate = m_opts.rate}}, m_opts.rate);
+  }
   if(m_opts.receive)
   {
     dev.on_unhandled_message.connect<&osc_endpoint::on_unhandled>(*this);
@@ -96,7 +108,17 @@ void osc_endpoint::receive(
   }
 }
 
-void osc_endpoint::push(ossia::net::full_parameter_data&& d) noexcept
+namespace
+{
+//! The timecode as text, short enough for std::string to keep inline
+ossia::value text(const smpte_time& t) noexcept
+{
+  char buf[32];
+  return std::string(buf, to_chars(t, buf));
+}
+}
+
+void osc_endpoint::push(const ossia::net::full_parameter_data& d) noexcept
 try
 {
   if(auto dev = m_dev.load(std::memory_order_acquire))
@@ -107,17 +129,24 @@ catch(...)
 }
 
 void osc_endpoint::send_position(const timeline_state& at) noexcept
-try
 {
   const double seconds = at.seconds + m_opts.offset;
-  const auto& p = m_opts.prefix;
-  push({p + "/position", float(seconds)});
-  push({p + "/smpte", to_string(from_seconds(seconds, m_opts.rate))});
-  push({p + "/playing", at.running});
-  push({p + "/tempo", float(at.tempo)});
+  m_position[0].set_value(float(seconds));
+  m_position[1].set_value(text(from_seconds(seconds, m_opts.rate)));
+  m_position[2].set_value(at.running);
+  m_position[3].set_value(float(at.tempo));
+  for(const auto& d : m_position)
+    push(d);
 }
-catch(...)
+
+void osc_endpoint::send_prepared(
+    std::optional<ossia::net::full_parameter_data>& d, const smpte_time* t) noexcept
 {
+  if(!d)
+    return;
+  if(t && d->value().target<std::string>())
+    d->set_value(text(*t));
+  push(*d);
 }
 
 void osc_endpoint::send(
@@ -146,14 +175,16 @@ void osc_endpoint::transport(
   switch(ev)
   {
     case transport_event::started:
-      send_command({0x7F, msg::play{}});
+      send_prepared(m_play, nullptr);
       break;
     case transport_event::stopped:
-      send_command({0x7F, msg::stop{}});
+      send_prepared(m_stop, nullptr);
       break;
-    case transport_event::located:
-      send_command({0x7F, msg::locate{from_seconds(at.seconds + m_opts.offset, m_opts.rate)}});
+    case transport_event::located: {
+      const auto t = from_seconds(at.seconds + m_opts.offset, m_opts.rate);
+      send_prepared(m_locate, &t);
       break;
+    }
   }
 }
 
@@ -165,7 +196,7 @@ try
   auto d = m_opts.command_map->format(m.msg, m_opts.rate);
   if(!d)
     return false;
-  push(std::move(*d));
+  push(*d);
   return true;
 }
 catch(...)

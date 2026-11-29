@@ -108,6 +108,8 @@ public:
   static std::vector<midi_info> scan(libremidi::API = libremidi::API::UNSPECIFIED);
 
   void push_value(const libremidi::message&) override;
+  //! Sends raw bytes without building a message
+  void push_bytes(std::span<const uint8_t> bytes) noexcept;
   void push_value(const libremidi::ump&) override;
 
   void enable_registration() override;

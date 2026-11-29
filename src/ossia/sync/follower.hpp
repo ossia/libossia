@@ -20,7 +20,9 @@ enum class chase_state : uint8_t
   freewheel,
   stopped,
   //! Another follower drives the interval
-  conflict
+  conflict,
+  //! The hub was full
+  refused
 };
 
 struct follow_options
@@ -45,6 +47,8 @@ class OSSIA_EXPORT follower
 {
 public:
   follow_options options;
+
+  follower();
 
   void attach(ossia::time_interval& itv) noexcept;
   void detach(ossia::time_interval& itv) noexcept;

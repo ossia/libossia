@@ -80,13 +80,18 @@ smpte_time normalized(smpte_time t) noexcept
   return t;
 }
 
+int to_chars(const smpte_time& t, char (&buf)[32]) noexcept
+{
+  const int n = std::snprintf(
+      buf, sizeof(buf), "%02d:%02d:%02d%c%02d", t.hours, t.minutes, t.seconds,
+      is_drop_frame(t.rate) ? ';' : ':', t.frames);
+  return std::clamp(n, 0, int(sizeof(buf)) - 1);
+}
+
 std::string to_string(const smpte_time& t)
 {
   char buf[32];
-  std::snprintf(
-      buf, sizeof(buf), "%02d:%02d:%02d%c%02d", t.hours, t.minutes, t.seconds,
-      is_drop_frame(t.rate) ? ';' : ':', t.frames);
-  return buf;
+  return std::string(buf, to_chars(t, buf));
 }
 
 std::optional<smpte_time> parse_smpte(std::string_view str, frame_rate r)
