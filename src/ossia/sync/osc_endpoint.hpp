@@ -65,13 +65,18 @@ public:
 private:
   void on_unhandled(std::string address, const ossia::value& v);
   void on_message(const ossia::net::parameter_base& p);
-  void push(ossia::net::full_parameter_data&& d) noexcept;
+  void push(const ossia::net::full_parameter_data& d) noexcept;
   void send_position(const timeline_state& at) noexcept;
+  void send_prepared(std::optional<ossia::net::full_parameter_data>& d, const smpte_time* t) noexcept;
 
   std::atomic<ossia::net::device_base*> m_dev{};
   osc_endpoint_options m_opts;
   std::mutex m_receive_mutex;
   bool m_playing{};
   int64_t m_last_position_ns{};
+
+  //! Formatted once: the audio thread only changes their values
+  ossia::net::full_parameter_data m_position[4];
+  std::optional<ossia::net::full_parameter_data> m_play, m_stop, m_locate;
 };
 }

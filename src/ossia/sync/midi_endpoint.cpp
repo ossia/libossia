@@ -161,9 +161,7 @@ void midi_endpoint::write(std::span<const uint8_t> bytes) noexcept
   }
   else if(m_proto)
   {
-    libremidi::message m;
-    m.bytes.assign(bytes.begin(), bytes.end());
-    m_proto->push_value(m);
+    m_proto->push_bytes(bytes);
   }
 }
 

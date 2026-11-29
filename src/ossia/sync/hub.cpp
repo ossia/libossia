@@ -21,15 +21,20 @@ timeline_state read_timeline(const ossia::time_interval& itv) noexcept
 
 hub::hub()
 {
-  m_bindings.reserve(64);
+  m_bindings.reserve(max_bindings);
 }
 
 hub::~hub() = default;
 
-void hub::add(std::shared_ptr<binding> b)
+void hub::add(std::shared_ptr<binding> b) noexcept
 {
   if(!b || !b->interval || !b->ep)
     return;
+  if(m_bindings.size() >= max_bindings)
+  {
+    b->status->state.store(chase_state::refused, std::memory_order_relaxed);
+    return;
+  }
   b->following = false;
   b->lead = {};
   b->shared_tempo = 0.;

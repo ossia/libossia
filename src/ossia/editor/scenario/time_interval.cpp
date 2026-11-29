@@ -10,6 +10,8 @@
 
 #include <boost/config.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <csignal>
 
 namespace ossia
@@ -439,6 +441,23 @@ double time_interval::tempo(
 namespace
 {
 constexpr double physical_step = 0.01;
+
+double curve_tempo(const tempo_curve& c, double seconds) noexcept
+{
+  return c.value_at(int64_t(seconds * flicks_per_second<double>));
+}
+
+double integrate(const tempo_curve& c, double from, double to) noexcept
+{
+  double seconds = 0.;
+  for(double d = from; d < to; d += physical_step)
+  {
+    const double step = std::min(physical_step, to - d);
+    const double t = curve_tempo(c, d + step / 2.);
+    seconds += t > 0. ? step * ossia::root_tempo / t : 0.;
+  }
+  return seconds;
+}
 }
 
 double time_interval::physical_seconds(time_value date) const noexcept
@@ -446,15 +465,20 @@ double time_interval::physical_seconds(time_value date) const noexcept
   const double end = double(std::max<int64_t>(date.impl, 0)) / flicks_per_second<double>;
   if(!m_hasTempo)
     return end;
-  double seconds = 0.;
-  for(double d = 0.; d < end; d += physical_step)
-  {
-    const double step = std::min(physical_step, end - d);
-    const double mid = d + step / 2.;
-    const double t = tempo(time_value{int64_t(mid * flicks_per_second<double>)});
-    seconds += t > 0. ? step * ossia::root_tempo / t : 0.;
-  }
-  return seconds;
+#if defined(OSSIA_SCENARIO_DATAFLOW)
+  if(float t = static_cast<ossia::nodes::interval*>(node.get())->tempo;
+     t != ossia::nodes::interval::no_tempo)
+    return t > 0. ? end * ossia::root_tempo / t : 0.;
+#endif
+  if(m_physical.empty())
+    return end;
+  const auto last = m_physical.size() - 1;
+  if(end >= double(last))
+    return m_physical[last]
+           + (m_tempoAfterCurve > 0. ? (end - double(last)) * ossia::root_tempo / m_tempoAfterCurve
+                                     : 0.);
+  const auto k = std::size_t(end);
+  return m_physical[k] + integrate(m_tempoCurve, double(k), end);
 }
 
 time_value time_interval::date_at_physical(double seconds) const noexcept
@@ -463,21 +487,43 @@ time_value time_interval::date_at_physical(double seconds) const noexcept
     return time_value{};
   if(!m_hasTempo)
     return time_value{int64_t(seconds * flicks_per_second<double>)};
-  double elapsed = 0.;
-  double d = 0.;
-  for(int i = 0; i < 100'000'000; i++)
+#if defined(OSSIA_SCENARIO_DATAFLOW)
+  if(float t = static_cast<ossia::nodes::interval*>(node.get())->tempo;
+     t != ossia::nodes::interval::no_tempo)
+    return time_value{
+        int64_t(t > 0. ? seconds * t / ossia::root_tempo * flicks_per_second<double> : 0.)};
+#endif
+  if(m_physical.empty())
+    return time_value{int64_t(seconds * flicks_per_second<double>)};
+  const auto last = m_physical.size() - 1;
+  double d{};
+  if(seconds >= m_physical[last])
   {
-    const double t = tempo(time_value{int64_t((d + physical_step / 2.) * flicks_per_second<double>)});
-    if(t <= 0.)
-      break;
-    const double step_seconds = physical_step * ossia::root_tempo / t;
-    if(elapsed + step_seconds >= seconds)
+    if(m_tempoAfterCurve <= 0.)
+      d = double(last);
+    else
+      d = double(last) + (seconds - m_physical[last]) * m_tempoAfterCurve / ossia::root_tempo;
+  }
+  else
+  {
+    const auto it = std::upper_bound(m_physical.begin(), m_physical.end(), seconds);
+    const auto k = std::size_t(std::distance(m_physical.begin(), it)) - 1;
+    double elapsed = m_physical[k];
+    d = double(k);
+    while(d < double(k + 1))
     {
-      d += physical_step * (seconds - elapsed) / step_seconds;
-      break;
+      const double t = curve_tempo(m_tempoCurve, d + physical_step / 2.);
+      if(t <= 0.)
+        break;
+      const double step_seconds = physical_step * ossia::root_tempo / t;
+      if(elapsed + step_seconds >= seconds)
+      {
+        d += physical_step * (seconds - elapsed) / step_seconds;
+        break;
+      }
+      elapsed += step_seconds;
+      d += physical_step;
     }
-    elapsed += step_seconds;
-    d += physical_step;
   }
   return time_value{int64_t(d * flicks_per_second<double>)};
 }
@@ -811,9 +857,18 @@ void time_interval::mute(bool m)
 void time_interval::set_tempo_curve(std::optional<tempo_curve> curve)
 {
   m_hasTempo = bool(curve);
+  m_physical.clear();
   if(m_hasTempo)
   {
     m_tempoCurve = *std::move(curve);
+    int64_t curve_end = 0;
+    for(const auto& p : m_tempoCurve.get_points())
+      curve_end = std::max(curve_end, p.first);
+    const auto whole = std::size_t(std::ceil(double(curve_end) / flicks_per_second<double>));
+    m_physical.resize(whole + 1);
+    for(std::size_t i = 1; i <= whole; i++)
+      m_physical[i] = m_physical[i - 1] + integrate(m_tempoCurve, double(i - 1), double(i));
+    m_tempoAfterCurve = curve_tempo(m_tempoCurve, double(whole));
     auto n = static_cast<ossia::nodes::interval*>(node.get());
     if(n->root_inputs().size() == 1)
     {

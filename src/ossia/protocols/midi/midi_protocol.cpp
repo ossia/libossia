@@ -918,6 +918,12 @@ void midi_protocol::push_value(const libremidi::message& m)
     m_output->send_message(m);
 }
 
+void midi_protocol::push_bytes(std::span<const uint8_t> bytes) noexcept
+{
+  if(m_output)
+    m_output->send_message(bytes);
+}
+
 void midi_protocol::push_value(const libremidi::ump& m)
 {
   if(m_output)

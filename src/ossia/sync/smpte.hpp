@@ -99,6 +99,8 @@ OSSIA_EXPORT smpte_time normalized(smpte_time t) noexcept;
 
 //! "hh:mm:ss:ff", or "hh:mm:ss;ff" for a drop-frame rate.
 OSSIA_EXPORT std::string to_string(const smpte_time& t);
+//! "hh:mm:ss:ff" into `buf`, ';' before the frames when drop-frame; returns its length
+OSSIA_EXPORT int to_chars(const smpte_time& t, char (&buf)[32]) noexcept;
 OSSIA_EXPORT std::optional<smpte_time> parse_smpte(std::string_view str, frame_rate r);
 
 //! The 2-bit rate code of MTC, of the MIDI Show Control standard time and of
