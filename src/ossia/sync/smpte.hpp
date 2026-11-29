@@ -102,6 +102,8 @@ OSSIA_EXPORT std::string to_string(const smpte_time& t);
 //! "hh:mm:ss:ff" into `buf`, ';' before the frames when drop-frame; returns its length
 OSSIA_EXPORT int to_chars(const smpte_time& t, char (&buf)[32]) noexcept;
 OSSIA_EXPORT std::optional<smpte_time> parse_smpte(std::string_view str, frame_rate r);
+//! "23.976", "24", "25", "29.97", "29.97df", "30", ...
+OSSIA_EXPORT std::string_view rate_name(frame_rate r) noexcept;
 
 //! The 2-bit rate code of MTC, of the MIDI Show Control standard time and of
 //! ArtTimeCode. Only 24, 25, 29.97 drop-frame and 30 exist there.

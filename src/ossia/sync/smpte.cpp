@@ -209,4 +209,34 @@ frame_rate nearest_frame_rate(double fps) noexcept
       best = r;
   return best;
 }
+
+std::string_view rate_name(frame_rate r) noexcept
+{
+  switch(r)
+  {
+    case frame_rate::fps_23_976:
+      return "23.976";
+    case frame_rate::fps_24:
+      return "24";
+    case frame_rate::fps_25:
+      return "25";
+    case frame_rate::fps_29_97:
+      return "29.97";
+    case frame_rate::fps_29_97df:
+      return "29.97df";
+    case frame_rate::fps_30:
+      return "30";
+    case frame_rate::fps_48:
+      return "48";
+    case frame_rate::fps_50:
+      return "50";
+    case frame_rate::fps_59_94:
+      return "59.94";
+    case frame_rate::fps_59_94df:
+      return "59.94df";
+    case frame_rate::fps_60:
+      return "60";
+  }
+  return "";
+}
 }
