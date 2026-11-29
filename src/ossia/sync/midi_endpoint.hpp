@@ -85,5 +85,10 @@ private:
   mtc_decoder m_mtc;
   midi_clock_decoder m_clock;
   int64_t m_last_qf_ns{};
+  //! The speed of the running code, from the positions it completes
+  double m_mtc_speed{1.};
+  double m_mtc_prev_position{};
+  int64_t m_mtc_prev_ns{};
+  bool m_mtc_speed_valid{};
 };
 }
