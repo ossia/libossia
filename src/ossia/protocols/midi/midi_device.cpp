@@ -3,6 +3,7 @@
 #include "midi_device.hpp"
 
 #include <ossia/detail/logger.hpp>
+#include <ossia/network/generic/generic_node.hpp>
 #include <ossia/protocols/midi/detail/midi_impl.hpp>
 #include <ossia/protocols/midi/midi_protocol.hpp>
 
@@ -56,7 +57,7 @@ std::unique_ptr<node_base> midi_device::make_child(const std::string& name)
   {
   }
 
-  return nullptr;
+  return std::make_unique<ossia::net::generic_node>(name, *this, *this);
 }
 
 bool midi_device::create_full_tree()
