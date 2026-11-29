@@ -1,11 +1,13 @@
 #include "nodes.hpp"
 
 #include <ossia/network/base/node.hpp>
+#include <ossia/network/common/device_parameter.hpp>
 #include <ossia/network/base/node_functions.hpp>
 #include <ossia/network/base/parameter.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <array>
+#include <functional>
 #include <cstdio>
 
 namespace ossia::sync
@@ -86,6 +88,49 @@ int index_of(const std::array<std::string_view, N>& names, std::string_view n)
     if(names[i] == n)
       return int(i);
   return -1;
+}
+
+//! Written by the host: to the endpoint, never to the device's own protocol;
+//! set when received: to the listeners only
+class sync_parameter final : public ossia::net::device_parameter
+{
+public:
+  sync_parameter(
+      ossia::net::node_base& node, ossia::val_type t, ossia::access_mode access,
+      std::function<void(const ossia::value&)> written)
+      : device_parameter{node, t, ossia::bounding_mode::FREE, access, {}}
+      , m_written{std::move(written)}
+  {
+    set_repetition_filter(ossia::repetition_filter::OFF);
+  }
+
+  ossia::net::parameter_base& push_value(const ossia::value& v) override
+  {
+    set_value(v);
+    if(m_written)
+      m_written(v);
+    return *this;
+  }
+  ossia::net::parameter_base& push_value(ossia::value&& v) override { return push_value(v); }
+  ossia::net::parameter_base& push_value() override
+  {
+    if(m_written)
+      m_written(value());
+    return *this;
+  }
+
+private:
+  std::function<void(const ossia::value&)> m_written;
+};
+
+ossia::net::parameter_base* make_parameter(
+    ossia::net::node_base& n, ossia::val_type t, ossia::access_mode access,
+    std::function<void(const ossia::value&)> written = {})
+{
+  auto p = std::make_unique<sync_parameter>(n, t, access, std::move(written));
+  auto ptr = p.get();
+  n.set_parameter(std::move(p));
+  return ptr;
 }
 
 ossia::val_type command_type(std::string_view path)
@@ -308,27 +353,26 @@ endpoint_nodes::endpoint_nodes(
     for(auto& path : command_nodes(m_opts.commands))
     {
       auto& n = ossia::net::find_or_create_node(*m_node, path);
-      auto p = n.get_parameter();
-      if(!p)
-        p = n.create_parameter(command_type(path));
-      p->set_access(access);
-      if(m_opts.send)
-        p->add_callback([this, path](const ossia::value& v) { on_written(path, v); });
+      auto p = make_parameter(
+          n, command_type(path), access,
+          m_opts.send ? std::function<void(const ossia::value&)>{[this, path](
+                                                                     const ossia::value& v) {
+        on_written(path, v);
+      }}
+                      : std::function<void(const ossia::value&)>{});
       m_commands.push_back({path, p});
     }
   }
   if(m_opts.receive && !m_commands.empty())
   {
-    auto& n = ossia::net::find_or_create_node(*m_node, "device");
-    m_device = n.get_parameter() ? n.get_parameter() : n.create_parameter(ossia::val_type::INT);
-    m_device->set_access(ossia::access_mode::GET);
+    m_device = make_parameter(
+        ossia::net::find_or_create_node(*m_node, "device"), ossia::val_type::INT,
+        ossia::access_mode::GET);
   }
   if(m_opts.clock)
   {
     auto make = [&](ossia::net::node_base& n, ossia::val_type t) {
-      auto p = n.get_parameter() ? n.get_parameter() : n.create_parameter(t);
-      p->set_access(ossia::access_mode::GET);
-      return p;
+      return make_parameter(n, t, ossia::access_mode::GET);
     };
     m_clock.text = make(*m_node, ossia::val_type::STRING);
     m_clock.position
@@ -363,8 +407,6 @@ void endpoint_nodes::on_deleted(const ossia::net::node_base&)
 
 void endpoint_nodes::on_written(const std::string& path, const ossia::value& v)
 {
-  if(m_receiving)
-    return;
   if(auto m = from_node(path, v, m_opts.rate))
     m_ep->send_command({m_opts.device, *m});
 }
@@ -385,11 +427,9 @@ void endpoint_nodes::poll()
       {
         if(c.path == n->first)
         {
-          m_receiving = true;
-          c.param->push_value(std::move(n->second));
-          m_receiving = false;
+          c.param->set_value(std::move(n->second));
           if(m_device)
-            m_device->push_value(int(m.device));
+            m_device->set_value(int(m.device));
           break;
         }
       }
@@ -401,28 +441,28 @@ void endpoint_nodes::poll()
     if(!s.valid)
     {
       if(m_last.valid && m_clock.running->value() != ossia::value{false})
-        m_clock.running->push_value(false);
+        m_clock.running->set_value(false);
       m_last = s;
       return;
     }
     const double pos = s.position_at(host_now_ns());
     if(s.domain == time_domain::seconds)
     {
-      m_clock.text->push_value(to_string(from_seconds(std::max(pos, 0.), s.rate)));
-      m_clock.rate->push_value(std::string{rate_name(s.rate)});
+      m_clock.text->set_value(to_string(from_seconds(std::max(pos, 0.), s.rate)));
+      m_clock.rate->set_value(std::string{rate_name(s.rate)});
     }
     else
     {
       char buf[32];
       std::snprintf(buf, sizeof(buf), "%.2f", pos);
-      m_clock.text->push_value(std::string{buf});
+      m_clock.text->set_value(std::string{buf});
     }
-    m_clock.position->push_value(float(pos));
+    m_clock.position->set_value(float(pos));
     if(m_clock.running->value() != ossia::value{s.running})
-      m_clock.running->push_value(s.running);
+      m_clock.running->set_value(s.running);
     if(s.domain == time_domain::quarters
        && m_clock.tempo->value() != ossia::value{float(s.tempo)})
-      m_clock.tempo->push_value(float(s.tempo));
+      m_clock.tempo->set_value(float(s.tempo));
     m_last = s;
   }
 }
