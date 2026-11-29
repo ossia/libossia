@@ -53,6 +53,8 @@ void follower::locate(
     itv.transport(itv.date_at_physical(position));
   }
   m_relocations = itv.relocations();
+  if(const double here = local_position(itv, musical, tempo); std::abs(here - position) > 1e-6)
+    m_sync.resync(here);
 }
 
 void follower::apply_rate(ossia::time_interval& itv, double rate) noexcept
@@ -131,6 +133,11 @@ chase_state follower::update(
                                    ? m_sync.position() * tempo / 60.
                                    : itv.quarters();
       pos = reference + std::remainder(pos - reference, src.wrap);
+      if(!m_sync.initialized() && pos < 0.)
+      {
+        apply_rate(itv, 0.);
+        return chase_state::waiting;
+      }
     }
     in.timecode = musical ? pos * 60. / tempo : pos;
     in.speed = !src.running ? 0. : musical ? src.tempo / tempo : src.speed;
