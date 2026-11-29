@@ -39,8 +39,8 @@ struct audio_tick_state
   // Current transport status
   std::optional<transport_status> status{};
 
-  // std::chrono::steady_clock time of the buffer's first frame in nanoseconds,
-  // when the driver knows it; 0 otherwise.
+  //! std::chrono::steady_clock time of the buffer's first frame in nanoseconds,
+  //! when the driver knows it; 0 otherwise.
   int64_t host_time_ns{};
 };
 }

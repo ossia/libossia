@@ -133,7 +133,6 @@ void link_endpoint::audio_in(const ossia::audio_tick_state&, const tick_info& ti
     return;
   auto& link = m_session->m_impl->link;
   const auto st = link.captureAudioSessionState();
-  // What is heard now was computed for a little later
   const int64_t heard_ns = tick.host_ns + int64_t(m_opts.latency_ms * 1e6);
   const auto t = link_time(link, heard_ns);
 
@@ -175,7 +174,6 @@ void link_endpoint::send(
     m_last_tempo_ns = tick.host_ns;
     return;
   }
-  // Each change goes over the network: not more than 20 a second
   if(tick.host_ns - m_last_tempo_ns < 50'000'000)
     return;
   auto st = link.captureAudioSessionState();
@@ -270,7 +268,6 @@ struct link_audio_receiver::impl
     last_count = info.count;
     started = true;
 
-    // Mono goes to both sides
     const auto frames = std::min<std::size_t>(info.numFrames, scratch.size() / 2);
     for(std::size_t f = 0; f < frames; f++)
     {

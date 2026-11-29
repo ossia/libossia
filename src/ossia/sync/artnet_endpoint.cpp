@@ -58,7 +58,6 @@ void artnet_endpoint::receive(std::span<const uint8_t> p, int64_t host_ns) noexc
       const auto frame = to_frame_count(*t);
       source_sample s;
       s.valid = true;
-      // A sender that repeats the same frame is parked there
       s.running = m_last_frame >= 0 && frame != m_last_frame;
       s.domain = time_domain::seconds;
       s.rate = t->rate;

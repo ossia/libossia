@@ -75,7 +75,6 @@ std::optional<smpte_time> read_standard_time(std::span<const uint8_t> b) noexcep
   t.minutes = b[1] & 0x3F;
   t.seconds = b[2] & 0x3F;
   t.frames = b[3] & 0x1F;
-  // Bit 5 of the frames byte: the last byte is a status, not subframes
   t.subframes = (b[3] & 0x20) ? 0 : (b[4] & 0x7F);
   return t;
 }

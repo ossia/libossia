@@ -230,8 +230,6 @@ struct free_clock
     if(m_state == state::starting && now >= m_start_at)
     {
       const int64_t t = m_start_at;
-      // The receiver resumes from a Song Position, a 16th note: on the next
-      // one, so that its count of clocks and ours agree.
       m_clocks = m_start_is_continue ? (m_clocks + 5) / 6 * 6 : 0;
       if(p.send_transport)
       {
@@ -375,7 +373,6 @@ struct timeline_clock
     }
 
     double next_tick_time = last_clock_time + seconds_per_tick;
-    // Not before the gap: the clock of the located point is never skipped
     if(clock_at_locate && frames > 0)
       next_tick_time = std::max(last_clock_time, gap_start_time);
 

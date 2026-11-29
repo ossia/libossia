@@ -750,7 +750,6 @@ void scenario::state_impl(const ossia::token_request& tk)
         m_itv_end_map.erase(itv);
       }
       restore_finished(*itv);
-      // Starting at or past the max would make start() stop the interval at once.
       auto start_from = from;
       const auto& max = itv->get_max_duration();
       if(start_from.impl < 0)
