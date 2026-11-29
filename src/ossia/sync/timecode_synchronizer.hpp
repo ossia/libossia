@@ -60,6 +60,9 @@ public:
     bool valid{};
     //! In the Both mode, without a valid timecode, whether the speed alone is
     bool speed_valid{};
+    //! The speed is exact: its changes apply at once, only corrections are
+    //! smoothed
+    bool exact_speed{};
   };
 
   struct output
@@ -108,6 +111,7 @@ private:
 
   double m_current_position = 0.0;
   double m_current_speed = 1.0;
+  double m_base_speed = 1.0;
   double m_target_speed = 1.0;
   double m_last_valid_input_time = 0.0;
   double m_position_error = 0.0;

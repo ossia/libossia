@@ -143,6 +143,7 @@ chase_state follower::update(
     in.speed = !src.running ? 0. : musical ? src.tempo / tempo : src.speed;
     in.valid = true;
     in.speed_valid = true;
+    in.exact_speed = src.exact_speed;
   }
 
   const double dt = tick.rate > 0. ? tick.frames / tick.rate : 0.;

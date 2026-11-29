@@ -35,6 +35,9 @@ struct source_sample
   //! Its clock is the audio engine's (JACK): it is not chased, only located,
   //! to the sample
   bool engine_locked{};
+  //! Its tempo or speed is exact, not estimated (Link): a change of it is
+  //! followed at once, not smoothed
+  bool exact_speed{};
 
   //! The position at another moment, if it keeps running at its rate.
   double position_at(int64_t ns) const noexcept
