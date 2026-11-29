@@ -121,7 +121,6 @@ struct audio_bridge::resampler
 #endif
   }
 
-  // ratio: output frames per input frame
   int process(std::span<float* const> out, int frames, double ratio)
   {
     starved = false;

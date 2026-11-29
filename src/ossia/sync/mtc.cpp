@@ -122,7 +122,6 @@ bool mtc_decoder::quarter_frame(uint8_t data) noexcept
   t.hours = m_pieces[6] | ((m_pieces[7] & 0x1) << 4);
   t.rate = rate_from_mtc_code((m_pieces[7] >> 1) & 3);
 
-  // The eight pieces took two frames to arrive
   const int64_t n = to_frame_count(t) + (m_forward ? 2 : -2);
   m_position = from_frame_count(n, t.rate);
   m_valid = true;
