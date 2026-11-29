@@ -64,7 +64,10 @@ public:
   hub();
   ~hub();
 
-  void add(std::shared_ptr<binding> b);
+  //! Bindings it holds at most: one more is refused
+  static constexpr std::size_t max_bindings = 256;
+
+  void add(std::shared_ptr<binding> b) noexcept;
   void remove(const binding* b) noexcept;
   void clear() noexcept;
   const std::vector<std::shared_ptr<binding>>& bindings() const noexcept

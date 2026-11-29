@@ -370,6 +370,9 @@ private:
   time_signature_map m_timeSignature{};
 #if defined(OSSIA_SCENARIO_DATAFLOW)
   tempo_curve m_tempoCurve{};
+  //! Physical seconds at each whole second of date, to the end of the tempo curve
+  std::vector<double> m_physical;
+  double m_tempoAfterCurve{ossia::root_tempo};
 #endif
 
   ossia::quarter_note m_musical_start_last_signature{};

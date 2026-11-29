@@ -48,8 +48,9 @@ struct source_sample
 };
 
 /**
- * One writer, any number of readers, none of which waits: readers retry while
- * the writer is in the middle of an update.
+ * One writer, any number of readers, none of which waits: the writer fills the
+ * slot readers are not on, then publishes it; a reader reads the last
+ * published slot, and only retries if the writer published twice meanwhile.
  */
 template <typename T>
 class seqlock
@@ -59,31 +60,42 @@ class seqlock
 public:
   void store(const T& v) noexcept
   {
-    const auto s = m_seq.load(std::memory_order_relaxed);
-    m_seq.store(s + 1, std::memory_order_relaxed);
+    const auto i = 1u - m_latest.load(std::memory_order_relaxed);
+    auto& sl = m_slots[i];
+    const auto s = sl.seq.load(std::memory_order_relaxed);
+    sl.seq.store(s + 1, std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_release);
-    std::memcpy(m_data, &v, sizeof(T));
+    std::memcpy(sl.data, &v, sizeof(T));
     std::atomic_thread_fence(std::memory_order_release);
-    m_seq.store(s + 2, std::memory_order_relaxed);
+    sl.seq.store(s + 2, std::memory_order_relaxed);
+    m_latest.store(i, std::memory_order_release);
   }
 
   T load() const noexcept
   {
     T res;
-    for(;;)
+    for(int attempt = 0; attempt < max_attempts; attempt++)
     {
-      const auto s0 = m_seq.load(std::memory_order_acquire);
+      const auto& sl = m_slots[m_latest.load(std::memory_order_acquire)];
+      const auto s0 = sl.seq.load(std::memory_order_acquire);
       if(s0 & 1)
         continue;
-      std::memcpy(&res, m_data, sizeof(T));
+      std::memcpy(&res, sl.data, sizeof(T));
       std::atomic_thread_fence(std::memory_order_acquire);
-      if(m_seq.load(std::memory_order_relaxed) == s0)
+      if(sl.seq.load(std::memory_order_relaxed) == s0)
         return res;
     }
+    return res;
   }
 
 private:
-  std::atomic<uint32_t> m_seq{};
-  alignas(T) unsigned char m_data[sizeof(T)]{};
+  static constexpr int max_attempts = 16;
+  struct slot
+  {
+    std::atomic<uint32_t> seq{};
+    alignas(T) unsigned char data[sizeof(T)]{};
+  };
+  slot m_slots[2];
+  std::atomic<uint32_t> m_latest{};
 };
 }

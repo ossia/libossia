@@ -83,12 +83,17 @@ chase_state follower::update_locked(
   return src.running ? chase_state::locked : chase_state::stopped;
 }
 
+follower::follower()
+{
+  m_sync.prepare(96000., 32);
+}
+
 chase_state follower::update(
     ossia::time_interval& itv, const source_sample& src, const tick_info& tick) noexcept
 {
   if(tick.rate > 0. && tick.rate != m_prepared_rate)
   {
-    m_sync.prepare(tick.rate, 16);
+    m_sync.reset();
     m_prepared_rate = tick.rate;
   }
   m_sync.opts = options.sync;
