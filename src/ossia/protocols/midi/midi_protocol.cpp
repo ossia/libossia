@@ -167,7 +167,10 @@ int64_t midi_protocol::get_timestamp() const noexcept
 
 bool midi_protocol::pull(parameter_base& address)
 {
-  midi_parameter& adrs = dynamic_cast<midi_parameter&>(address);
+  auto p = dynamic_cast<midi_parameter*>(&address);
+  if(!p)
+    return false;
+  midi_parameter& adrs = *p;
   if(m_info.type != midi_info::Type::Input)
     return false;
 
@@ -372,7 +375,10 @@ bool midi_protocol::observe(parameter_base& address, bool enable)
   if(m_info.type != midi_info::Type::Input)
     return false;
 
-  midi_parameter& adrs = dynamic_cast<midi_parameter&>(address);
+  auto p = dynamic_cast<midi_parameter*>(&address);
+  if(!p)
+    return false;
+  midi_parameter& adrs = *p;
   auto& adrinfo = adrs.info();
   switch(adrinfo.type)
   {
