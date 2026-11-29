@@ -445,7 +445,10 @@ void endpoint_nodes::poll()
       m_last = s;
       return;
     }
-    const double pos = s.position_at(host_now_ns());
+    const int64_t now = host_now_ns();
+    const bool fresh = now - s.host_ns < int64_t(250'000'000);
+    const bool running = s.running && fresh;
+    const double pos = fresh ? s.position_at(now) : s.position;
     if(s.domain == time_domain::seconds)
     {
       m_clock.text->set_value(to_string(from_seconds(std::max(pos, 0.), s.rate)));
@@ -458,8 +461,8 @@ void endpoint_nodes::poll()
       m_clock.text->set_value(std::string{buf});
     }
     m_clock.position->set_value(float(pos));
-    if(m_clock.running->value() != ossia::value{s.running})
-      m_clock.running->set_value(s.running);
+    if(m_clock.running->value() != ossia::value{running})
+      m_clock.running->set_value(running);
     if(s.domain == time_domain::quarters
        && m_clock.tempo->value() != ossia::value{float(s.tempo)})
       m_clock.tempo->set_value(float(s.tempo));
