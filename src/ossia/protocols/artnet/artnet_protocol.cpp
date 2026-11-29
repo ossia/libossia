@@ -113,7 +113,12 @@ artnet_input_protocol::artnet_input_protocol(
     ossia::net::network_context_ptr ctx, const dmx_config& conf,
     const ossia::net::inbound_socket_configuration& socket)
     : dmx_input_protocol_base{ctx, conf}
-    , m_socket{socket, ctx->context}
+    , m_socket{[&] {
+      auto s = socket;
+      s.bind = "0.0.0.0";
+      s.shared = true;
+      return s;
+    }(), ctx->context}
 {
 }
 

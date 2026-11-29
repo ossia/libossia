@@ -37,6 +37,7 @@ public:
       , m_socket{boost::asio::make_strand(ctx)}
       , m_multicast_group{conf.multicast_group}
       , m_multicast_interface{conf.multicast_interface}
+      , m_shared{conf.shared}
   {
   }
 
@@ -50,6 +51,16 @@ public:
     return;
 #else
     m_socket.open(boost::asio::ip::udp::v4());
+    if(m_shared && m_multicast_group.empty())
+    {
+      m_socket.set_option(boost::asio::ip::udp::socket::reuse_address(true));
+#if defined(SO_REUSEPORT) && (defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__))
+      using reuse_port
+          = boost::asio::detail::socket_option::boolean<SOL_SOCKET, SO_REUSEPORT>;
+      boost::system::error_code ec;
+      m_socket.set_option(reuse_port(true), ec);
+#endif
+    }
     if(!m_multicast_group.empty())
     {
       m_socket.set_option(boost::asio::ip::udp::socket::reuse_address(true));
@@ -142,6 +153,7 @@ public:
   proto::socket m_socket;
   std::string m_multicast_group;
   std::string m_multicast_interface;
+  bool m_shared{};
   alignas(16) char m_data[65535];
   lifetime_token m_lifetime;
 };
