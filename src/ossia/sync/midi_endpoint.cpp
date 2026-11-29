@@ -26,6 +26,7 @@ midi_endpoint::midi_endpoint(
     : m_opts{opts}
     , m_proto{&proto}
 {
+  m_clock.window = midi_clock_decoder::max_window;
   if(opts.mtc_in || opts.clock_in || opts.mmc_in || opts.msc_in)
   {
     m_listener = std::make_shared<listener>(*this);
@@ -37,6 +38,7 @@ midi_endpoint::midi_endpoint(sink out, midi_endpoint_options opts)
     : m_opts{opts}
     , m_sink{std::move(out)}
 {
+  m_clock.window = midi_clock_decoder::max_window;
 }
 
 midi_endpoint::~midi_endpoint()
