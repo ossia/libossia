@@ -74,8 +74,9 @@ struct endpoint_nodes_options
 
 /**
  * What an endpoint carries, as nodes of its device: commands both ways, and
- * the clock it receives. GUI thread, apart from a written node's callback,
- * which sends from whichever thread writes.
+ * the clock it receives. Its nodes never go through the device's protocol: a
+ * value written to one goes to the endpoint, from whichever thread writes; a
+ * value received is set for the listeners. GUI thread otherwise.
  */
 class OSSIA_EXPORT endpoint_nodes
 {
@@ -116,6 +117,5 @@ private:
     ossia::net::parameter_base* tempo{};
   } m_clock;
   source_sample m_last{};
-  bool m_receiving{};
 };
 }
