@@ -62,6 +62,10 @@ auto timecode_synchronizer::update(double delta_time, const input& in) noexcept 
 
   if(!has_valid_input)
     process_invalid_input(delta_time);
+  else if(in.exact_speed && in.speed_valid && opts.mode != sync_mode::timecode)
+    m_current_speed += in.speed - m_base_speed;
+  if(has_valid_input && in.speed_valid)
+    m_base_speed = in.speed;
 
   m_current_speed
       = opts.smoothing * m_current_speed + (1.0 - opts.smoothing) * m_target_speed;
@@ -76,6 +80,7 @@ void timecode_synchronizer::reset() noexcept
   m_current_position = 0.0;
   m_current_speed = 0.0;
   m_target_speed = 0.0;
+  m_base_speed = 0.0;
   m_derived_speed = 1.0;
   m_last_valid_input_time = 0.0;
   m_position_error = 0.0;
@@ -119,6 +124,7 @@ void timecode_synchronizer::initialize(const input& in, output&) noexcept
       m_target_speed = in.speed;
       break;
   }
+  m_base_speed = in.speed;
   m_initialized = true;
 }
 
