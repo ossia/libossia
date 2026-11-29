@@ -112,8 +112,14 @@ chase_state follower::update(
     return update_locked(itv, src, tick);
 
   const bool phase_only = src.wrap > 0.;
-  const bool fresh = src.valid && (src.running || !phase_only)
-                     && double(tick.host_ns - src.host_ns) * 1e-9 < options.stale_after;
+  const bool recent
+      = src.valid && double(tick.host_ns - src.host_ns) * 1e-9 < options.stale_after;
+  if(phase_only && recent && !src.running)
+  {
+    apply_rate(itv, 0.);
+    return chase_state::stopped;
+  }
+  const bool fresh = recent && (src.running || !phase_only);
 
   timecode_synchronizer::input in;
   if(fresh)
