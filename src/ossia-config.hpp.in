@@ -17,7 +17,6 @@
 #cmakedefine OSSIA_PROTOCOL_HID
 #cmakedefine OSSIA_PROTOCOL_WIIMOTE
 #cmakedefine OSSIA_PROTOCOL_ARTNET
-#cmakedefine OSSIA_ENABLE_LINK
 #cmakedefine OSSIA_PROTOCOL_MQTT5
 
 // Additional features
@@ -36,6 +35,7 @@
 #cmakedefine OSSIA_ENABLE_PIPEWIRE
 #cmakedefine OSSIA_ENABLE_RUBBERBAND
 #cmakedefine OSSIA_ENABLE_LIBSAMPLERATE
+#cmakedefine OSSIA_ENABLE_LINK
 #cmakedefine OSSIA_ENABLE_ASIO
 #cmakedefine OSSIA_ENABLE_SDL
 #cmakedefine OSSIA_SCENARIO_DATAFLOW
