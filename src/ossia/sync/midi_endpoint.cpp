@@ -56,8 +56,6 @@ void midi_endpoint::publish_mtc(int64_t host_ns, bool running) noexcept
   s.running = running;
   s.domain = time_domain::seconds;
   s.rate = pos.rate;
-  // Decoded on the last of eight pieces, a quarter frame before the time
-  // they announce
   s.position = to_seconds(pos) - (running ? 0.25 / exact_fps(pos.rate) : 0.);
   s.host_ns = host_ns;
   publish(s);

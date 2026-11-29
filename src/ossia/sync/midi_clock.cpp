@@ -44,7 +44,6 @@ void midi_clock_decoder::tick(double seconds) noexcept
 
   if(!m_playing)
     return;
-  // The tick right after Start or Continue is the downbeat itself
   if(m_skip_first)
   {
     m_skip_first = false;
