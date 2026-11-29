@@ -71,8 +71,21 @@ void bridged_audio_protocol::set_engine_rate(double rate) noexcept
     m_out->set_writer_rate(rate);
 }
 
+void bridged_audio_protocol::update_engine_rate() noexcept
+{
+  if(!m_rate_source)
+    return;
+  const int r = m_rate_source->load(std::memory_order_relaxed);
+  if(r > 0 && r != m_engine_rate)
+  {
+    m_engine_rate = r;
+    set_engine_rate(r);
+  }
+}
+
 void bridged_audio_protocol::pre_tick(std::size_t frames)
 {
+  update_engine_rate();
   if(!m_in)
     return;
   const int n = std::clamp(int(frames), 0, m_engine_max_block);
@@ -91,6 +104,8 @@ void bridged_audio_protocol::pre_tick(std::size_t frames)
 
 void bridged_audio_protocol::post_tick(std::size_t)
 {
+  if(!m_in)
+    update_engine_rate();
   if(!m_out || m_last_frames <= 0)
     return;
   if(auto t = m_out->tap())

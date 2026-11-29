@@ -2,6 +2,7 @@
 #include <ossia/audio/audio_bridge.hpp>
 #include <ossia/audio/audio_protocol.hpp>
 
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -37,6 +38,9 @@ public:
   //! The engine's thread: its rate changed.
   void set_engine_rate(double rate) noexcept;
 
+  //! Where the engine's rate is: followed at each tick once set.
+  void follow_engine_rate(const std::atomic<int>* rate) noexcept { m_rate_source = rate; }
+
   int inputs() const noexcept { return m_inputs; }
   int outputs() const noexcept { return m_outputs; }
 
@@ -57,6 +61,10 @@ private:
   int m_engine_max_block{};
   int m_device_max_block{};
   int m_last_frames{};
+  const std::atomic<int>* m_rate_source{};
+  int m_engine_rate{};
+
+  void update_engine_rate() noexcept;
 };
 
 }
