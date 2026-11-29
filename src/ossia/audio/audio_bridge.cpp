@@ -193,7 +193,10 @@ void audio_bridge::prepare(
   max_writer_block = std::max(max_writer_block, 1);
   max_reader_block = std::max(max_reader_block, 1);
   m_max_reader_block = max_reader_block;
-  m_max_writer_block.store(max_writer_block, std::memory_order_relaxed);
+  m_max_writer_block.store(0, std::memory_order_relaxed);
+  m_seen_reader_block = 0;
+  m_floor_writer_block = 0;
+  m_floor_reader_block = 0;
 
   const double max_latency
       = std::max(m_conf.max_latency_ms, m_conf.latency_ms) / 1000.;
@@ -207,7 +210,7 @@ void audio_bridge::prepare(
   m_bypass = can_bypass();
   m_src = std::make_unique<resampler>(m_ring, channels, max_reader_block, m_conf.quality);
 
-  m_floor = (max_writer_block + reader_in_writer_frames) / writer_rate + minimum_margin;
+  m_floor = minimum_margin;
   switch(m_conf.mode)
   {
     case audio_bridge_mode::automatic:
@@ -424,6 +427,7 @@ void audio_bridge::read(std::span<float* const> out, int frames)
         std::fill_n(p, frames, 0.f);
     return;
   }
+  m_seen_reader_block = std::max(m_seen_reader_block, std::min(frames, m_max_reader_block));
   if(frames <= m_max_reader_block)
   {
     read_block(out, frames);
@@ -460,6 +464,36 @@ bool audio_bridge::can_bypass() const noexcept
              || m_conf.mode == audio_bridge_mode::back_pressure);
 }
 
+void audio_bridge::update_floor() noexcept
+{
+  const int w = m_max_writer_block.load(std::memory_order_relaxed);
+  if(w == m_floor_writer_block && m_seen_reader_block == m_floor_reader_block)
+    return;
+  m_floor_writer_block = w;
+  m_floor_reader_block = m_seen_reader_block;
+  const double floor
+      = (w + std::ceil(m_seen_reader_block / m_nominal) + 8.) / m_reader_writer_rate
+        + minimum_margin;
+  if(floor <= m_floor)
+    return;
+  m_floor = floor;
+  const double max_latency = std::max(m_conf.max_latency_ms, m_conf.latency_ms) / 1000.;
+  switch(m_conf.mode)
+  {
+    case audio_bridge_mode::automatic:
+      m_target = std::max(m_target, m_floor * 1.5);
+      break;
+    case audio_bridge_mode::fixed:
+    case audio_bridge_mode::locked:
+      m_target = std::max(m_target, m_floor);
+      break;
+    case audio_bridge_mode::back_pressure:
+      return;
+  }
+  m_target = std::min(m_target, std::max(max_latency, m_floor));
+  m_stats.target_ms.store(float(m_target * 1000.), std::memory_order_relaxed);
+}
+
 void audio_bridge::read_block(std::span<float* const> out, int frames)
 {
   if(const double wr = m_writer_rate.load(std::memory_order_relaxed);
@@ -472,6 +506,7 @@ void audio_bridge::read_block(std::span<float* const> out, int frames)
     m_fade_in = m_conf.mode != audio_bridge_mode::back_pressure;
   }
   const double dt = frames / m_reader_rate;
+  update_floor();
 
   if(m_ring.take_discontinuity() && m_conf.mode != audio_bridge_mode::back_pressure)
   {

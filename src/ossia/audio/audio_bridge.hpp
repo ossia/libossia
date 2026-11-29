@@ -143,6 +143,7 @@ private:
   void read_block(std::span<float* const> out, int frames);
   bool can_bypass() const noexcept;
   void note_writer_block(int frames) noexcept;
+  void update_floor() noexcept;
 
   audio_ring m_ring;
   std::unique_ptr<resampler> m_src;
@@ -163,7 +164,11 @@ private:
   bool m_bypass{false};
   double m_target{};
   std::atomic<double> m_requested_target{-1.};
+  //! The least latency the blocks seen on both sides need
   double m_floor{};
+  int m_seen_reader_block{};
+  int m_floor_writer_block{};
+  int m_floor_reader_block{};
   double m_fill_avg{};
   bool m_fill_init{};
   double m_u{};
