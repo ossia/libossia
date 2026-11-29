@@ -89,7 +89,7 @@ void osc_endpoint::receive(
     auto s = source();
     if(s.valid)
     {
-      s.position += s.running ? double(host_ns - s.host_ns) * 1e-9 : 0.;
+      s.position += s.running ? double(host_ns - s.host_ns) * 1e-9 * s.speed : 0.;
       s.host_ns = host_ns;
       s.running = m_playing;
       publish(s);
@@ -104,6 +104,10 @@ void osc_endpoint::receive(
     s.rate = m_opts.rate;
     s.position = ossia::convert<double>(v);
     s.host_ns = host_ns;
+    if(m_playing)
+      s.speed = m_speed.update(s.position, host_ns);
+    else
+      m_speed.restart();
     publish(s);
   }
 }
@@ -154,9 +158,12 @@ void osc_endpoint::send(
 {
   if(!m_opts.send || !m_opts.position || m_opts.position_rate <= 0.)
     return;
-  if(tick.host_ns - m_last_position_ns < int64_t(1e9 / m_opts.position_rate))
+  if(tick.host_ns < m_next_position_ns)
     return;
-  m_last_position_ns = tick.host_ns;
+  const auto period = int64_t(1e9 / m_opts.position_rate);
+  m_next_position_ns += period;
+  if(m_next_position_ns <= tick.host_ns)
+    m_next_position_ns = tick.host_ns + period;
   send_position(after);
 }
 
@@ -167,7 +174,7 @@ void osc_endpoint::transport(
     return;
   if(m_opts.position)
   {
-    m_last_position_ns = tick.host_ns;
+    m_next_position_ns = tick.host_ns + int64_t(1e9 / m_opts.position_rate);
     send_position(at);
   }
   if(!m_opts.commands)

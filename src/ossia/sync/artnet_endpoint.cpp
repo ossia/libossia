@@ -63,6 +63,10 @@ void artnet_endpoint::receive(std::span<const uint8_t> p, int64_t host_ns) noexc
       s.rate = t->rate;
       s.position = to_seconds(*t);
       s.host_ns = host_ns;
+      if(s.running)
+        s.speed = m_speed.update(s.position, host_ns);
+      else
+        m_speed.restart();
       m_last_frame = frame;
       publish(s);
     }
