@@ -87,6 +87,10 @@ public:
   //! the source announced one (a quantized Link start). 0 otherwise.
   virtual int64_t take_scheduled_start() noexcept { return 0; }
 
+  //! Whether its clock starting and stopping is a transport to start and stop
+  //! with; Link without start/stop sync always runs
+  virtual bool carries_transport() const noexcept { return true; }
+
   //! Audio thread, for a peer: the timeline's own tempo changed
   virtual void share_tempo(const tick_info& tick, double bpm) noexcept { }
   //! Audio thread, for a peer: the timeline started or stopped by itself
