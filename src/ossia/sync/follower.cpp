@@ -150,11 +150,12 @@ chase_state follower::update(
     }
   }
 
-  apply_rate(itv, out.speed);
+  const bool still = !fresh && std::abs(out.speed) <= 1e-3;
+  apply_rate(itv, still ? 0. : out.speed);
 
   if(fresh)
     return src.running ? chase_state::locked : chase_state::stopped;
-  return std::abs(out.speed) > 1e-3 ? chase_state::freewheel : chase_state::stopped;
+  return still ? chase_state::stopped : chase_state::freewheel;
 }
 
 }
