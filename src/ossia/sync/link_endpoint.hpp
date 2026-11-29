@@ -92,6 +92,7 @@ public:
       const tick_info& tick, transport_event ev, const timeline_state& at) noexcept override;
 
   int64_t take_scheduled_start() noexcept override;
+  bool carries_transport() const noexcept override;
   void share_tempo(const tick_info& tick, double bpm) noexcept override;
   void share_running(const tick_info& tick, bool running) noexcept override;
 
