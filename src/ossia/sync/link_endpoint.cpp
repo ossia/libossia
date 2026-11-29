@@ -154,6 +154,7 @@ void link_endpoint::audio_in(const ossia::audio_tick_state&, const tick_info& ti
   s.tempo = st.tempo();
   s.host_ns = tick.host_ns;
   s.wrap = m_opts.quantum;
+  s.exact_speed = true;
   publish(s);
 }
 
@@ -418,6 +419,11 @@ void link_endpoint::share_running(const tick_info& tick, bool running) noexcept
     return;
   st.setIsPlaying(running, link_time(link, tick.host_ns));
   link.commitAudioSessionState(st);
+}
+
+bool link_endpoint::carries_transport() const noexcept
+{
+  return m_session->m_impl->link.isStartStopSyncEnabled();
 }
 
 int64_t link_endpoint::take_scheduled_start() noexcept
