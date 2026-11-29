@@ -208,7 +208,20 @@ bool timecode_synchronizer::process_timecode_and_speed(
   }
 
   const double new_error = in.timecode - m_current_position;
-  if(std::abs(new_error) > opts.jump_threshold)
+  const bool stopped = m_target_speed == 0. && std::abs(m_current_speed) < 1e-3;
+  if(in.speed == 0. || (stopped && !opts.jam_sync))
+  {
+    if(in.speed != 0. || std::abs(new_error) > opts.jump_threshold)
+    {
+      m_current_position = in.timecode;
+      out.timecode = m_current_position;
+    }
+    m_target_speed = in.speed;
+    m_current_speed = in.speed;
+    m_base_speed = in.speed;
+    m_position_error = 0.0;
+  }
+  else if(std::abs(new_error) > opts.jump_threshold)
   {
     m_current_position = in.timecode;
     out.timecode = m_current_position;
