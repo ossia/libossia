@@ -110,6 +110,9 @@ public:
 
   //! Reader side: fills frames of every channel, silence if nothing is there.
   void read(std::span<float* const> out, int frames);
+  //! Reader side, while nothing reads the bridge (the engine stopped): reads
+  //! a block for the tap only
+  void pump(int frames) noexcept;
 
   //! Reader side: drops what is buffered and waits for the target again.
   void reset();
@@ -156,6 +159,7 @@ private:
   double m_reader_rate{48000.};
   double m_nominal{1.};
   int m_max_reader_block{};
+  std::vector<std::vector<float>> m_pump;
   std::atomic<int> m_max_writer_block{};
 
   // Reader state
