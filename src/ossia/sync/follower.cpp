@@ -99,6 +99,7 @@ chase_state follower::update(
     m_prepared_rate = tick.rate;
   }
   m_sync.opts = options.sync;
+  m_sync.opts.immediate_transport = true;
 
   const bool musical = src.domain == time_domain::quarters;
   const double tempo = musical ? own_tempo(itv) : 1.;
