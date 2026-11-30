@@ -18,6 +18,8 @@ struct tick_info
   int64_t host_ns{};
   int frames{};
   double rate{48000.};
+  //! The engine is not executing: nothing reads the devices' bridges
+  bool paused{};
 };
 
 //! Where a timeline is, as the endpoints that send it see it.
