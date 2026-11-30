@@ -49,6 +49,9 @@ public:
     double filter_strength{0.8};
     //! Once locked, correct only by jumps: the speed is the input's
     bool jam_sync{false};
+    //! The input is a transport: it starts and stops at once, without the
+    //! smoothing
+    bool immediate_transport{false};
   };
 
   struct input
