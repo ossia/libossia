@@ -209,6 +209,7 @@ void audio_bridge::prepare(
 
   m_bypass = can_bypass();
   m_src = std::make_unique<resampler>(m_ring, channels, max_reader_block, m_conf.quality);
+  m_pump.assign(std::min(channels, audio_ring::max_channels), std::vector<float>(max_reader_block));
 
   m_floor = minimum_margin;
   switch(m_conf.mode)
@@ -462,6 +463,22 @@ bool audio_bridge::can_bypass() const noexcept
   return m_reader_writer_rate == m_reader_rate
          && (m_conf.mode == audio_bridge_mode::locked
              || m_conf.mode == audio_bridge_mode::back_pressure);
+}
+
+void audio_bridge::pump(int frames) noexcept
+{
+  frames = std::clamp(frames, 0, m_max_reader_block);
+  if(frames <= 0 || m_pump.empty())
+    return;
+  float* ptrs[audio_ring::max_channels];
+  const int nch = int(m_pump.size());
+  for(int c = 0; c < nch; c++)
+    ptrs[c] = m_pump[c].data();
+  read(std::span<float* const>(ptrs, nch), frames);
+  if(auto t = tap())
+    t->input(
+        std::span<const float* const>(ptrs, nch), frames,
+        buffered_seconds() + frames / m_reader_rate);
 }
 
 void audio_bridge::update_floor() noexcept
