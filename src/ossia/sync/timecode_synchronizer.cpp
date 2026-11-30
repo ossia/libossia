@@ -209,7 +209,7 @@ bool timecode_synchronizer::process_timecode_and_speed(
 
   const double new_error = in.timecode - m_current_position;
   const bool stopped = m_target_speed == 0. && std::abs(m_current_speed) < 1e-3;
-  if(in.speed == 0. || (stopped && !opts.jam_sync))
+  if(opts.immediate_transport && (in.speed == 0. || (stopped && !opts.jam_sync)))
   {
     if(in.speed != 0. || std::abs(new_error) > opts.jump_threshold)
     {
@@ -257,12 +257,16 @@ void timecode_synchronizer::process_invalid_input(double delta_time) noexcept
   {
     case no_sync::zero:
       m_target_speed = 0.0;
+      if(opts.immediate_transport)
+        m_current_speed = 0.0;
       m_in_dead_reckoning = true;
       break;
     case no_sync::stall:
       if(m_last_valid_input_time > opts.dead_reckoning_timeout)
       {
         m_target_speed = 0.0;
+        if(opts.immediate_transport)
+          m_current_speed = 0.0;
         m_in_dead_reckoning = true;
       }
       break;
