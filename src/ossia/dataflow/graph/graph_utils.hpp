@@ -421,6 +421,11 @@ struct OSSIA_EXPORT graph_util
 
     if(must_copy)
       pull_from_parameter(in, e);
+    // A cable now feeds a MIDI inlet bound to a device: the inlet no longer
+    // reads the device, so the keys held there never get their note off to
+    // it. They are stopped first, before what the cable brings.
+    else if(in.address && in.target<ossia::midi_port>())
+      e.release_held_notes(in);
 
     for(auto edge : in.sources)
     {

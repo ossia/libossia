@@ -59,6 +59,9 @@ struct OSSIA_EXPORT execution_state : public Nano::Observer
 
   //! Stops on the device a MIDI outlet is bound to the notes it holds
   void release_held_notes(const ossia::outlet& port);
+  //! Stops in a MIDI inlet the notes it got from its address and that are
+  //! still held, for when it stops reading the address while bound to it
+  void release_held_notes(const ossia::inlet& port);
 
   const ossia::small_vector<ossia::net::device_base*, 4>& exec_devices() const noexcept
   {

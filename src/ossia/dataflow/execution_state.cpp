@@ -156,6 +156,12 @@ void execution_state::track_midi_input(const ossia::inlet& in, std::size_t from)
     it->second.held.track(messages.data() + from, messages.data() + messages.size());
 }
 
+void execution_state::release_held_notes(const ossia::inlet& in)
+{
+  if(auto it = m_midiInlets.find(&in); it != m_midiInlets.end() && !it->second.held.empty())
+    release_midi_input(in, it->second);
+}
+
 void execution_state::release_midi_input(
     const ossia::inlet& in, midi_inlet_binding& b)
 {
