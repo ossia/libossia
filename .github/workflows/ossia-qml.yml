@@ -45,10 +45,11 @@ jobs:
 
   qml-mac:
     name: QML (macOS)
-    runs-on: macos-15
+    runs-on: xcode-27
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/latest-mac-toolchain
       - name: Install Dependencies
         run: |
           brew install qt
