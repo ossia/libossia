@@ -169,6 +169,11 @@ public:
   [[nodiscard]] bool is_autotrigger() const noexcept;
   void set_autotrigger(bool) noexcept;
 
+  //! A latched sync keeps a trigger request received before it evaluates,
+  //! and fires on it once it is reached, instead of dropping it.
+  [[nodiscard]] bool is_trigger_latched() const noexcept { return m_latch; }
+  void set_trigger_latched(bool l) noexcept { m_latch = l; }
+
   [[nodiscard]] bool is_start() const noexcept;
   void set_start(bool) noexcept;
 
@@ -223,7 +228,15 @@ public:
   void set_is_being_triggered(bool v) noexcept;
   [[nodiscard]] bool is_being_triggered() const noexcept { return m_is_being_triggered; }
 
+  //! Rank of this time_sync among all those created in the process.
+  //! Scenarios order their syncs by it rather than by address, so that an
+  //! execution does not depend on where the objects were allocated.
+  [[nodiscard]] uint64_t creation_index() const noexcept { return m_creation_index; }
+
 private:
+  static uint64_t next_creation_index() noexcept;
+
+  const uint64_t m_creation_index{next_creation_index()};
   ossia::expression_ptr m_expression;
   container m_timeEvents;
 
@@ -240,6 +253,7 @@ private:
   bool m_muted : 1;
   bool m_autotrigger : 1;
   bool m_is_being_triggered : 1;
+  bool m_latch : 1;
 };
 
 }

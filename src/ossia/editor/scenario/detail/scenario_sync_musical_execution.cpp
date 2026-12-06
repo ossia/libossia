@@ -15,7 +15,8 @@ sync_status scenario::trigger_sync_musical(
   if(!sync.m_evaluating)
   {
     sync.m_evaluating = true;
-    sync.end_trigger_request();
+    if(!sync.m_latch)
+      sync.end_trigger_request();
     sync.callbacks.entered_evaluation();
   }
 
@@ -117,9 +118,10 @@ int is_timesync_ready(
         }
 
         // previous TimeInterval with a not yet HAPPENED start event
-        // can't have reached its minimal duration
+        // can't have reached its minimal duration. A loop puts a start event
+        // back to PENDING while its interval runs on: that one has started.
         if(!is_happened(start_ev_status) && !is_finished(start_ev_status)
-           && !is_pending(start_ev_status))
+           && !(is_pending(start_ev_status) && timeInterval->running()))
         {
           minimalDurationReached = false;
           break;
@@ -168,7 +170,8 @@ sync_status scenario::process_this_musical(
     if(sync.m_evaluating)
     {
       sync.m_evaluating = false;
-      sync.end_trigger_request();
+      if(!sync.m_latch)
+        sync.end_trigger_request();
       sync.callbacks.left_evaluation();
     }
 
