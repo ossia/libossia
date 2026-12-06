@@ -2,17 +2,16 @@
 
 #include <ossia/detail/fmt.hpp>
 
-#if __has_include(<SDL2/SDL.h>)
-#include <SDL2/SDL.h>
-#include <SDL2/SDL_hidapi.h>
-#else
-#include <SDL.h>
-#include <SDL_hidapi.h>
+#include <hidapi.h>
+#if defined(__APPLE__)
+#include <hidapi_darwin.h>
 #endif
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <mutex>
 #include <stdexcept>
 
 namespace ossia::net
@@ -21,7 +20,14 @@ namespace
 {
 bool hid_initialized()
 {
-  static const bool ok = SDL_hid_init() == 0;
+  static const bool ok = [] {
+    if(::hid_init() != 0)
+      return false;
+#if defined(__APPLE__)
+    hid_darwin_set_open_exclusive(0);
+#endif
+    return true;
+  }();
   return ok;
 }
 
@@ -72,7 +78,7 @@ std::string to_utf8(const wchar_t* str)
   return res;
 }
 
-hid_device_info to_info(const SDL_hid_device_info& d)
+hid_device_info to_info(const ::hid_device_info& d)
 {
   hid_device_info info;
   info.path = d.path ? d.path : "";
@@ -88,10 +94,11 @@ hid_device_info to_info(const SDL_hid_device_info& d)
   return info;
 }
 
-std::string sdl_error()
+std::string hid_error_string(::hid_device* dev)
 {
-  const char* err = SDL_GetError();
-  return err && *err ? err : "unknown error";
+  const wchar_t* err = ::hid_error(dev);
+  auto str = to_utf8(err);
+  return str.empty() ? "unknown error" : str;
 }
 }
 
@@ -112,10 +119,16 @@ std::vector<hid_device_info> hid_enumerate(uint16_t vendor_id, uint16_t product_
   if(!hid_initialized())
     return res;
 
-  auto* list = SDL_hid_enumerate(vendor_id, product_id);
+  auto* list = ::hid_enumerate(vendor_id, product_id);
   for(auto* d = list; d; d = d->next)
-    res.push_back(to_info(*d));
-  SDL_hid_free_enumeration(list);
+  {
+    const std::string_view path = d->path ? d->path : "";
+    if(std::none_of(res.begin(), res.end(), [&](const hid_device_info& i) {
+         return i.path == path;
+       }))
+      res.push_back(to_info(*d));
+  }
+  ::hid_free_enumeration(list);
   return res;
 }
 
@@ -123,7 +136,23 @@ uint32_t hid_device_change_count()
 {
   if(!hid_initialized())
     return 0;
-  return SDL_hid_device_change_count();
+
+  static std::mutex mutex;
+  static std::vector<std::string> last;
+  static uint32_t count = 0;
+
+  std::vector<std::string> paths;
+  for(auto& d : hid_enumerate())
+    paths.push_back(std::move(d.path));
+  std::sort(paths.begin(), paths.end());
+
+  std::lock_guard lock{mutex};
+  if(count == 0 || paths != last)
+  {
+    last = std::move(paths);
+    ++count;
+  }
+  return count;
 }
 
 std::vector<uint8_t> hid_read_report_descriptor(std::string_view path)
@@ -143,7 +172,18 @@ std::vector<uint8_t> hid_read_report_descriptor(std::string_view path)
     return {};
   return {std::istreambuf_iterator<char>{f}, std::istreambuf_iterator<char>{}};
 #else
-  return {};
+  if(path.empty() || !hid_initialized())
+    return {};
+  auto* h = ::hid_open_path(std::string{path}.c_str());
+  if(!h)
+    return {};
+  std::vector<uint8_t> res(HID_API_MAX_REPORT_DESCRIPTOR_SIZE);
+  const int r = ::hid_get_report_descriptor(h, res.data(), res.size());
+  ::hid_close(h);
+  if(r <= 0)
+    return {};
+  res.resize(r);
+  return res;
 #endif
 }
 
@@ -191,10 +231,10 @@ void hid_device::open(const hid_device_configuration& conf)
     throw std::runtime_error(fmt::format(
         "HID: no device {:04x}:{:04x} {}", conf.vendor_id, conf.product_id, conf.serial));
 
-  auto* h = SDL_hid_open_path(info->path.c_str(), 0);
+  auto* h = ::hid_open_path(info->path.c_str());
   if(!h)
     throw std::runtime_error(
-        fmt::format("HID: could not open {}: {}", info->path, sdl_error()));
+        fmt::format("HID: could not open {}: {}", info->path, hid_error_string(nullptr)));
 
   m_handle = h;
   m_info = std::move(*info);
@@ -214,11 +254,11 @@ void hid_device::start(
 
 void hid_device::reader_loop(std::size_t max_report_size)
 {
-  auto* h = static_cast<SDL_hid_device*>(m_handle);
+  auto* h = static_cast<::hid_device*>(m_handle);
   std::vector<uint8_t> buf(max_report_size);
   while(m_running)
   {
-    const int r = SDL_hid_read_timeout(h, buf.data(), buf.size(), 100);
+    const int r = ::hid_read_timeout(h, buf.data(), buf.size(), 100);
     if(r > 0)
     {
       if(m_on_input)
@@ -227,7 +267,7 @@ void hid_device::reader_loop(std::size_t max_report_size)
     else if(r < 0)
     {
       if(m_running && m_on_error)
-        m_on_error(sdl_error());
+        m_on_error(hid_error_string(h));
       break;
     }
   }
@@ -247,7 +287,7 @@ void hid_device::close()
   std::lock_guard lock{m_io_mutex};
   if(m_handle)
   {
-    SDL_hid_close(static_cast<SDL_hid_device*>(m_handle));
+    ::hid_close(static_cast<::hid_device*>(m_handle));
     m_handle = nullptr;
   }
 }
@@ -257,7 +297,7 @@ int hid_device::write(std::span<const uint8_t> report)
   std::lock_guard lock{m_io_mutex};
   if(!m_handle || report.empty())
     return -1;
-  return SDL_hid_write(static_cast<SDL_hid_device*>(m_handle), report.data(), report.size());
+  return ::hid_write(static_cast<::hid_device*>(m_handle), report.data(), report.size());
 }
 
 int hid_device::send_feature_report(std::span<const uint8_t> report)
@@ -265,8 +305,8 @@ int hid_device::send_feature_report(std::span<const uint8_t> report)
   std::lock_guard lock{m_io_mutex};
   if(!m_handle || report.empty())
     return -1;
-  return SDL_hid_send_feature_report(
-      static_cast<SDL_hid_device*>(m_handle), report.data(), report.size());
+  return ::hid_send_feature_report(
+      static_cast<::hid_device*>(m_handle), report.data(), report.size());
 }
 
 int hid_device::get_feature_report(std::span<uint8_t> report)
@@ -274,13 +314,13 @@ int hid_device::get_feature_report(std::span<uint8_t> report)
   std::lock_guard lock{m_io_mutex};
   if(!m_handle || report.empty())
     return -1;
-  return SDL_hid_get_feature_report(
-      static_cast<SDL_hid_device*>(m_handle), report.data(), report.size());
+  return ::hid_get_feature_report(
+      static_cast<::hid_device*>(m_handle), report.data(), report.size());
 }
 
 std::string hid_device::last_error() const
 {
-  return sdl_error();
+  return hid_error_string(static_cast<::hid_device*>(m_handle));
 }
 
 }

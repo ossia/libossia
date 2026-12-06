@@ -130,3 +130,6 @@
 [submodule "3rdparty/abseil-cpp"]
 	path = 3rdparty/abseil-cpp
 	url = https://github.com/abseil/abseil-cpp
+[submodule "3rdparty/hidapi"]
+	path = 3rdparty/hidapi
+	url = https://github.com/libusb/hidapi
