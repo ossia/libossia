@@ -1,5 +1,6 @@
 // This is an open source non-commercial project. Dear PVS-Studio, please check
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
+#include <ossia/editor/scenario/detail/continuity.hpp>
 #include <ossia/dataflow/nodes/state.hpp>
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/flat_multimap.hpp>
@@ -120,19 +121,65 @@ void process_offset(
     }
   }
 }
-static void stop_no_longer_running(const interval_set& before, const interval_set& after)
+void scenario::stop_no_longer_running(
+    const interval_set& before, const interval_set& after)
 {
   for(time_interval* itv : before)
+  {
     if(after.find(itv) == after.end())
+    {
+      if(itv->running())
+      {
+        record(*itv, scenario_execution_event::stopped);
+        mark_end_discontinuous{}(*itv);
+      }
       itv->stop();
+    }
+  }
+  for(time_interval* itv : after)
+    if(before.find(itv) == before.end())
+      record(*itv, scenario_execution_event::started);
+}
+
+void scenario::loop_impl(ossia::time_value offset)
+{
+  m_looping = true;
+  transport_impl(offset);
+  m_looping = false;
+
+  // The requests are kept, except those for a date past the end of the loop:
+  // it is never reached.
+  if(m_loops && m_loop_duration > 0_tv)
+  {
+    const auto end = m_start_offset + m_loop_duration;
+    const auto unreachable = [&](const quantized_interval& q) {
+      return !q.date.infinite() && q.date >= end;
+    };
+    m_itv_to_start.erase(
+        std::remove_if(m_itv_to_start.begin(), m_itv_to_start.end(), unreachable),
+        m_itv_to_start.end());
+    for(const auto& q : m_itv_to_stop)
+      if(unreachable(q))
+        abandon(q);
+    m_itv_to_stop.erase(
+        std::remove_if(m_itv_to_stop.begin(), m_itv_to_stop.end(), unreachable),
+        m_itv_to_stop.end());
+  }
 }
 
 void scenario::transport_impl(ossia::time_value offset)
 {
   if(offset == 0_tv)
   {
+    // Seeking back to the beginning is the same execution: the events of what
+    // the seek stopped, and the run counts, are kept.
+    const bool playing = !m_last_date.infinite();
+    const bool running = m_running;
     stop();
+    if(playing)
+      m_last_date = 0_tv;
     start();
+    m_running = running;
     return;
   }
 
@@ -220,6 +267,7 @@ void scenario::transport_impl(ossia::time_value offset)
     if(intervalOffset >= Zero && intervalOffset <= cst.get_max_duration()
        && sev.get_status() == time_event::status::HAPPENED)
     {
+      cst.enter_run();
       cst.transport(intervalOffset);
       m_runningIntervals.insert(&cst);
     }
@@ -344,7 +392,7 @@ void scenario::offset_impl(ossia::time_value offset)
       // A currently playing interval
       if(sev.get_status() == time_event::status::HAPPENED)
       {
-        // cst.start();
+        cst.enter_run();
         cst.offset(offset - start_date);
 
         m_runningIntervals.insert(&cst);
@@ -359,17 +407,35 @@ void scenario::offset_impl(ossia::time_value offset)
 void scenario::prepare_offset()
 {
   // The offset recomputes all of this from the new date: clear what the
-  // execution or a previous offset left.
+  // execution or a previous offset left. A pending finish goes first, so
+  // that the durations saved for the offset are the interval's own.
+  while(!m_finishing.empty())
+    restore_finished(*m_finishing.begin()->first);
   restore_durations();
   for(const auto& node : m_nodes)
     node->reset();
 
+  // A seek that begins the execution begins its records as well.
+  if(!m_looping && m_last_date.infinite())
+  {
+    m_events.clear();
+    for(auto& itv : m_intervals)
+      itv->reset_runs();
+  }
+
   m_runningIntervals.clear();
-  m_itv_to_start.clear();
-  m_itv_to_stop.clear();
+  if(!m_looping)
+  {
+    m_itv_to_start.clear();
+    for(const auto& q : m_itv_to_stop)
+      abandon(q);
+    m_itv_to_stop.clear();
+  }
   m_pendingEvents.clear();
   m_maxReachedEvents.clear();
   m_overticks.clear();
+  m_ready_overticks.clear();
+  m_ready_cascaded.clear();
   m_itv_end_map.clear();
 }
 
