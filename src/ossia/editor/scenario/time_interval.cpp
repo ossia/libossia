@@ -10,6 +10,8 @@
 
 #include <boost/config.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <csignal>
 
 namespace ossia
@@ -307,6 +309,54 @@ int64_t time_interval::take_backward_step(
   return -take_step(-double(date.impl) * f);
 }
 
+namespace
+{
+//! The parent's request as seen by a tick that covers only part of the
+//! parent's tick: [offset; offset + length[ in the parent's dates. An interval
+//! without a signature of its own reads its musical position from the
+//! parent's, which spans the whole parent tick.
+const ossia::token_request& musical_slice(
+    const ossia::token_request& parent, ossia::time_value offset, double length,
+    ossia::token_request& storage) noexcept
+{
+  const double whole = double((parent.date - parent.prev_date).impl);
+  const double span = parent.musical_end_position - parent.musical_start_position;
+  if(whole <= 0. || span <= 0. || length < 0.)
+    return parent;
+
+  const double from = double((offset - parent.offset).impl);
+  const double to = from + length;
+  if(from <= 0. && to >= whole)
+    return parent;
+
+  storage = parent;
+  const bool valid_sig = parent.signature.upper > 0 && parent.signature.lower > 0;
+  const double quarters_in_bar
+      = valid_sig ? 4. * parent.signature.upper / parent.signature.lower : 4.;
+  const double base = parent.musical_start_last_signature;
+  const auto last_bar = [&](double position) {
+    return base + std::floor((position - base) / quarters_in_bar) * quarters_in_bar;
+  };
+
+  if(from > 0.)
+  {
+    // The dates are whole flicks, truncated: the position of a point the
+    // slice starts on comes back a hair late. Lean early so that the point
+    // belongs to this slice.
+    storage.musical_start_position
+        = parent.musical_start_position + span * (from / whole) - 1e-9;
+    storage.musical_start_last_bar = std::max(
+        parent.musical_start_last_bar, last_bar(storage.musical_start_position));
+  }
+  if(to < whole)
+  {
+    storage.musical_end_position = parent.musical_start_position + span * (to / whole);
+    storage.musical_end_last_bar = last_bar(storage.musical_end_position);
+  }
+  return storage;
+}
+}
+
 void time_interval::tick_offset(
     time_value date, ossia::time_value offset,
     const ossia::token_request& parent_request, int32_t start_sample,
@@ -339,15 +389,18 @@ void time_interval::tick_offset(
     double speed
         = (m_speed * speed_override() * t0 / ossia::root_tempo) / parent_request.speed;
 
+    ossia::token_request slice;
     tick_impl(
         m_date, m_date + take_step(date.impl * speed), to_local_offset(offset, speed),
-        parent_request);
+        musical_slice(parent_request, offset, double(date.impl), slice));
   }
   else
   {
+    ossia::token_request slice;
     tick_impl(
         m_date, m_date + take_step(date.impl * m_speed),
-        to_local_offset(offset, m_speed), parent_request);
+        to_local_offset(offset, m_speed),
+        musical_slice(parent_request, offset, double(date.impl), slice));
   }
 }
 
@@ -358,9 +411,13 @@ void time_interval::tick_offset_speed_precomputed(
 {
   m_tick_start_sample = start_sample;
   m_tick_length_sample = length_sample;
+  // date is in this interval's frame here, the slice in the parent's.
+  const double f = local_time_factor(parent_request);
+  ossia::token_request slice;
   tick_impl(
-      m_date, m_date + date.impl,
-      to_local_offset(offset, local_time_factor(parent_request)), parent_request);
+      m_date, m_date + date.impl, to_local_offset(offset, f),
+      f > 0. ? musical_slice(parent_request, offset, double(date.impl) / f, slice)
+             : parent_request);
 }
 
 time_signature time_interval::signature(
@@ -444,6 +501,11 @@ void time_interval::start()
   if(m_nominal <= m_offset)
     return stop();
 
+  m_runs++;
+  // A fade belongs to one run.
+  if(auto n = static_cast<ossia::nodes::interval*>(node.get()))
+    n->clear_fade();
+
   // start all time processes
   for(const auto& timeProcess : get_time_processes())
   {
@@ -476,6 +538,19 @@ void time_interval::stop()
   m_running = false;
   if(m_callback)
     (*m_callback)(false, m_date);
+}
+
+void time_interval::enter_run()
+{
+  if(m_running)
+    return;
+  m_running = true;
+  m_runs++;
+#if defined(OSSIA_SCENARIO_DATAFLOW)
+  // A fade belongs to one run.
+  if(auto n = static_cast<ossia::nodes::interval*>(node.get()))
+    n->clear_fade();
+#endif
 }
 
 void time_interval::offset(ossia::time_value date)
@@ -531,8 +606,8 @@ void time_interval::state(ossia::time_value from, ossia::time_value to)
 
   // We process this interval's node if we have processes,
   // but also if we have a tempo process that has been set
-  // (as we need to get the input value)
-  if(N > 0 || m_hasTempo || m_hasSignature)
+  // (as we need to get the input value), or something timed on it
+  if(N > 0 || m_hasTempo || m_hasSignature || m_observers > 0)
   {
     ossia::token_request tok{
         from,           to, m_nominal, m_tick_offset, m_globalSpeed, m_current_signature,
@@ -677,8 +752,8 @@ void time_interval::add_time_process(std::shared_ptr<time_process> timeProcess)
   }
 
 #if defined(OSSIA_SCENARIO_DATAFLOW)
-  if(bool b = node->muted())
-    timeProcess->mute(b);
+  if(node->muted())
+    timeProcess->mute_from_parent(true);
 #endif
 
   // store a TimeProcess if it is not already stored
@@ -710,13 +785,21 @@ void time_interval::cleanup()
 
 void time_interval::mute(bool m)
 {
+  m_self_muted = m;
+  const bool muted = m_self_muted || m_parent_muted;
 #if defined(OSSIA_SCENARIO_DATAFLOW)
-  node->set_mute(m);
+  node->set_mute(muted);
 #endif
   for(auto& p : get_time_processes())
   {
-    p->mute(m);
+    p->mute_from_parent(muted);
   }
+}
+
+void time_interval::mute_from_parent(bool m)
+{
+  m_parent_muted = m;
+  mute(m_self_muted);
 }
 
 #if defined(OSSIA_SCENARIO_DATAFLOW)
