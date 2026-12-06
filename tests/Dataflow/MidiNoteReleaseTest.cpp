@@ -541,6 +541,36 @@ TEST_CASE(
     }
   }
 
+  WHEN("A node is cabled into the inlet")
+  {
+    // A recorded take, say, played into it: the inlet reads the cable, not
+    // the keyboard any more
+    auto take = std::make_shared<source_node>();
+    take->to_send = {note_on(2, 72, 100)};
+    gr.g.add_node(take);
+    gr.connect(take, take->out, synth, synth->in);
+    // Let go of on the keyboard, which the synth no longer hears
+    proto->receive_ump(note_off(2, 60, 0));
+    gr.tick(take, synth);
+    THEN("The key still held is stopped, and the take is heard")
+    {
+      REQUIRE(synth->received.size() == 5);
+      CHECK(is_note_off(synth->received[3]));
+      CHECK(pitch(synth->received[3]) == 60);
+      CHECK(is_note_on(synth->received[4]));
+      CHECK(pitch(synth->received[4]) == 72);
+      CHECK(synth->sounding.count() == 1);
+    }
+    AND_WHEN("It runs again")
+    {
+      gr.tick(take, synth);
+      THEN("It is not stopped twice")
+      {
+        CHECK(synth->received.size() == 5);
+      }
+    }
+  }
+
   WHEN("The pedal is down and the keys are up")
   {
     proto->receive_ump(control_change(2, 64, 127));
