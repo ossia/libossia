@@ -78,13 +78,23 @@ std::string to_utf8(const wchar_t* str)
   return res;
 }
 
+std::string trimmed(std::string s)
+{
+  const auto first = s.find_first_not_of(" \t\r\n");
+  if(first == std::string::npos)
+    return {};
+  s.erase(s.find_last_not_of(" \t\r\n") + 1);
+  s.erase(0, first);
+  return s;
+}
+
 hid_device_info to_info(const ::hid_device_info& d)
 {
   hid_device_info info;
   info.path = d.path ? d.path : "";
-  info.serial = to_utf8(d.serial_number);
-  info.manufacturer = to_utf8(d.manufacturer_string);
-  info.product = to_utf8(d.product_string);
+  info.serial = trimmed(to_utf8(d.serial_number));
+  info.manufacturer = trimmed(to_utf8(d.manufacturer_string));
+  info.product = trimmed(to_utf8(d.product_string));
   info.vendor_id = d.vendor_id;
   info.product_id = d.product_id;
   info.release = d.release_number;
@@ -104,6 +114,9 @@ std::string hid_error_string(::hid_device* dev)
 
 std::string hid_device_info::display_name() const
 {
+  if(product.empty() && vendor_id == 0 && product_id == 0)
+    return fmt::format("HID ({})", path);
+
   std::string name = product.empty() ? fmt::format("{:04x}:{:04x}", vendor_id, product_id)
                                      : product;
   if(!serial.empty())
