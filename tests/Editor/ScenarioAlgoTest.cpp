@@ -3,6 +3,8 @@
 
 #include "TestUtils.hpp"
 
+#include <cmath>
+
 #include <ossia/detail/config.hpp>
 
 #include <ossia/dataflow/execution/merged_policy.hpp>
@@ -19,6 +21,31 @@
 static auto create_event(ossia::scenario& s)
 {
   auto en = std::make_shared<ossia::time_sync>();
+  en->set_expression(ossia::expressions::make_expression_true());
+  auto ee = std::make_shared<ossia::time_event>(
+      ossia::time_event::exec_callback{}, *en,
+      ossia::expressions::make_expression_true());
+  en->insert(en->get_time_events().end(), ee);
+  s.add_time_sync(std::move(en));
+  return ee;
+}
+
+// A time sync built in a chosen slot: the tests give syncs addresses that do
+// not follow the order they were created in.
+struct sync_slots
+{
+  alignas(ossia::time_sync) unsigned char storage[2][sizeof(ossia::time_sync)];
+
+  std::shared_ptr<ossia::time_sync> make(int slot)
+  {
+    return std::shared_ptr<ossia::time_sync>(
+        new(storage[slot]) ossia::time_sync,
+        [](ossia::time_sync* sync) { sync->~time_sync(); });
+  }
+};
+
+static auto create_event(ossia::scenario& s, std::shared_ptr<ossia::time_sync> en)
+{
   en->set_expression(ossia::expressions::make_expression_true());
   auto ee = std::make_shared<ossia::time_event>(
       ossia::time_event::exec_callback{}, *en,
@@ -322,6 +349,7 @@ TEST_CASE("test_exec_chain_multi_infinite", "test_exec_chain_multi_infinite")
     REQUIRE(c0->get_date() == 0_tv);
     REQUIRE(e1->get_status() & time_event::status::FINISHED);
 
+    // e1's condition became true from outside: c1 starts at the next tick.
     REQUIRE(c1->get_date() == 0_tv);
     REQUIRE(e2->get_status() == time_event::status::NONE);
 
@@ -423,28 +451,23 @@ TEST_CASE("test_exec_two_branch_infinite", "test_exec_two_branch_infinite")
   e1->get_time_sync().set_expression(ossia::expressions::make_expression_atom(
       1, ossia::expressions::comparator::EQUAL, 1));
 
-  // TODO we would like another behaviour :
-  // right now there is an additional tick needed for triggering e2 after e1, while we would like them to happen directly
-  // however this means that c2 would not execute at all...
+  // e1 fires at the start of the tick, c2 (min 0) makes e2 ready at once and
+  // c0 is at its max: e2 fires in the same tick and c3 gets all of it.
   {
     s.interval->tick(2_tv, default_request());
     std::cout << e1->get_status() << " " << e2->get_status() << " " << e3->get_status()
               << std::endl;
 
-    // FIXME there is some indeterminism here. Hypothesis is that this is due because of a pointer set.
-    //REQUIRE(c0->get_date() == 0_tv);
-    REQUIRE(c0->get_date() == 25_tv);
+    REQUIRE(c0->get_date() == 0_tv);
     REQUIRE(e1->get_status() & time_event::status::FINISHED);
 
     REQUIRE(c1->get_date() == 0_tv);
-    //REQUIRE(e2->get_status() & time_event::status::FINISHED);
-    REQUIRE(e2->get_status() == time_event::status::NONE);
+    REQUIRE(e2->get_status() & time_event::status::FINISHED);
 
     REQUIRE(c2->get_date() == 0_tv);
     REQUIRE(e3->get_status() == time_event::status::NONE);
 
-    //REQUIRE(c3->get_date() == 2_tv);
-    REQUIRE(c3->get_date() == 0_tv);
+    REQUIRE(c3->get_date() == 2_tv);
   }
 
   {
@@ -461,8 +484,7 @@ TEST_CASE("test_exec_two_branch_infinite", "test_exec_two_branch_infinite")
     REQUIRE(c2->get_date() == 0_tv);
     REQUIRE(e3->get_status() == time_event::status::NONE);
 
-    //REQUIRE(c3->get_date() == 4_tv);
-    REQUIRE(c3->get_date() == 2_tv);
+    REQUIRE(c3->get_date() == 4_tv);
   }
 }
 
@@ -492,13 +514,14 @@ TEST_CASE("test_min", "test_min")
   s.interval->tick(
       1500_tv, default_request()); // Get into the min; the node is triggered
   REQUIRE(c0->get_date() == 0_tv);
-  REQUIRE(c1->get_date() == 0_tv);
+  // c0 reached its min 1000 into the tick: c1 gets the other 500.
+  REQUIRE(c1->get_date() == 500_tv);
 
   // whole tick goes in the next interval
   s.interval->tick(5000_tv, default_request());
 
   REQUIRE(c0->get_date() == 0_tv);
-  REQUIRE(c1->get_date() == 5000_tv);
+  REQUIRE(c1->get_date() == 5500_tv);
 }
 
 TEST_CASE("test_max", "test_max")
@@ -731,6 +754,8 @@ TEST_CASE("test_trigger", "test_trigger")
   s.interval->tick(15_tv, default_request());
   std::cout << c0->get_date() << c1->get_date() << std::endl;
   REQUIRE(c0->get_date() == 0_tv); // executed, we go on to the next one
+  // c0 reached its min 5 into the tick, its condition is true: a condition
+  // comes from outside, c1 starts at the next tick.
   REQUIRE(c1->get_date() == 0_tv);
   REQUIRE(e1->get_status() & ossia::time_event::status::FINISHED);
 
@@ -1154,6 +1179,24 @@ TEST_CASE("test_offset", "test_offset")
   //        }
 }
 
+namespace
+{
+//! A tick of the root whose musical span is [start; end[ in quarters, so that
+//! quantized syncs only fire on the grid points it contains.
+ossia::token_request musical_request(double start, double end)
+{
+  ossia::token_request req;
+  req.tempo = 120;
+  req.speed = 1.;
+  req.signature = {4, 4};
+  req.musical_start_last_bar = std::floor(start / 4.) * 4.;
+  req.musical_end_last_bar = std::floor(end / 4.) * 4.;
+  req.musical_start_position = start;
+  req.musical_end_position = end;
+  return req;
+}
+}
+
 TEST_CASE("test_musical_bar", "test_musical_bar")
 {
 
@@ -1201,7 +1244,7 @@ TEST_CASE("test_musical_bar", "test_musical_bar")
 
   // Tick a bit : nothing happens
   {
-    s.interval->tick(500_tv, default_request());
+    s.interval->tick(500_tv, musical_request(5. / 22050., 505. / 22050.));
 
     REQUIRE(c0->get_date() == 505_tv);
     REQUIRE(e1->get_status() == time_event::status::PENDING);
@@ -1210,7 +1253,7 @@ TEST_CASE("test_musical_bar", "test_musical_bar")
     REQUIRE(e2->get_status() == time_event::status::NONE);
   }
   {
-    s.interval->tick(500_tv, default_request());
+    s.interval->tick(500_tv, musical_request(505. / 22050., 1005. / 22050.));
 
     REQUIRE(c0->get_date() == 1005_tv);
     REQUIRE(e1->get_status() == time_event::status::PENDING);
@@ -1219,7 +1262,7 @@ TEST_CASE("test_musical_bar", "test_musical_bar")
     REQUIRE(e2->get_status() == time_event::status::NONE);
   }
   {
-    s.interval->tick(22050_tv - 1005_tv, default_request());
+    s.interval->tick(22050_tv - 1005_tv, musical_request(1005. / 22050., 1.));
 
     REQUIRE(c0->get_date() == 22050_tv);
     REQUIRE(e1->get_status() == time_event::status::PENDING);
@@ -1247,7 +1290,7 @@ TEST_CASE("test_musical_bar", "test_musical_bar")
 
     REQUIRE(e1->get_status() & time_event::status::FINISHED);
     ossia::simple_token_request_vec expected0{
-        {.prev_date = 22050_tv, .date = 88199_tv, .offset = 0_tv}};
+        {.prev_date = 22050_tv, .date = 88200_tv, .offset = 0_tv}};
 
     REQUIRE(c0->get_date() == 0_tv);
 
@@ -1256,11 +1299,11 @@ TEST_CASE("test_musical_bar", "test_musical_bar")
 
     ossia::simple_token_request_vec expected1{
         ossia::simple_token_request{
-            .prev_date = 0_tv, .date = 22051_tv, .offset = 66149_tv}
+            .prev_date = 0_tv, .date = 22050_tv, .offset = 66150_tv}
         // == 88200_tv - 22050_tv
     };
 
-    REQUIRE(c1->get_date() == 22051_tv);
+    REQUIRE(c1->get_date() == 22050_tv);
     REQUIRE(!c1->node->requested_tokens.empty());
     REQUIRE(c1->node->requested_tokens == expected1);
     REQUIRE(e2->get_status() == time_event::status::PENDING);
@@ -1320,9 +1363,11 @@ TEST_CASE("test_musical_bar_offset", "test_musical_bar_offset")
   e1->get_time_sync().set_expression(ossia::expressions::make_expression_atom(
       1, ossia::expressions::comparator::EQUAL, 1));
 
-  // Tick a bit : nothing happens
+  // Tick a bit : nothing happens. The tick starts just past the bar at quarter
+  // 8: the trigger waits for the next one.
   {
-    s.interval->tick(500_tv, default_request());
+    s.interval->tick(
+        500_tv, musical_request(8. + 1e-6, (88200_tv * 2 + 500_tv).impl / 22050.));
 
     REQUIRE(c0->get_date() == 88200_tv * 0.5 + 500_tv); // 44600
     REQUIRE(e1->get_status() == time_event::status::PENDING);
@@ -1357,7 +1402,7 @@ TEST_CASE("test_musical_bar_offset", "test_musical_bar_offset")
 
     REQUIRE(e1->get_status() & time_event::status::FINISHED);
     ossia::simple_token_request_vec expected0{
-        {.prev_date = 44600_tv, .date = 44600_tv + 87700_tv - 1_tv, .offset = 0_tv}};
+        {.prev_date = 44600_tv, .date = 44600_tv + 87700_tv, .offset = 0_tv}};
 
     REQUIRE(c0->get_date() == 0_tv);
 
@@ -1365,9 +1410,9 @@ TEST_CASE("test_musical_bar_offset", "test_musical_bar_offset")
     REQUIRE(c0->node->requested_tokens == expected0);
 
     ossia::simple_token_request_vec expected1{
-        {.prev_date = 0_tv, .date = 501_tv, .offset = 88200_tv - 501_tv}};
+        {.prev_date = 0_tv, .date = 500_tv, .offset = 88200_tv - 500_tv}};
 
-    REQUIRE(c1->get_date() == 501_tv);
+    REQUIRE(c1->get_date() == 500_tv);
     REQUIRE(!c1->node->requested_tokens.empty());
     REQUIRE(c1->node->requested_tokens == expected1);
     REQUIRE(e2->get_status() == time_event::status::PENDING);
@@ -1457,7 +1502,7 @@ TEST_CASE("test_musical_quarter", "test_musical_quarter")
 
     REQUIRE(e1->get_status() & time_event::status::FINISHED);
     ossia::simple_token_request_vec expected0{
-        {.prev_date = 20050_tv, .date = 22049_tv, .offset = 0_tv}};
+        {.prev_date = 20050_tv, .date = 22050_tv, .offset = 0_tv}};
 
     REQUIRE(c0->get_date() == 0_tv);
 
@@ -1466,11 +1511,11 @@ TEST_CASE("test_musical_quarter", "test_musical_quarter")
 
     ossia::simple_token_request_vec expected1{
         ossia::simple_token_request{
-            .prev_date = 0_tv, .date = 3001_tv, .offset = 1999_tv}
+            .prev_date = 0_tv, .date = 3000_tv, .offset = 2000_tv}
         // == 88200_tv - 22050_tv
     };
 
-    REQUIRE(c1->get_date() == 3001_tv);
+    REQUIRE(c1->get_date() == 3000_tv);
     REQUIRE(!c1->node->requested_tokens.empty());
     REQUIRE(c1->node->requested_tokens == expected1);
     REQUIRE(e2->get_status() == time_event::status::PENDING);
@@ -1559,7 +1604,7 @@ TEST_CASE("test_musical_eighth", "test_musical_eighth")
 
     REQUIRE(e1->get_status() & time_event::status::FINISHED);
     ossia::simple_token_request_vec expected0{
-        {.prev_date = 60_tv, .date = 11024_tv, .offset = 0_tv}};
+        {.prev_date = 60_tv, .date = 11025_tv, .offset = 0_tv}};
 
     REQUIRE(c0->get_date() == 0_tv);
 
@@ -1567,9 +1612,9 @@ TEST_CASE("test_musical_eighth", "test_musical_eighth")
     REQUIRE(c0->node->requested_tokens == expected0);
 
     ossia::simple_token_request_vec expected1{
-        {.prev_date = 0_tv, .date = 9036_tv, .offset = 10964_tv}};
+        {.prev_date = 0_tv, .date = 9035_tv, .offset = 10965_tv}};
 
-    REQUIRE(c1->get_date() == 9036_tv);
+    REQUIRE(c1->get_date() == 9035_tv);
     REQUIRE(!c1->node->requested_tokens.empty());
     REQUIRE(c1->node->requested_tokens == expected1);
     REQUIRE(e2->get_status() == time_event::status::PENDING);
@@ -1634,6 +1679,180 @@ TEST_CASE("test_exec_chain_loop", "test_exec_chain_loop")
 
   REQUIRE(c0->get_date() == 5_tv);
   REQUIRE(c1->get_date() == 0_tv);
+}
+
+TEST_CASE("test_exec_sync_order", "test_exec_sync_order")
+{
+  using namespace ossia;
+
+  /*           c0
+   * e0 - - - - - - - - - - e2
+   * |    c1         c2     |
+   * | - - - - e1 - - - - - |
+   *
+   * e1 and e2 are both gone through in the tick where c1 reaches its min.
+   * e2 can only happen in that tick if e1 was gone through before it.
+   */
+  struct result
+  {
+    time_event::status e1_first_tick, e2_first_tick, e2_second_tick;
+    bool operator==(const result&) const noexcept = default;
+  };
+
+  const auto run = [](bool e1_created_first, int e1_slot) {
+    sync_slots slots;
+    root_scenario s;
+    ossia::scenario& scenario = *s.scenario;
+
+    std::shared_ptr<time_sync> n1, n2;
+    if(e1_created_first)
+    {
+      n1 = slots.make(e1_slot);
+      n2 = slots.make(1 - e1_slot);
+    }
+    else
+    {
+      n2 = slots.make(1 - e1_slot);
+      n1 = slots.make(e1_slot);
+    }
+    REQUIRE((n1.get() < n2.get()) == (e1_slot == 0));
+
+    std::shared_ptr<time_event> e0 = start_event(scenario);
+    std::shared_ptr<time_event> e1 = create_event(scenario, n1);
+    std::shared_ptr<time_event> e2 = create_event(scenario, n2);
+
+    auto c0 = create_interval({}, *e0, *e2, 20_tv, 0_tv, ossia::Infinite);
+    auto c1 = create_interval({}, *e0, *e1, 10_tv, 10_tv, ossia::Infinite);
+    auto c2 = create_interval({}, *e1, *e2, 5_tv, 0_tv, ossia::Infinite);
+
+    s.scenario->add_time_interval(c0);
+    s.scenario->add_time_interval(c1);
+    s.scenario->add_time_interval(c2);
+
+    start_and_tick(s.interval);
+
+    result res;
+    s.interval->tick(15_tv, default_request());
+    res.e1_first_tick = e1->get_status();
+    res.e2_first_tick = e2->get_status();
+
+    s.interval->tick(1_tv, default_request());
+    res.e2_second_tick = e2->get_status();
+    return res;
+  };
+
+  for(bool e1_created_first : {true, false})
+  {
+    const result low = run(e1_created_first, 0);
+    const result high = run(e1_created_first, 1);
+
+    // Where the syncs are in memory does not matter
+    REQUIRE(low == high);
+
+    REQUIRE(low.e1_first_tick & time_event::status::FINISHED);
+    REQUIRE(low.e2_second_tick & time_event::status::FINISHED);
+    if(e1_created_first)
+      REQUIRE(low.e2_first_tick & time_event::status::FINISHED);
+  }
+}
+
+TEST_CASE("test_exec_loop_pending_start", "test_exec_loop_pending_start")
+{
+  using namespace ossia;
+
+  root_scenario s;
+  ossia::scenario& scenario = *s.scenario;
+  std::shared_ptr<time_event> e0 = start_event(scenario);
+  std::shared_ptr<time_event> e1 = create_event(scenario);
+  std::shared_ptr<time_event> e2 = create_event(scenario);
+  std::shared_ptr<time_event> e3 = create_event(scenario);
+
+  /*      c0         c1
+   * e0 - - - - e1 - - - - e2
+   *            | \ - g - /
+   *            |    c2
+   *            | - - - - - - - - - e3
+   *
+   * g loops back from e2 to e1: when it ends, e1 is pending again and waits
+   * for its trigger, while c2 which e1 started the first time is still running.
+   */
+  auto c0 = create_interval({}, *e0, *e1, 10_tv, 10_tv, 10_tv);
+  auto c1 = create_interval({}, *e1, *e2, 10_tv, 10_tv, 10_tv);
+  auto g = create_interval({}, *e2, *e1, 5_tv, 5_tv, ossia::Infinite);
+  g->graphal = true;
+  auto c2 = create_interval({}, *e1, *e3, 30_tv, 30_tv, 30_tv);
+
+  s.scenario->add_time_interval(c0);
+  s.scenario->add_time_interval(c1);
+  s.scenario->add_time_interval(g);
+  s.scenario->add_time_interval(c2);
+
+  start_and_tick(s.interval);
+
+  s.interval->tick(12_tv, default_request());
+  REQUIRE(e1->get_status() & time_event::status::FINISHED);
+  REQUIRE(c2->get_date() == 2_tv);
+
+  e1->get_time_sync().set_expression(ossia::expressions::make_expression_false());
+
+  s.interval->tick(15_tv, default_request());
+  REQUIRE(e1->get_status() == time_event::status::PENDING);
+  REQUIRE(c2->get_date() == 17_tv);
+
+  // c2 has started even though the event that started it is pending again
+  s.interval->tick(15_tv, default_request());
+  REQUIRE(e3->get_status() & time_event::status::FINISHED);
+  REQUIRE(c2->get_date() == 0_tv);
+}
+
+TEST_CASE("test_exec_dispose_converging", "test_exec_dispose_converging")
+{
+  using namespace ossia;
+
+  root_scenario s;
+  ossia::scenario& scenario = *s.scenario;
+  std::shared_ptr<time_event> e0 = start_event(scenario);
+
+  // A sync with two events, whose conditions are both false
+  auto sync = std::make_shared<ossia::time_sync>();
+  auto ea = std::make_shared<ossia::time_event>(
+      ossia::time_event::exec_callback{}, *sync,
+      ossia::expressions::make_expression_false());
+  sync->insert(sync->get_time_events().end(), ea);
+  auto eb = std::make_shared<ossia::time_event>(
+      ossia::time_event::exec_callback{}, *sync,
+      ossia::expressions::make_expression_false());
+  sync->insert(sync->get_time_events().end(), eb);
+  scenario.add_time_sync(sync);
+
+  std::shared_ptr<time_event> ez = create_event(scenario);
+
+  /*      c0        c2
+   * e0 - - - - ea - - - - ez
+   * |    c1        c3     |
+   * | - - - -  eb - - - - |
+   *
+   * ea and eb are disposed one after the other: once both are, nothing can
+   * reach ez anymore.
+   */
+  auto c0 = create_interval({}, *e0, *ea, 10_tv, 10_tv, 10_tv);
+  auto c1 = create_interval({}, *e0, *eb, 10_tv, 10_tv, 10_tv);
+  auto c2 = create_interval({}, *ea, *ez, 10_tv, 10_tv, 10_tv);
+  auto c3 = create_interval({}, *eb, *ez, 10_tv, 10_tv, 10_tv);
+
+  s.scenario->add_time_interval(c0);
+  s.scenario->add_time_interval(c1);
+  s.scenario->add_time_interval(c2);
+  s.scenario->add_time_interval(c3);
+
+  start_and_tick(s.interval);
+  s.interval->tick(15_tv, default_request());
+
+  const auto disposed = time_event::status(
+      uint8_t(time_event::status::DISPOSED) | uint8_t(time_event::status::FINISHED));
+  REQUIRE(ea->get_status() == disposed);
+  REQUIRE(eb->get_status() == disposed);
+  REQUIRE(ez->get_status() == disposed);
 }
 
 /*           Backward playback tests          */
@@ -1828,4 +2047,294 @@ TEST_CASE("test_exec_reverse_restart", "test_exec_reverse_restart")
   // Continue forward: c0 completes (needs 1500 more), c1 starts with overtick
   s.interval->tick(3000_tv, default_request());
   REQUIRE(c1->get_date() == 1500_tv);
+}
+
+// The loop score makes: a graphal interval of no length back to the start.
+// Each pass goes on in the same tick, with no flick of it lost.
+TEST_CASE("test_exec_graphal_loop_of_no_length", "test_exec_graphal_loop_of_no_length")
+{
+  using namespace ossia;
+  root_scenario s;
+  ossia::scenario& scenario = *s.scenario;
+  auto e0 = start_event(scenario);
+  auto e1 = create_event(scenario);
+  auto c0 = create_interval({}, *e0, *e1, 10_tv, 10_tv, 10_tv);
+  auto g = create_interval({}, *e1, *e0, 0_tv, 0_tv, ossia::Infinite);
+  g->graphal = true;
+  scenario.add_time_interval(c0);
+  scenario.add_time_interval(g);
+  scenario.start();
+
+  int64_t played = 0;
+  for(int64_t t = 0; t < 48; t += 4)
+  {
+    auto r = default_request(time_value{t}, time_value{t + 4});
+    r.start_sample = 0;
+    r.length_sample = 4;
+    scenario.state(r);
+    for(auto& tk : c0->node->requested_tokens)
+      played += (tk.date - tk.prev_date).impl;
+    c0->node->requested_tokens.clear();
+  }
+  // Twelve ticks of 4: the loop of 10 played all of them
+  CHECK(played == 48);
+  CHECK(c0->get_date() == 8_tv);
+}
+
+// An interval played by hand while the one before it plays: when that one
+// ends, the launched one goes on where it is, and what it holds with it.
+TEST_CASE("test_exec_launched_interval_goes_on", "test_exec_launched_interval_goes_on")
+{
+  using namespace ossia;
+  root_scenario s;
+  auto& sc = *s.scenario;
+  auto e0 = start_event(sc);
+  auto e1 = create_event(sc);
+  auto e2 = create_event(sc);
+  auto c0 = create_interval({}, *e0, *e1, 20_tv, 20_tv, 20_tv);
+  auto c1 = create_interval({}, *e1, *e2, 100_tv, 100_tv, 100_tv);
+  // c1 holds a scenario: k0(10) -> k1(10) -> k2(200)
+  auto child = std::make_shared<ossia::scenario>();
+  {
+    auto sn = child->get_start_time_sync();
+    auto se = std::make_shared<ossia::time_event>(
+        ossia::time_event::exec_callback{}, *sn, ossia::expressions::make_expression_true());
+    sn->insert(sn->get_time_events().end(), se);
+  }
+  auto k_e0 = start_event(*child);
+  auto k_e1 = create_event(*child);
+  auto k_e2 = create_event(*child);
+  auto k_e3 = create_event(*child);
+  auto k0 = create_interval({}, *k_e0, *k_e1, 10_tv, 10_tv, 10_tv);
+  auto k1 = create_interval({}, *k_e1, *k_e2, 10_tv, 10_tv, 10_tv);
+  auto k2 = create_interval({}, *k_e2, *k_e3, 200_tv, 200_tv, 200_tv);
+  child->add_time_interval(k0);
+  child->add_time_interval(k1);
+  child->add_time_interval(k2);
+  c1->add_time_process(child);
+  sc.add_time_interval(c0);
+  sc.add_time_interval(c1);
+  sc.start();
+
+  int64_t t = 0;
+  const auto tick = [&](int64_t n) {
+    auto r = default_request(time_value{t}, time_value{t + n});
+    r.start_sample = 0;
+    r.length_sample = int32_t(n);
+    sc.state(r);
+    t += n;
+    for(auto* itv : {c0.get(), c1.get(), k0.get(), k1.get(), k2.get()})
+      itv->node->requested_tokens.clear();
+  };
+  tick(4);
+  sc.request_start_interval(*c1, 0., 60_tv);
+  tick(8);
+  tick(8);
+  // c0 ended at 20: c1 goes on from where it was, its scenario forward only
+  tick(8);
+  tick(8);
+  CHECK(c1->running());
+  CHECK(c1->get_date() == 92_tv);
+  CHECK(k2->running());
+  CHECK(!k0->running());
+  CHECK(k2->get_date() == 72_tv);
+}
+
+TEST_CASE("test_exec_launched_interval_ended_is_forgotten", "test_exec_launched_interval_ended_is_forgotten")
+{
+  // c1 launched by hand while c0 plays, and ending before c0 does: once it
+  // has ended, the end of c0 starts it as any other, every time
+  using namespace ossia;
+  root_scenario s;
+  auto& sc = *s.scenario;
+  auto e0 = start_event(sc);
+  auto e1 = create_event(sc);
+  auto e2 = create_event(sc);
+  auto c0 = create_interval({}, *e0, *e1, 40_tv, 40_tv, 40_tv);
+  auto c1 = create_interval({}, *e1, *e2, 20_tv, 20_tv, 20_tv);
+  sc.add_time_interval(c0);
+  sc.add_time_interval(c1);
+  sc.start();
+
+  int64_t t = 0;
+  const auto tick = [&](int64_t n) {
+    auto r = default_request(time_value{t}, time_value{t + n});
+    r.start_sample = 0;
+    r.length_sample = int32_t(n);
+    sc.state(r);
+    t += n;
+    for(auto* itv : {c0.get(), c1.get()})
+      itv->node->requested_tokens.clear();
+  };
+  tick(2);
+  sc.request_start_interval(*c1, 0., 0_tv);
+  // c1 plays from 2 to 22 and ends on its own
+  for(int i = 0; i < 6; i++)
+    tick(4);
+  REQUIRE(t == 26);
+  CHECK(!c1->running());
+  // c0 ends at 40: c1 starts, as it is not playing
+  for(int i = 0; i < 4; i++)
+    tick(4);
+  REQUIRE(t == 42);
+  REQUIRE(c1->running());
+  CHECK(c1->get_date() == 2_tv);
+  // c0 started again by hand, 5 before its end: it ends at 47, which starts
+  // c1 again, launched by nothing this time
+  sc.request_start_interval(*c0, 0., 35_tv);
+  tick(4);
+  tick(4);
+  REQUIRE(t == 50);
+  CHECK(c1->running());
+  INFO("c1 at " << c1->get_date().impl);
+  CHECK(c1->get_date() == 3_tv);
+}
+
+namespace
+{
+// One buffer of 512 samples is a tick of 512 flicks: a sample is a flick.
+ossia::token_request buffer_request(int64_t from, int64_t to)
+{
+  auto r = default_request(ossia::time_value{from}, ossia::time_value{to});
+  r.start_sample = 0;
+  r.length_sample = int32_t(to - from);
+  return r;
+}
+
+//! The samples an interval was given in the last buffer: [first, last[
+std::pair<int64_t, int64_t> samples_of(ossia::time_interval& itv)
+{
+  const auto& tks = itv.node->requested_tokens;
+  if(tks.empty())
+    return {-1, -1};
+  const int64_t first = tks.front().start_sample;
+  const int64_t last = tks.back().start_sample + tks.back().length_sample;
+  return {first, last};
+}
+
+struct buffers
+{
+  root_scenario s;
+  ossia::scenario& sc = *s.scenario;
+  int64_t t = 0;
+  std::vector<ossia::time_interval*> watched;
+  void tick()
+  {
+    for(auto* i : watched)
+      i->node->requested_tokens.clear();
+    sc.state(buffer_request(t, t + 512));
+    t += 512;
+  }
+};
+}
+
+TEST_CASE(
+    "A trigger hands over at the next buffer: no buffer has both boxes",
+    "[scenario][handover]")
+{
+  using namespace ossia;
+  buffers b;
+  auto e0 = start_event(b.sc);
+  auto e1 = create_event(b.sc);
+  auto e2 = create_event(b.sc);
+  e1->get_time_sync().set_expression(expressions::make_expression_false());
+  auto A = create_interval({}, *e0, *e1, 1000_tv, 1000_tv, Infinite);
+  auto B = create_interval({}, *e1, *e2, 2000_tv, 2000_tv, 2000_tv);
+  b.sc.add_time_interval(A);
+  b.sc.add_time_interval(B);
+  b.watched = {A.get(), B.get()};
+  b.sc.start();
+  b.tick();
+  b.tick();
+  b.tick();
+  // Clicked from outside, past the min: A plays this buffer, B the next one
+  e1->get_time_sync().start_trigger_request();
+  b.tick();
+  CHECK(samples_of(*A) == std::pair<int64_t, int64_t>{0, 512});
+  CHECK(samples_of(*B).first == -1);
+  b.tick();
+  CHECK(samples_of(*A).first == -1);
+  CHECK(samples_of(*B) == std::pair<int64_t, int64_t>{0, 512});
+}
+
+TEST_CASE(
+    "A condition hands over at the next buffer, even when true at the min",
+    "[scenario][handover]")
+{
+  using namespace ossia;
+  buffers b;
+  auto e0 = start_event(b.sc);
+  auto e1 = create_event(b.sc);
+  auto e2 = create_event(b.sc);
+  e1->get_time_sync().set_expression(
+      expressions::make_expression_atom(1, expressions::comparator::EQUAL, 1));
+  auto A = create_interval({}, *e0, *e1, 1000_tv, 1000_tv, Infinite);
+  auto B = create_interval({}, *e1, *e2, 2000_tv, 2000_tv, 2000_tv);
+  b.sc.add_time_interval(A);
+  b.sc.add_time_interval(B);
+  b.watched = {A.get(), B.get()};
+  b.sc.start();
+  b.tick();
+  // The min, 1000, is 488 samples into this buffer
+  b.tick();
+  CHECK(samples_of(*A) == std::pair<int64_t, int64_t>{0, 512});
+  CHECK(samples_of(*B).first == -1);
+  b.tick();
+  CHECK(samples_of(*B) == std::pair<int64_t, int64_t>{0, 512});
+}
+
+TEST_CASE(
+    "Without a trigger, a box ends on the sample of its min and the next one starts there",
+    "[scenario][handover]")
+{
+  using namespace ossia;
+  for(double speed : {1., 2.})
+  {
+    INFO("speed " << speed);
+    buffers b;
+    auto e0 = start_event(b.sc);
+    auto e1 = create_event(b.sc);
+    auto e2 = create_event(b.sc);
+    auto A = create_interval({}, *e0, *e1, 1000_tv, 1000_tv, Infinite);
+    A->set_speed(speed);
+    auto B = create_interval({}, *e1, *e2, 2000_tv, 2000_tv, 2000_tv);
+    b.sc.add_time_interval(A);
+    b.sc.add_time_interval(B);
+    b.watched = {A.get(), B.get()};
+    b.sc.start();
+    b.tick();
+    if(speed == 1.)
+      b.tick();
+    // Its min, in samples of the buffer that holds it
+    const int64_t at = speed == 1. ? 488 : 500;
+    CHECK(samples_of(*A) == std::pair<int64_t, int64_t>{0, at});
+    CHECK(samples_of(*B) == std::pair<int64_t, int64_t>{at, 512});
+  }
+}
+
+TEST_CASE(
+    "Without a trigger, several boxes into one sync hand over at the next buffer",
+    "[scenario][handover]")
+{
+  using namespace ossia;
+  buffers b;
+  auto e0 = start_event(b.sc);
+  auto e1 = create_event(b.sc);
+  auto e2 = create_event(b.sc);
+  auto ea = create_event(b.sc);
+  auto A1 = create_interval({}, *e0, *e1, 900_tv, 900_tv, Infinite);
+  auto P = create_interval({}, *e0, *ea, 0_tv, 0_tv, 0_tv);
+  auto A2 = create_interval({}, *ea, *e1, 1000_tv, 1000_tv, Infinite);
+  auto B = create_interval({}, *e1, *e2, 2000_tv, 2000_tv, 2000_tv);
+  for(auto& i : {A1, P, A2, B})
+    b.sc.add_time_interval(i);
+  b.watched = {A1.get(), A2.get(), B.get()};
+  b.sc.start();
+  b.tick();
+  b.tick();
+  CHECK(samples_of(*A1) == std::pair<int64_t, int64_t>{0, 512});
+  CHECK(samples_of(*A2) == std::pair<int64_t, int64_t>{0, 512});
+  CHECK(samples_of(*B).first == -1);
+  b.tick();
+  CHECK(samples_of(*B) == std::pair<int64_t, int64_t>{0, 512});
 }
