@@ -38,7 +38,9 @@ public:
       , m_owns_context{true}
   {
     m_server->init_asio();
+#if !defined(_WIN32)
     m_server->set_reuse_addr(true);
+#endif
     m_server->clear_access_channels(websocketpp::log::alevel::all);
     m_server->set_socket_init_handler(init_handler);
   }
@@ -49,7 +51,9 @@ public:
       , m_owns_context{false}
   {
     m_server->init_asio(&ctx->context);
+#if !defined(_WIN32)
     m_server->set_reuse_addr(true);
+#endif
     m_server->clear_access_channels(websocketpp::log::alevel::all);
     m_server->set_socket_init_handler(init_handler);
   }
