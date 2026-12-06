@@ -158,6 +158,11 @@ public:
    \return std::shared_ptr<#State> */
   void offset(ossia::time_value);
 
+  //! A seek lands inside the interval: it counts as running, and as a run,
+  //! from the date it is then moved to. Its processes are not started, they
+  //! are moved with it.
+  void enter_run();
+
   void transport(ossia::time_value);
 
   /*! sets a new callback for the interval
@@ -194,6 +199,15 @@ public:
    \return #time_interval the interval */
   time_interval& set_max_duration(ossia::time_value);
 
+  //! Where the interval may end during its current run, when that is decided
+  //! while it plays: its nominal duration does not follow, unlike with
+  //! set_min_duration and set_max_duration.
+  void set_run_bounds(ossia::time_value min, ossia::time_value max) noexcept
+  {
+    m_min = min;
+    m_max = max;
+  }
+
   /*! get the event from where the #time_interval starts
    \return std::shared_ptr<#time_event> start event */
   time_event& get_start_event() const;
@@ -225,12 +239,25 @@ public:
 
   bool running() const noexcept { return m_running; }
   void cleanup();
+  //! The interval's own mute: its node and its processes are muted when it
+  //! is, or when the scenario holding it is.
   void mute(bool);
+  //! The mute of the scenario that holds the interval.
+  void mute_from_parent(bool);
 
 #if defined(OSSIA_SCENARIO_DATAFLOW)
   void set_tempo_curve(std::optional<tempo_curve> curve);
 #endif
   void set_time_signature_map(std::optional<time_signature_map> map);
+
+  //! Something reads the dates of this interval's node (a recording timed on
+  //! it): the node gets its tokens even without a process
+  void add_observer() noexcept { m_observers++; }
+  void remove_observer() noexcept
+  {
+    if(m_observers > 0)
+      m_observers--;
+  }
   void set_quarter_duration(double tu);
 
 #if defined(OSSIA_EXECUTION_LOG)
@@ -238,6 +265,14 @@ public:
 #endif
 
   bool graphal{};
+
+  //! In a scenario playing its exclusive groups, starting this interval stops
+  //! the running ones of the same group. -1: in no group.
+  int exclusive_group{-1};
+
+  //! How many times the interval started since the last reset_runs().
+  int64_t runs() const noexcept { return m_runs; }
+  void reset_runs() noexcept { m_runs = 0; }
 
 private:
   time_interval(const time_interval&) = delete;
@@ -281,6 +316,7 @@ private:
 
   time_value m_date{};
   time_value m_offset{}; /// the date the clock will run from
+  int64_t m_runs{};
 
   time_value m_tick_offset{}; /// offset in the current tick
 
@@ -311,7 +347,10 @@ private:
   time_signature m_current_signature{};
   double m_quarter_duration{ossia::quarter_duration<double>};
   bool m_running{false};
+  bool m_self_muted{false};
+  bool m_parent_muted{false};
   bool m_hasTempo{false};
   bool m_hasSignature{false};
+  int m_observers{};
 };
 }
