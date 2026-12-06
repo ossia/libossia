@@ -5,6 +5,8 @@
 #include <ossia/editor/scenario/time_interval.hpp>
 #include <ossia/editor/scenario/time_sync.hpp>
 
+#include <cmath>
+
 namespace ossia
 {
 
@@ -19,13 +21,16 @@ scenario::quantify_time_sync(time_sync& sync, const ossia::token_request& tk) no
     // compute the "fake max" date at which intervals must end for this to
     // work
     sync.set_trigger_date(*qdate);
-    auto diff_date = *qdate - tk.prev_date - 1_tv;
+    // In the scenario's dates: each interval reaches it at its own speed.
+    const auto diff_date = *qdate - tk.prev_date;
 
     for(const std::shared_ptr<time_event>& ev : sync.get_time_events())
     {
       for(const auto& cst : ev->previous_time_intervals())
       {
-        m_itv_end_map.insert({cst.get(), cst->get_date() + diff_date});
+        const double s = std::abs(cst->local_time_factor(tk));
+        const auto local_diff = ossia::time_value{int64_t(diff_date.impl * s)};
+        m_itv_end_map.insert({cst.get(), cst->get_date() + local_diff});
       }
     }
     sync.observe_expression(false);
@@ -87,7 +92,8 @@ sync_status scenario::trigger_sync(
   if(!sync.m_evaluating)
   {
     sync.m_evaluating = true;
-    sync.end_trigger_request();
+    if(!sync.m_latch)
+      sync.end_trigger_request();
     sync.callbacks.entered_evaluation();
   }
 
@@ -133,6 +139,42 @@ sync_status scenario::trigger_sync(
     expressions::reset(*sync.m_expression);
   }
 
+  // A sync whose point is known to the sample fires inside the tick: what
+  // follows gets the rest of the tick from there, as when an interval reaches
+  // its max. That is a sync only graphal intervals lead to, or one with no
+  // trigger or condition whose only interval was cut at its min. A trigger
+  // or a condition comes from outside, on buffer boundaries: what follows
+  // starts at the next buffer.
+  bool cascade = maximalDurationReached;
+  // Its only interval was cut at its min, as at a max (see run_interval)
+  if(!cascade && fires_by_itself(sync))
+    if(auto o = m_overticks.find(&sync); o != m_overticks.end())
+    {
+      tick_offset = o->second.offset;
+      cascade = true;
+    }
+  const auto only_graphal = [&] {
+    for(const auto& ev : sync.get_time_events())
+      for(const auto& itv : ev->previous_time_intervals())
+        if(!itv->graphal && itv->running())
+          return false;
+    return true;
+  };
+  if(!cascade && !m_overticks.contains(&sync) && only_graphal())
+  {
+    if(auto g = m_ready_overticks.find(&sync); g != m_ready_overticks.end())
+    {
+      const auto handed = m_ready_cascaded.find(&sync);
+      if(handed == m_ready_cascaded.end() || g->second.max < handed->second)
+      {
+        m_overticks.insert({&sync, g->second});
+        m_ready_cascaded[&sync] = g->second.max;
+        tick_offset = g->second.offset;
+        cascade = true;
+      }
+    }
+  }
+
   // now TimeEvents will happen or be disposed.
   // the last added events are necessarily the ones of this node.
   for(time_event* ev : pending)
@@ -144,7 +186,7 @@ sync_status scenario::trigger_sync(
     if(expressions::evaluate(expr))
     {
       make_happen(*ev, started, stopped, tick_offset, tk);
-      if(maximalDurationReached)
+      if(cascade)
         maxReachedEv.push_back(ev);
     }
     else
@@ -189,7 +231,8 @@ sync_status scenario::process_this(
     if(sync.m_evaluating)
     {
       sync.m_evaluating = false;
-      sync.end_trigger_request();
+      if(!sync.m_latch)
+        sync.end_trigger_request();
       sync.callbacks.left_evaluation();
     }
 
