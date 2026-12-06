@@ -234,6 +234,8 @@ void preload_memory(const void* ptr, std::size_t size)
   const auto begin = (uintptr_t)ptr & ~(page - 1);
   if(madvise((void*)begin, size + ((uintptr_t)ptr - begin), MADV_POPULATE_READ) == 0)
     return;
+  if(errno != EINVAL)
+    return;
 #endif
   auto p = static_cast<const volatile unsigned char*>(ptr);
   for(std::size_t i = 0; i < size; i += page)
