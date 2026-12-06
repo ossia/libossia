@@ -216,6 +216,13 @@ if(OSSIA_ENABLE_SDL)
   if(NOT TARGET ossia::sdl2)
     set(OSSIA_ENABLE_SDL FALSE CACHE "" INTERNAL FORCE)
     set(OSSIA_PROTOCOL_JOYSTICK FALSE CACHE "" INTERNAL FORCE)
+  endif()
+endif()
+
+if(OSSIA_PROTOCOL_HID)
+  include(deps/hidapi)
+
+  if(NOT TARGET ossia_hidapi)
     set(OSSIA_PROTOCOL_HID FALSE CACHE "" INTERNAL FORCE)
   endif()
 endif()

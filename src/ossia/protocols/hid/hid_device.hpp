@@ -36,13 +36,13 @@ struct OSSIA_EXPORT hid_device_info
 OSSIA_EXPORT
 std::vector<hid_device_info> hid_enumerate(uint16_t vendor_id = 0, uint16_t product_id = 0);
 
-//! Increases each time a HID device is plugged or unplugged, where the platform
-//! can tell; 0 if it cannot.
+//! Increases each time the set of connected HID devices changes, as seen by
+//! this call (each call enumerates); 0 if HID support is unavailable.
 OSSIA_EXPORT
 uint32_t hid_device_change_count();
 
-//! The raw report descriptor of a device. Only available on Linux (through
-//! sysfs); empty elsewhere or if it cannot be read.
+//! The raw report descriptor of a device: read from sysfs on Linux, from the
+//! device elsewhere. Empty if it cannot be read.
 OSSIA_EXPORT
 std::vector<uint8_t> hid_read_report_descriptor(std::string_view path);
 

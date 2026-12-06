@@ -140,7 +140,7 @@ endif()
 
 if(OSSIA_PROTOCOL_HID)
   target_sources(ossia PRIVATE ${OSSIA_HID_SRCS} ${OSSIA_HID_HEADERS})
-  target_link_libraries(ossia PRIVATE $<BUILD_INTERFACE:ossia::sdl2>)
+  target_link_libraries(ossia PRIVATE $<BUILD_INTERFACE:ossia_hidapi>)
   set(OSSIA_PROTOCOLS ${OSSIA_PROTOCOLS} HID)
 endif()
 
