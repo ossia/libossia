@@ -72,6 +72,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten/em_asm.h>
@@ -170,6 +171,9 @@ public:
     // instead, and the callback maps score's channels one to one.
     // ALSA's plug layer would convert the count too.
     config.alsa.noAutoChannels = MA_TRUE;
+    std::vector<ma_channel> device_map(MA_MAX_CHANNELS, MA_CHANNEL_NONE);
+    config.playback.pChannelMap = device_map.data();
+    config.capture.pChannelMap = device_map.data();
 #if defined(__EMSCRIPTEN__)
     // Web Audio opens the playback's count for the capture as well
     if(inputs > 0 && outputs > 0)
