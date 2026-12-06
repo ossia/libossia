@@ -139,7 +139,10 @@ struct sound_sampler
         *this, t, e, stretch_ratio, rate_ratio, chan, len, samples_to_read,
         samples_to_write, samples_offset, ap);
 
-    const bool start_discontinuous = t.start_discontinuous || (m_last_stretch > 70.);
+    // Starting at the beginning of the sound needs no fade: its first sample is
+    // where the sound starts, and a fade over the buffer would eat the attack.
+    const bool start_discontinuous
+        = (t.start_discontinuous && t.prev_date.impl != 0) || (m_last_stretch > 70.);
     const bool end_discontinuous = t.end_discontinuous || (abs_stretch_ratio > 70.);
     if(abs_stretch_ratio > 70. && m_last_stretch > 70.)
     {
