@@ -2,7 +2,9 @@
 #include <ossia/audio/audio_engine.hpp>
 #include <ossia/detail/thread.hpp>
 
+#include <algorithm>
 #include <thread>
+#include <vector>
 
 namespace ossia
 {
@@ -10,14 +12,21 @@ class dummy_engine final : public audio_engine
 {
   int effective_sample_rate{}, effective_buffer_size{};
   std::atomic_bool m_active;
+  // Inputs that only ever hear silence, for what needs some to exist
+  std::vector<float> m_silence;
+  std::vector<float*> m_inputs;
 
 public:
-  dummy_engine(int rate, int bs)
+  dummy_engine(int rate, int bs, int inputs = 0)
   {
     effective_sample_rate = rate;
     effective_buffer_size = bs;
-    effective_inputs = 0;
+    effective_inputs = std::max(0, inputs);
     effective_outputs = 0;
+
+    m_silence.assign(std::size_t(effective_inputs) * std::max(bs, 1), 0.f);
+    for(int i = 0; i < effective_inputs; i++)
+      m_inputs.push_back(m_silence.data() + std::size_t(i) * std::max(bs, 1));
 
     setup_thread();
   }
@@ -92,8 +101,13 @@ public:
         if(samples < 0)
           samples = 0;
 
-        ossia::audio_tick_state ts{nullptr, nullptr,           0,
-                                   0,       (uint64_t)samples, ns_total / 1e9};
+        ossia::audio_tick_state ts{
+            m_inputs.empty() ? nullptr : m_inputs.data(),
+            nullptr,
+            effective_inputs,
+            0,
+            (uint64_t)samples,
+            ns_total / 1e9};
         audio_tick(ts);
 
         start = clk::now();
