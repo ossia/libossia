@@ -14,11 +14,12 @@ concurrency:
 
 jobs:
   build-macos:
-    runs-on: macos-15
-    environment: "Apple Certificate"
+    runs-on: xcode-27
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+    environment: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && 'Apple Certificate' || 'unsigned-ci' }}
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/latest-mac-toolchain
       - name: Build
         run: |
           cmake -B build -S ${GITHUB_WORKSPACE} -G Ninja \

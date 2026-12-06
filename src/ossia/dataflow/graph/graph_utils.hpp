@@ -421,6 +421,11 @@ struct OSSIA_EXPORT graph_util
 
     if(must_copy)
       pull_from_parameter(in, e);
+    // A cable now feeds a MIDI inlet bound to a device: the inlet no longer
+    // reads the device, so the keys held there never get their note off to
+    // it. They are stopped first, before what the cable brings.
+    else if(in.address && in.target<ossia::midi_port>())
+      e.release_held_notes(in);
 
     for(auto edge : in.sources)
     {
@@ -465,7 +470,17 @@ struct OSSIA_EXPORT graph_util
   static void teardown_outlet(outlet& out, execution_state& e)
   {
     out.post_process();
-    bool must_copy = out.targets.empty();
+    // An outlet with no connection writes to its address; edges that only
+    // observe it are not connections
+    bool must_copy = true;
+    for(const auto& tgt : out.targets)
+    {
+      if(!tgt->observer)
+      {
+        must_copy = false;
+        break;
+      }
+    }
 
     // If some following glutton nodes aren't enabled, then we copy to the
     // env.
