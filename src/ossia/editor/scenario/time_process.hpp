@@ -87,13 +87,22 @@ public:
    *
    * `mute(true)` mutes the process.
    * A muted process executes itself but does not send its state.
+   *
+   * This is the process's own mute. It is muted when it is, or when what
+   * contains it (its interval, a scenario, a graph) is: unmuting the
+   * container does not unmute a process muted on its own.
    */
   void mute(bool m);
 
+  //! The mute of what contains the process; containers call it.
+  void mute_from_parent(bool m);
+
   /**
-   * @brief True if the process is not currently muted.
+   * @brief True if the process is not currently muted, on its own or by its
+   * container.
    */
   [[nodiscard]] bool unmuted() const;
+  [[nodiscard]] bool muted_by_self() const noexcept { return m_self_muted; }
 
   /**
    * @brief Enables or disable the process.
@@ -124,6 +133,9 @@ public:
    */
   void set_loop_duration(time_value v);
 
+  [[nodiscard]] bool loops() const noexcept { return m_loops; }
+  [[nodiscard]] time_value loop_duration() const noexcept { return m_loop_duration; }
+
 protected:
   //! Reimplement this to have a special behaviour on mute
   virtual void mute_impl(bool);
@@ -143,6 +155,8 @@ protected:
   time_value m_start_offset{};
   bool m_loops = false; // TODO bitfields ?
   bool m_unmuted = true;
+  bool m_self_muted = false;
+  bool m_parent_muted = false;
   bool m_enabled = true;
 };
 
@@ -151,6 +165,10 @@ class looping_process : public time_process
 {
 public:
   using time_process::time_process;
+  //! When a loop wraps: by default, the same as a seek to the loop's start.
+  //! A process with state of its own that a wrap must keep overrides it.
+  void loop_impl(ossia::time_value date) { static_cast<T*>(this)->transport_impl(date); }
+
   void state(const ossia::token_request& tok) override
   {
     if(!this->m_loops)
@@ -158,15 +176,30 @@ public:
       if(this->m_start_offset == 0_tv)
         static_cast<T*>(this)->state_impl(tok);
       else
-        static_cast<T*>(this)->state_impl(tok.add_offset(this->m_start_offset));
+        state_from_zero(tok.add_offset(this->m_start_offset));
     }
     else
     {
       tok.loop(
           this->m_start_offset, this->m_loop_duration,
-          [this](const token_request& tr) { static_cast<T*>(this)->state_impl(tr); },
-          [this](const time_value& t) { static_cast<T*>(this)->transport_impl(t); });
+          [this](const token_request& tr) { state_from_zero(tr); },
+          [this](const time_value& t) { static_cast<T*>(this)->loop_impl(t); });
     }
+  }
+
+private:
+  //! A negative start offset reads before the start of the content, in each
+  //! pass of a loop as well: there the process is not run.
+  void state_from_zero(const ossia::token_request& tr)
+  {
+    if(this->m_start_offset >= 0_tv)
+    {
+      static_cast<T*>(this)->state_impl(tr);
+      return;
+    }
+    ossia::token_request clipped;
+    if(tr.clip_before_zero(clipped))
+      static_cast<T*>(this)->state_impl(clipped);
   }
 };
 
