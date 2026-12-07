@@ -53,6 +53,8 @@ public:
   bool push_raw(const ossia::net::full_parameter_data& parameter_base) override;
   bool push_bundle(const std::vector<const ossia::net::parameter_base*>&) override;
   bool push_raw_bundle(const std::vector<ossia::net::full_parameter_data>&) override;
+  bool push_bundle(std::span<ossia::bundle_element>) override;
+  bool push_bundle_bounded(std::span<ossia::bundle_element>) override;
   bool echo_incoming_message(
       const ossia::net::message_origin_identifier&, const ossia::net::parameter_base&,
       const ossia::value& v) override;
@@ -101,6 +103,14 @@ public:
       net::zeroconf_server oscquery_server, net::zeroconf_server osc_server);
 
 private:
+  // A bundle to every client: over UDP when it streams and nothing in the
+  // bundle is critical, over its WebSocket otherwise
+  bool write_bundle(std::string_view data, bool critical);
+  template <typename Element>
+  bool push_parameters_bundle(std::span<Element> elements);
+  template <typename Policy>
+  bool push_values_bundle(std::span<ossia::bundle_element> elements);
+
   // List of connected clients
   oscquery_client* find_client(const connection_handler& hdl);
 

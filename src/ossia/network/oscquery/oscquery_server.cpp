@@ -12,7 +12,9 @@
 #include <ossia/network/generic/generic_device.hpp>
 #include <ossia/network/generic/generic_node.hpp>
 #include <ossia/network/generic/generic_parameter.hpp>
+#include <ossia/network/osc/detail/bundle.hpp>
 #include <ossia/network/osc/detail/osc.hpp>
+#include <ossia/network/osc/detail/osc_1_1_extended_policy.hpp>
 #include <ossia/network/osc/detail/osc_receive.hpp>
 #include <ossia/network/osc/detail/receiver.hpp>
 #include <ossia/network/osc/detail/sender.hpp>
@@ -203,61 +205,122 @@ bool oscquery_server_protocol::push_raw(const net::full_parameter_data& addr)
   return push_impl(addr, addr.value());
 }
 
+namespace
+{
+// "#bundle\0" and the time tag
+constexpr std::size_t osc_bundle_header_size = 16;
+// Over UDP a bundle stays under a usual Ethernet MTU
+constexpr std::size_t osc_bundle_size_limit = 1400;
+
+ossia::value bundled_value(const ossia::net::parameter_base* p)
+{
+  return p->value();
+}
+ossia::value bundled_value(const ossia::net::full_parameter_data& p)
+{
+  return p.value();
+}
+const ossia::value& bundled_value(const ossia::bundle_element& e)
+{
+  return e.values;
+}
+
+// Cuts the elements into runs whose OSC bundle stays under the limit, a
+// message too large for one going alone, and gives each run to send
+template <typename Element, typename Send>
+bool split_bundle(std::span<Element> elements, Send send)
+{
+  bool ok = !elements.empty();
+  std::size_t begin = 0, size = osc_bundle_header_size;
+  for(std::size_t i = 0; i < elements.size(); i++)
+  {
+    const auto& e = elements[i];
+    // In a bundle, each message comes after its size
+    const std::size_t message
+        = 4
+          + osc_writer::to_message(ossia::net::access_parameter(e), bundled_value(e))
+                .size();
+    if(i > begin && size + message > osc_bundle_size_limit)
+    {
+      ok &= send(elements.subspan(begin, i - begin));
+      begin = i;
+      size = osc_bundle_header_size;
+    }
+    size += message;
+  }
+  if(begin < elements.size())
+    ok &= send(elements.subspan(begin));
+  return ok;
+}
+}
+
+bool oscquery_server_protocol::write_bundle(std::string_view data, bool critical)
+{
+  lock_t lock(m_clientsMutex);
+  for(auto& client_p : m_clients)
+  {
+    auto& client = *client_p;
+    if(!critical && client.sender)
+      client.sender->socket().Send(data.data(), data.size());
+    else
+      m_websocketServer->send_binary_message(client.connection, data);
+  }
+  return true;
+}
+
+template <typename Element>
+bool oscquery_server_protocol::push_parameters_bundle(std::span<Element> elements)
+{
+  using policy = ossia::net::bundle_client_policy<ossia::net::osc_extended_policy>;
+  return split_bundle(elements, [this](std::span<Element> part) {
+    auto b = ossia::net::make_bundle(policy{}, part);
+    if(!b)
+      return false;
+    write_bundle({b->data.data(), b->data.size()}, b->critical);
+    ossia::buffer_pool::instance().release(std::move(b->data));
+    return true;
+  });
+}
+
+template <typename Policy>
+bool oscquery_server_protocol::push_values_bundle(
+    std::span<ossia::bundle_element> elements)
+{
+  return split_bundle(elements, [this](std::span<ossia::bundle_element> part) {
+    return ossia::net::make_bundle_bounded(
+        Policy{}, part, [this](const ossia::net::bundle& b) {
+      write_bundle({b.data.data(), b.data.size()}, b.critical);
+    });
+  });
+}
+
 bool oscquery_server_protocol::push_bundle(
     const std::vector<const ossia::net::parameter_base*>& addresses)
 {
-  // TODO
-  /*
-  json_bundle_builder b;
-  for(auto a : addresses)
-  {
-    const ossia::net::parameter_base& addr = *a;
-    ossia::value val = net::filter_value(addr);
-    if (val.valid())
-    {
-      b.add_message(addr, val);
-    }
-  }
-
-  const auto str = b.finish();
-
-  {
-    lock_t lock(m_clientsMutex);
-    for (auto& client : m_clients)
-    {
-      m_websocketServer->send_message(client.connection, str);
-    }
-  }
-  */
-  return true;
+  return push_parameters_bundle(
+      std::span<const ossia::net::parameter_base* const>(addresses));
 }
 
 bool oscquery_server_protocol::push_raw_bundle(
     const std::vector<ossia::net::full_parameter_data>& addresses)
 {
-  // TODO
-  /*
-  json_bundle_builder b;
-  for(const auto& addr : addresses)
-  {
-    ossia::value val = net::filter_value(addr);
-    if (val.valid())
-    {
-      b.add_message(addr, val);
-    }
-  }
+  return push_parameters_bundle(
+      std::span<const ossia::net::full_parameter_data>(addresses));
+}
 
-  const auto str = b.finish();
+// Each element carries its own value: a parameter may come several times
+bool oscquery_server_protocol::push_bundle(std::span<ossia::bundle_element> elements)
+{
+  return push_values_bundle<
+      ossia::net::bundle_server_policy<ossia::net::osc_extended_policy>>(elements);
+}
 
-  {
-    lock_t lock(m_clientsMutex);
-    for (auto& client : m_clients)
-    {
-      m_websocketServer->send_message(client.connection, str);
-    }
-  }
-  */
-  return true;
+bool oscquery_server_protocol::push_bundle_bounded(
+    std::span<ossia::bundle_element> elements)
+{
+  return push_values_bundle<
+      ossia::net::bundle_bounded_server_policy<ossia::net::osc_extended_policy>>(
+      elements);
 }
 
 bool oscquery_server_protocol::echo_incoming_message(
