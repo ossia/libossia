@@ -43,7 +43,14 @@ public:
   {
   }
 
-  ~udp_receive_socket() { stop_receiving(); }
+  //! Waits for a datagram being handled, or a close() being run, on another
+  //! thread; none of them touches the socket afterwards.
+  ~udp_receive_socket()
+  {
+    std::lock_guard lock{m_receiving->mutex};
+    m_receiving->on = false;
+    m_receiving->alive = false;
+  }
 
   void assign(int sock) { m_socket.assign(boost::asio::ip::udp::v4(), sock); }
 
@@ -93,11 +100,17 @@ public:
   void close()
   {
     // Posts a lambda that can run after the socket is gone: the usual shutdown
-    // is close() followed by dropping the owner.
+    // is close() followed by dropping the owner, maybe on another thread. It
+    // runs under the mutex of m_receiving, which the destructor takes: a
+    // socket is not destroyed while it is being closed.
     if(m_socket.is_open())
     {
-      boost::asio::post(m_context, [this, alive = m_lifetime.watch()] {
+      boost::asio::post(
+          m_context, [this, alive = m_lifetime.watch(), receiving = m_receiving] {
         if(alive.expired())
+          return;
+        std::lock_guard lock{receiving->mutex};
+        if(!receiving->alive)
           return;
 
         try
@@ -169,11 +182,12 @@ public:
   alignas(16) char m_data[65535];
   lifetime_token m_lifetime;
 
-  // Recursive: a callback may stop or destroy its own socket
+  // Recursive: a callback, or on_close, may stop or destroy its own socket
   struct receiving_state
   {
     std::recursive_mutex mutex;
     bool on{true};
+    bool alive{true};
   };
   std::shared_ptr<receiving_state> m_receiving{std::make_shared<receiving_state>()};
 };
