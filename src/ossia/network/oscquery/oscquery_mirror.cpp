@@ -719,21 +719,24 @@ bool oscquery_mirror_protocol::on_WSMessage(
           // as argument - or we should provide a factory function.
           // The ip of the OSC server on the server
           auto info = json_parser::parse_host_info(*data);
+          if(!info.osc_ip)
+            info.osc_ip = m_queryHost;
+          if(!info.osc_port)
+            info.osc_port = std::stoi(m_queryPort);
           {
             std::lock_guard lock{m_host_info_mutex};
-            m_host_info = std::move(info);
-            if(!m_host_info.osc_ip)
-              m_host_info.osc_ip = m_queryHost;
-            if(!m_host_info.osc_port)
-              m_host_info.osc_port = std::stoi(m_queryPort);
+            m_host_info = info;
           }
-          if(m_host_info.osc_transport == host_info::UDP)
+          // From here on, the local copy: get_host_info() reads m_host_info
+          // on other threads
+          if(info.osc_transport == host_info::UDP)
           {
             m_oscSender = std::make_unique<osc::sender<oscquery::osc_outbound_visitor>>(
-                m_logger, to_ip(*m_host_info.osc_ip), *m_host_info.osc_port);
+                m_logger, to_ip(*info.osc_ip), *info.osc_port);
 
             // Send to the server the local receiver port
-            if(m_host_info.extensions["OSC_STREAMING"])
+            if(auto it = info.extensions.find("OSC_STREAMING");
+               it != info.extensions.end() && it->second)
             {
               ws_send_message(json_writer::start_osc_streaming(
                   m_oscServer->port(), m_oscSender->localPort()));
