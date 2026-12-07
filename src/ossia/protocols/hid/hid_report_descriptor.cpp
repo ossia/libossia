@@ -440,6 +440,7 @@ const char* consumer_name(uint16_t id)
     case 0xE2: return "mute";
     case 0xE9: return "volume_up";
     case 0xEA: return "volume_down";
+    case 0x238: return "horizontal_wheel";
     default: return nullptr;
   }
 }

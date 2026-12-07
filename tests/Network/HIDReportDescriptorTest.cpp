@@ -118,6 +118,7 @@ TEST_CASE("vendor descriptor with report ids", "[hid]")
   REQUIRE(d.fields.front().collections == std::vector<uint32_t>{0x000C0001});
   REQUIRE(usage_name(0xFF000001) == "vendor_ff00/usage_0001");
   REQUIRE(usage_name(0x000C00E9) == "volume_up");
+  REQUIRE(usage_name(0x000C0238) == "horizontal_wheel");
 }
 
 TEST_CASE("truncated descriptors do not overrun", "[hid]")
