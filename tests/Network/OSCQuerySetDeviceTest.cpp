@@ -53,9 +53,11 @@ TEST_CASE("test_oscquery_server_given_another_device", "[oscquery]")
     CHECK(c.count("/on_second") > 0);
   }
 
-  multiplex.stop_expose_to(*exposed);
+  // The thread of the context ends before the server goes: nothing of the
+  // server runs on it once it is destroyed
   ctx->context.stop();
   net.join();
+  multiplex.stop_expose_to(*exposed);
 }
 
 TEST_CASE("test_oscquery_server_given_another_device_no_asio", "[oscquery]")
