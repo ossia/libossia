@@ -47,6 +47,40 @@ struct http_async_value_answer
   }
 };
 
+// The reading of an address that changed: its structure, or a 404 if it is
+// gone
+template <typename State>
+struct http_async_path_answer
+{
+  static constexpr auto reserve_expect = 65535 * 8;
+  std::weak_ptr<State> state;
+  std::string path;
+
+  template <typename T, typename S>
+  void operator()(T& req, int status, const S& body)
+  {
+    if(auto ptr = state.lock())
+    {
+      if(ptr->active)
+      {
+        if(status >= 200 && status < 300)
+          ptr->self.on_path_read(path, body);
+        else if(status == 404)
+          ptr->self.on_path_gone(path);
+      }
+    }
+  }
+};
+
+struct http_async_path_error
+{
+  template <typename T>
+  void operator()(T& req, std::string_view)
+  {
+    req.close();
+  }
+};
+
 struct http_async_error
 {
   template <typename T>
