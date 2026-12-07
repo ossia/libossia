@@ -10,6 +10,7 @@
 
 #include <boost/asio/ip/address.hpp>
 
+
 namespace osc
 {
 template <typename T>
@@ -32,6 +33,16 @@ struct oscquery_client
   std::string client_ip;
   std::unique_ptr<osc::sender<oscquery::osc_outbound_visitor>> sender;
   int remote_sender_port{};
+
+  //! Guarded by the server's m_clientsMutex. Values go over UDP once the
+  //! client has answered the ping sent behind what its WebSocket held when it
+  //! started streaming, with no value sent over the WebSocket since that ping
+  bool osc_ready{};
+  bool ws_since_ping{};
+  uint32_t stream_ping{};
+
+  bool has_osc_sender() const noexcept { return bool(sender); }
+  bool streams() const noexcept { return sender && osc_ready; }
 
 public:
   oscquery_client() = delete;

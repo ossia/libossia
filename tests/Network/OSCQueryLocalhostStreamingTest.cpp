@@ -141,6 +141,37 @@ struct udp_sink
   int count{};
 };
 
+// Reads the peer's WebSocket on a thread, so that Beast answers the server's pings
+struct answers_pings
+{
+  explicit answers_pings(beast_test::ws_peer& p)
+      : peer{p}
+  {
+    read();
+    peer.io.restart();
+    thread = std::thread{[this] { peer.io.run(); }};
+  }
+  ~answers_pings()
+  {
+    boost::asio::post(peer.io, [this] {
+      boost::system::error_code ec;
+      boost::beast::get_lowest_layer(peer.ws).close(ec);
+    });
+    thread.join();
+  }
+  void read()
+  {
+    peer.ws.async_read(buffer, [this](boost::system::error_code ec, std::size_t) {
+      buffer.clear();
+      if(!ec)
+        read();
+    });
+  }
+  beast_test::ws_peer& peer;
+  boost::beast::flat_buffer buffer;
+  std::thread thread;
+};
+
 void mirror_receives(bool legacy_server, bool legacy_mirror, const std::string& host)
 {
   test_server server{legacy_server};
@@ -200,6 +231,7 @@ TEST_CASE(
         R"({"COMMAND":"START_OSC_STREAMING","DATA":{"LOCAL_SERVER_PORT":)"
         + std::to_string(sink.port()) + R"(,"LOCAL_SENDER_PORT":5555}})"));
     client.ws.write(boost::asio::buffer(std::string(R"({"COMMAND":"LISTEN","DATA":"/f"})")));
+    answers_pings reading{client};
     if(server.spy)
       REQUIRE(wait_until([&] { return server.spy->streaming_clients() == 1; }));
     CHECK(server.streams([&] { return sink.received(); }));
