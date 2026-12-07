@@ -534,30 +534,41 @@ inline ossia::value ReadValue(const rapidjson::Value& val)
 struct json_to_value_unchecked
 {
   const rapidjson::Value& val;
+  // The OSCQuery proposal gives VALUE as an array, one element per OSC
+  // argument; this library writes the value of a single argument bare.
+  // Both are read.
+  const rapidjson::Value& single() const
+  {
+    return val.IsArray() && val.Size() == 1 ? val[0] : val;
+  }
   void operator()(impulse) const { }
 
   void operator()(int32_t& res) const
   {
-    if(val.IsInt())
-      res = val.GetInt();
+    const auto& v = single();
+    if(v.IsInt())
+      res = v.GetInt();
   }
 
   void operator()(float& res) const
   {
-    if(val.IsNumber())
-      res = (float)val.GetDouble();
+    const auto& v = single();
+    if(v.IsNumber())
+      res = (float)v.GetDouble();
   }
 
   void operator()(bool& res) const
   {
-    if(val.IsBool())
-      res = val.GetBool();
+    const auto& v = single();
+    if(v.IsBool())
+      res = v.GetBool();
   }
 
   void operator()(char& res) const
   {
-    if(val.IsString() && val.GetStringLength() > 0)
-      res = val.GetString()[0];
+    const auto& v = single();
+    if(v.IsString() && v.GetStringLength() > 0)
+      res = v.GetString()[0];
   }
 
   void operator()(std::string& res) const
@@ -565,8 +576,9 @@ struct json_to_value_unchecked
     // TODO handle base 64
     // bool b = Base64::Encode(get<coppa::Generic>(val).buf, &out);
 
-    if(val.IsString())
-      res = get_string(val);
+    const auto& v = single();
+    if(v.IsString())
+      res = get_string(v);
   }
 
   template <std::size_t N>

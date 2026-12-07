@@ -8,6 +8,7 @@
 #include <ossia/network/oscquery/host_info.hpp>
 
 #include <atomic>
+#include <chrono>
 
 namespace osc
 {
@@ -128,11 +129,22 @@ public:
 
 private:
   friend struct http_answer;
+  friend struct http_path_answer;
 
   void init();
   using connection_handler = std::weak_ptr<void>;
   bool on_WSMessage(connection_handler hdl, const std::string& message);
   bool on_BinaryWSMessage(connection_handler hdl, const std::string& message);
+
+  // PATH_ADDED gives an address and nothing else. A server of this library
+  // then describes the node (ATTRIBUTES_CHANGED) and what is under it
+  // (PATH_ADDED); another one says no more, as the OSCQuery proposal has it.
+  // A node still empty added_settle_delay after it was added is asked for.
+  static constexpr std::chrono::milliseconds added_settle_delay{200};
+  void note_path_added(std::string path);
+  void arm_added_timer();
+  void check_added_paths();
+  void on_path_answer(const std::string& message);
   void
   on_OSCMessage(const oscpack::ReceivedMessage& m, const oscpack::IpEndpointName& ip);
 
@@ -188,7 +200,8 @@ private:
   };
 
   ossia::spsc_queue<get_ws_promise> m_getWSPromises;
-  ossia::spsc_queue<std::function<void()>> m_functionQueue;
+  // Filled by the WebSocket thread and by the HTTP thread
+  ossia::mpmc_queue<std::function<void()>> m_functionQueue;
   std::function<void()> m_commandCallback;
 
   ossia::thread m_wsThread;

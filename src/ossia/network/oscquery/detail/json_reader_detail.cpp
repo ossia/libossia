@@ -272,7 +272,11 @@ bool json_parser_impl::ReadValue(
   }
   else if(val.IsArray())
   {
-    auto t = node.get_parameter()->get_value_type();
+    // A range needs the type of the parameter it bounds
+    auto param = node.get_parameter();
+    if(!param)
+      return false;
+    auto t = param->get_value_type();
     switch(t)
     {
       case ossia::val_type::VEC2F:
@@ -762,8 +766,11 @@ void json_parser_impl::readParameter(net::node_base& node, const rapidjson::Valu
           underlying_type(*ext_type, obj, typetag, value_it, default_value_it));
       ossia::net::set_extended_type(node, ext_type);
     }
-    // We have a type. Now we read the value according to it.
-    if(value_it != obj.MemberEnd())
+    // We have a type. Now we read the value according to it. A type that
+    // names no value ("TYPE": "", what a server gives for a map) makes no
+    // parameter: there is nothing to read a value into.
+    const bool has_parameter = node.get_parameter() != nullptr;
+    if(has_parameter && value_it != obj.MemberEnd())
     {
       bool ok = false;
       auto res = parse_oscquery_value(node, value_it->value, typetag, ok);
@@ -772,7 +779,7 @@ void json_parser_impl::readParameter(net::node_base& node, const rapidjson::Valu
     }
 
     // Same for default value
-    if(default_value_it != obj.MemberEnd())
+    if(has_parameter && default_value_it != obj.MemberEnd())
     {
       bool ok = false;
       auto res = parse_oscquery_value(node, default_value_it->value, typetag, ok);

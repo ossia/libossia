@@ -20,6 +20,10 @@
 
 #include <boost/algorithm/string.hpp>
 #include <boost/algorithm/string/erase.hpp>
+#include <boost/asio/post.hpp>
+#include <boost/asio/steady_timer.hpp>
+
+#include <deque>
 namespace ossia::oscquery
 {
 struct http_answer
@@ -43,6 +47,19 @@ struct http_error
   }
 };
 
+// The answer to the reading of a node that PATH_ADDED named
+struct http_path_answer
+{
+  static constexpr auto reserve_expect = 65536 * 8;
+  oscquery_mirror_protocol& self;
+
+  template <typename T, typename S>
+  void operator()(T& req, const S& str)
+  {
+    self.on_path_answer(str);
+  }
+};
+
 using http_request = ossia::net::http_get_request<http_answer, http_error>;
 
 struct http_client_context
@@ -50,6 +67,11 @@ struct http_client_context
   ossia::thread thread;
   boost::asio::io_context context;
   std::shared_ptr<boost::asio::executor_work_guard<boost::asio::io_context::executor_type>> worker;
+
+  // The paths PATH_ADDED named, and when; on the HTTP thread only
+  std::deque<std::pair<std::string, std::chrono::steady_clock::time_point>> added;
+  std::unique_ptr<boost::asio::steady_timer> added_timer;
+  bool added_armed{};
 };
 /*
 auto wait_for(std::future<void>& fut, std::chrono::milliseconds dur)
@@ -690,6 +712,92 @@ std::string to_ip(std::string uri)
   return uri;
 }
 
+void oscquery_mirror_protocol::note_path_added(std::string path)
+{
+  boost::asio::post(m_http->context, [this, path = std::move(path)]() mutable {
+    m_http->added.emplace_back(std::move(path), std::chrono::steady_clock::now());
+    arm_added_timer();
+  });
+}
+
+void oscquery_mirror_protocol::arm_added_timer()
+{
+  auto& h = *m_http;
+  if(h.added.empty() || h.added_armed)
+    return;
+  if(!h.added_timer)
+    h.added_timer = std::make_unique<boost::asio::steady_timer>(h.context);
+  h.added_armed = true;
+  h.added_timer->expires_at(h.added.front().second + added_settle_delay);
+  h.added_timer->async_wait([this](const boost::system::error_code& ec) {
+    m_http->added_armed = false;
+    if(!ec)
+      check_added_paths();
+  });
+}
+
+void oscquery_mirror_protocol::check_added_paths()
+{
+  auto& h = *m_http;
+  std::vector<std::string> due;
+  const auto now = std::chrono::steady_clock::now();
+  while(!h.added.empty() && now - h.added.front().second >= added_settle_delay)
+  {
+    due.push_back(std::move(h.added.front().first));
+    h.added.pop_front();
+  }
+  arm_added_timer();
+  if(due.empty())
+    return;
+
+  // The tree belongs to the thread that runs the commands
+  m_functionQueue.enqueue([this, paths = std::move(due)] {
+    for(const auto& path : paths)
+    {
+      auto node = ossia::net::find_node(m_device->get_root_node(), path);
+      // Described since, by the server or by a reading of an ancestor
+      if(!node || node->get_parameter() || !node->children().empty())
+        continue;
+
+      using request = ossia::net::http_get_request<http_path_answer, http_error>;
+      auto hrq = std::make_shared<request>(
+          http_path_answer{*this}, http_error{}, m_http->context, m_httpHost, path);
+      hrq->resolve(m_httpHost, m_queryPort);
+    }
+  });
+  if(m_commandCallback)
+    m_commandCallback();
+}
+
+void oscquery_mirror_protocol::on_path_answer(const std::string& message)
+{
+  try
+  {
+    std::shared_ptr<rapidjson::Document> data = json_parser::parse(message);
+    if(!data->IsObject())
+      return;
+    m_functionQueue.enqueue([this, doc = std::move(data)] {
+      try
+      {
+        json_parser::parse_namespace(m_device->get_root_node(), *doc);
+      }
+      catch(std::exception& e)
+      {
+        // The node was removed meanwhile
+        if(m_logger.inbound_logger)
+          m_logger.inbound_logger->warn("Node read: {}", e.what());
+      }
+    });
+    if(m_commandCallback)
+      m_commandCallback();
+  }
+  catch(std::exception& e)
+  {
+    if(m_logger.inbound_logger)
+      m_logger.inbound_logger->warn("Error while parsing: {} ==> {}", e.what(), message);
+  }
+}
+
 bool oscquery_mirror_protocol::on_WSMessage(
     oscquery_mirror_protocol::connection_handler, const std::string& message)
 {
@@ -831,6 +939,7 @@ bool oscquery_mirror_protocol::on_WSMessage(
               m_functionQueue.enqueue(
                   [this, f = std::move(full_path), doc = std::move(data)] {
                 json_parser::parse_path_added(m_device->get_root_node(), f, *doc);
+                note_path_added(f);
               });
             }
           }
