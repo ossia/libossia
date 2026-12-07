@@ -589,6 +589,13 @@ set(OSSIA_HID_SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_protocol.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_report_descriptor.cpp")
 
+if(WIN32)
+  list(APPEND OSSIA_HID_HEADERS
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_device_win_rawinput.hpp")
+  list(APPEND OSSIA_HID_SRCS
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_device_win_rawinput.cpp")
+endif()
+
 set(OSSIA_LIBMAPPER_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/libmapper/libmapper_protocol.hpp")
 
