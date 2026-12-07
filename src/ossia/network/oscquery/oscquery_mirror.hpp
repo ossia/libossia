@@ -128,11 +128,14 @@ public:
 
 private:
   friend struct http_answer;
+  friend struct http_host_info_answer;
 
   void init();
   using connection_handler = std::weak_ptr<void>;
   bool on_WSMessage(connection_handler hdl, const std::string& message);
   bool on_BinaryWSMessage(connection_handler hdl, const std::string& message);
+  void on_host_info_answer(const std::string& message);
+  void on_host_info(const rapidjson::Value& data);
   void
   on_OSCMessage(const oscpack::ReceivedMessage& m, const oscpack::IpEndpointName& ip);
 
