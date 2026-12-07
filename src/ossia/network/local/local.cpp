@@ -85,6 +85,10 @@ bool multiplex_protocol::echo_incoming_message(
   return b;
 }
 
+// A protocol that stops, or goes, waits for what its network thread is doing:
+// a message being applied, which may come back here to be forwarded to the
+// other protocols. It is stopped and destroyed outside the lock of the
+// protocols, or the two threads would wait for each other.
 void multiplex_protocol::stop()
 {
   std::vector<protocol_base*> protocols;
