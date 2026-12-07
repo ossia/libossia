@@ -12,6 +12,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+
+#include "hid_device_win_rawinput.hpp"
 #endif
 
 #include <algorithm>
@@ -351,11 +353,15 @@ void hid_device::open(const hid_device_configuration& conf)
 #if defined(_WIN32)
   if(!hid_input_readable(info->path))
   {
-    ::hid_close(h);
-    throw std::runtime_error(fmt::format(
-        "HID: cannot read {}: Windows does not let applications read keyboards and "
-        "mice",
-        info->display_name()));
+    try
+    {
+      m_rawinput = detail::hid_rawinput_open(*info);
+    }
+    catch(...)
+    {
+      ::hid_close(h);
+      throw;
+    }
   }
 #endif
 
@@ -372,6 +378,21 @@ void hid_device::start(
   m_on_input = std::move(on_input);
   m_on_error = std::move(on_error);
   m_running = true;
+#if defined(_WIN32)
+  if(m_rawinput)
+  {
+    detail::hid_rawinput_start(
+        m_rawinput,
+        [this](std::span<const uint8_t> report) {
+      if(m_on_input)
+        m_on_input(report);
+    }, [this](std::string_view err) {
+      if(m_running && m_on_error)
+        m_on_error(err);
+    });
+    return;
+  }
+#endif
   m_reader = std::thread{[this, max_report_size] { reader_loop(max_report_size); }};
 }
 
@@ -399,6 +420,7 @@ void hid_device::reader_loop(std::size_t max_report_size)
 void hid_device::close()
 {
   m_running = false;
+  m_rawinput.reset();
   if(m_reader.joinable())
   {
     if(m_reader.get_id() == std::this_thread::get_id())

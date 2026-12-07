@@ -118,6 +118,7 @@ private:
   std::thread m_reader;
   std::atomic_bool m_running{false};
   mutable std::mutex m_io_mutex;
+  std::shared_ptr<void> m_rawinput;
 };
 
 }
