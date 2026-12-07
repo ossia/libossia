@@ -193,7 +193,7 @@ TEST_CASE("test_oscquery_mirror_reads_a_node_path_added_names", "[oscquery][mirr
   REQUIRE(m.protocol->update(m.dev->get_root_node()));
   REQUIRE(m.node("/f"));
   // The WebSocket is up
-  REQUIRE(m.wait([&] { return !m.protocol->get_host_info().name.empty(); }));
+  REQUIRE(m.wait([&] { return !m.protocol->get_host_info().extensions.empty(); }));
   std::this_thread::sleep_for(100ms);
 
   s.add_float("added", 1.5f);
@@ -221,7 +221,7 @@ TEST_CASE("test_oscquery_mirror_path_added_by_this_library", "[oscquery][mirror]
     mirror m{"ws://127.0.0.1:5805", 10805};
     REQUIRE(m.protocol->update(m.dev->get_root_node()));
     REQUIRE(m.node("/f"));
-    REQUIRE(m.wait([&] { return !m.protocol->get_host_info().name.empty(); }));
+    REQUIRE(m.wait([&] { return !m.protocol->get_host_info().extensions.empty(); }));
     std::this_thread::sleep_for(100ms);
 
     auto& added = ossia::net::create_node(server.get_root_node(), "/group/added");
