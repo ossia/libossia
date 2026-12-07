@@ -4,7 +4,14 @@
 
 #include <hidapi.h>
 #if defined(__APPLE__)
+#include <IOKit/hidsystem/IOHIDLib.h>
 #include <hidapi_darwin.h>
+#endif
+#if defined(_WIN32)
+#if !defined(WIN32_LEAN_AND_MEAN)
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #endif
 
 #include <algorithm>
@@ -110,6 +117,24 @@ std::string hid_error_string(::hid_device* dev)
   auto str = to_utf8(err);
   return str.empty() ? "unknown error" : str;
 }
+
+#if defined(_WIN32)
+bool hid_input_readable(const std::string& path)
+{
+  const int n = ::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+  if(n <= 0)
+    return true;
+  std::wstring wpath(n, L'\0');
+  ::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), n);
+  HANDLE h = ::CreateFileW(
+      wpath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+      OPEN_EXISTING, 0, nullptr);
+  if(h == INVALID_HANDLE_VALUE)
+    return ::GetLastError() != ERROR_ACCESS_DENIED;
+  ::CloseHandle(h);
+  return true;
+}
+#endif
 }
 
 std::string hid_device_info::display_name() const
@@ -246,8 +271,33 @@ void hid_device::open(const hid_device_configuration& conf)
 
   auto* h = ::hid_open_path(info->path.c_str());
   if(!h)
+  {
+#if defined(__APPLE__)
+    if(::IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) != kIOHIDAccessTypeGranted)
+    {
+      static const bool requested
+          = (::IOHIDRequestAccess(kIOHIDRequestTypeListenEvent), true);
+      (void)requested;
+      throw std::runtime_error(fmt::format(
+          "HID: could not open {}: needs the Input Monitoring permission (System "
+          "Settings > Privacy & Security > Input Monitoring)",
+          info->display_name()));
+    }
+#endif
     throw std::runtime_error(
         fmt::format("HID: could not open {}: {}", info->path, hid_error_string(nullptr)));
+  }
+
+#if defined(_WIN32)
+  if(!hid_input_readable(info->path))
+  {
+    ::hid_close(h);
+    throw std::runtime_error(fmt::format(
+        "HID: cannot read {}: Windows does not let applications read keyboards and "
+        "mice",
+        info->display_name()));
+  }
+#endif
 
   m_handle = h;
   m_info = std::move(*info);
@@ -280,7 +330,7 @@ void hid_device::reader_loop(std::size_t max_report_size)
     else if(r < 0)
     {
       if(m_running && m_on_error)
-        m_on_error(hid_error_string(h));
+        m_on_error(to_utf8(::hid_read_error(h)));
       break;
     }
   }
