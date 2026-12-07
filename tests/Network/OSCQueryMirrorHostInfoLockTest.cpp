@@ -78,8 +78,10 @@ TEST_CASE(
     std::thread reader{[&] {
       while(!stop)
       {
+        // The OSC port the server declares: there once the answer is taken
+        // (the reader of HOST_INFO keeps no NAME)
         auto info = mirror->get_host_info();
-        if(!info.name.empty())
+        if(info.osc_port.value_or(0) == 1800)
           seen++;
         for(auto& [name, on] : info.extensions)
           (void)on;
@@ -105,7 +107,7 @@ TEST_CASE(
     // What the server declared, and nothing more: what the mirror looks up
     // in it is not added to it
     const auto info = mirror->get_host_info();
-    CHECK(info.name == "other");
+    CHECK(info.osc_port.value_or(0) == 1800);
     CHECK(info.extensions.size() == 2);
     CHECK(info.extensions.find("OSC_STREAMING") == info.extensions.end());
   }
