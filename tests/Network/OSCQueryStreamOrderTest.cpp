@@ -195,12 +195,14 @@ struct exposed_device
 
   ~exposed_device()
   {
-    device.reset();
+    // The thread of the context ends before the server goes: nothing of the
+    // server runs on it once it is destroyed
     if(ctx)
     {
       ctx->context.stop();
       net.join();
     }
+    device.reset();
   }
 
   std::shared_ptr<ossia::net::network_context> ctx;
