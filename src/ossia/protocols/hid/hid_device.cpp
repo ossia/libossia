@@ -137,6 +137,61 @@ bool hid_input_readable(const std::string& path)
 #endif
 }
 
+std::string hid_device_info::kind() const
+{
+  if(usage_page >= 0xFF00)
+    return fmt::format("vendor {:04x}", usage_page);
+
+  switch(usage_page)
+  {
+    case 0x01:
+      switch(usage)
+      {
+        case 0x01:
+          return "pointer";
+        case 0x02:
+          return "mouse";
+        case 0x04:
+          return "joystick";
+        case 0x05:
+          return "gamepad";
+        case 0x06:
+          return "keyboard";
+        case 0x07:
+          return "keypad";
+        case 0x08:
+          return "multi-axis controller";
+        case 0x80:
+          return "system control";
+      }
+      break;
+    case 0x0C:
+      if(usage == 0x01)
+        return "consumer control";
+      break;
+    case 0x0D:
+      switch(usage)
+      {
+        case 0x01:
+          return "digitizer";
+        case 0x02:
+          return "pen";
+        case 0x04:
+          return "touch screen";
+        case 0x05:
+          return "touch pad";
+      }
+      break;
+    case 0x59:
+      if(usage == 0x01)
+        return "lamp array";
+      break;
+    case 0xF1D0:
+      return "FIDO";
+  }
+  return {};
+}
+
 std::string hid_device_info::display_name() const
 {
   if(product.empty() && vendor_id == 0 && product_id == 0)
@@ -144,9 +199,14 @@ std::string hid_device_info::display_name() const
 
   std::string name = product.empty() ? fmt::format("{:04x}:{:04x}", vendor_id, product_id)
                                      : product;
-  if(!serial.empty())
+  const auto k = kind();
+  if(!k.empty() && !serial.empty())
+    name += fmt::format(" ({}, {})", k, serial);
+  else if(!k.empty())
+    name += fmt::format(" ({})", k);
+  else if(!serial.empty())
     name += fmt::format(" ({})", serial);
-  if(interface_number > 0)
+  if(k.empty() && interface_number > 0)
     name += fmt::format(" #{}", interface_number);
   return name;
 }
@@ -279,8 +339,8 @@ void hid_device::open(const hid_device_configuration& conf)
           = (::IOHIDRequestAccess(kIOHIDRequestTypeListenEvent), true);
       (void)requested;
       throw std::runtime_error(fmt::format(
-          "HID: could not open {}: needs the Input Monitoring permission (System "
-          "Settings > Privacy & Security > Input Monitoring)",
+          "HID: could not open {}: allow Input Monitoring in System Settings > "
+          "Privacy & Security, then restart",
           info->display_name()));
     }
 #endif

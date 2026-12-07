@@ -29,7 +29,11 @@ struct OSSIA_EXPORT hid_device_info
   uint16_t usage{};
   int interface_number{-1};
 
-  //! Human-readable, unique among the devices currently connected.
+  //! What the device's primary collection is, e.g. "keyboard", "mouse",
+  //! "vendor ff00"; empty when the usage is not a well-known one.
+  std::string kind() const;
+
+  //! Human-readable, e.g. "USB Receiver (keyboard)".
   std::string display_name() const;
 };
 
