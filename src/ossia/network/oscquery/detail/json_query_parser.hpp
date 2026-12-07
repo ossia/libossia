@@ -4,6 +4,9 @@
 #include <ossia/network/oscquery/detail/outbound_visitor.hpp>
 #include <ossia/network/oscquery/oscquery_client.hpp>
 #include <ossia/network/oscquery/oscquery_server.hpp>
+
+#include <string>
+#include <string_view>
 namespace ossia::oscquery
 {
 
@@ -14,6 +17,9 @@ namespace ossia::oscquery
  */
 struct json_query_answerer
 {
+  //! The payload of the ping sent to a client that starts streaming
+  static constexpr std::string_view stream_ping = "START_OSC_STREAMING";
+
   template <typename Protocol>
   auto operator()(
       Protocol& proto, const typename Protocol::connection_handler& hdl,
@@ -104,6 +110,12 @@ struct json_query_answerer
     {
       // Then we set-up the sender
       clt->open_osc_sender(proto, port);
+      // What was sent to it so far may still wait on its WebSocket, and would
+      // be overtaken by what goes over UDP from now on: it gets its values
+      // over the WebSocket until it answers a ping sent behind them
+      clt->osc_ready = false;
+      if(!proto.m_websocketServer->ping(hdl, std::string(stream_ping)))
+        clt->osc_ready = true;
       if(remotePort != 0)
       {
         clt->remote_sender_port = remotePort;
