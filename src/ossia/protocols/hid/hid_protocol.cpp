@@ -316,7 +316,7 @@ void hid_protocol::on_input(std::span<const uint8_t> report)
       case input_binding::flag:
       case input_binding::value: {
         const int32_t v = hid::extract_field(f, b.index, data);
-        if(b.has_last && b.last == v)
+        if(b.has_last && b.last == v && (v == 0 || !f.is_relative()))
           break;
         b.last = v;
         b.has_last = true;
