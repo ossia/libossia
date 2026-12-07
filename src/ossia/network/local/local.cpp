@@ -85,11 +85,24 @@ bool multiplex_protocol::echo_incoming_message(
   return b;
 }
 
+// A protocol that stops, or goes, waits for what its network thread is doing:
+// a message being applied, which may come back here to be forwarded to the
+// other protocols. It is stopped and destroyed outside the lock of the
+// protocols, or the two threads would wait for each other.
 void multiplex_protocol::stop()
 {
-  lock_guard guard(m_protocols_mutex);
-  for(auto& proto : m_protocols)
+  std::vector<std::unique_ptr<protocol_base>> stopping;
+  {
+    lock_guard guard(m_protocols_mutex);
+    stopping = std::move(m_protocols);
+    m_protocols.clear();
+  }
+  for(auto& proto : stopping)
     proto->stop();
+  // Back where they were: stopped, and still exposed until removed
+  lock_guard guard(m_protocols_mutex);
+  for(auto& proto : stopping)
+    m_protocols.push_back(std::move(proto));
 }
 
 void multiplex_protocol::set_device(device_base& dev)
@@ -141,15 +154,36 @@ void multiplex_protocol::expose_to(std::unique_ptr<protocol_base> p)
 
 void multiplex_protocol::stop_expose_to(const protocol_base& p)
 {
-  lock_guard guard(m_protocols_mutex);
-  ossia::remove_erase_if(
-      m_protocols_to_register, [&](const auto& ptr) { return ptr.get() == &p; });
-  ossia::remove_erase_if(m_protocols, [&](const auto& ptr) { return ptr.get() == &p; });
+  std::vector<std::unique_ptr<protocol_base>> removed;
+  {
+    lock_guard guard(m_protocols_mutex);
+    for(auto* list : {&m_protocols_to_register, &m_protocols})
+    {
+      for(auto it = list->begin(); it != list->end();)
+      {
+        if(it->get() == &p)
+        {
+          removed.push_back(std::move(*it));
+          it = list->erase(it);
+        }
+        else
+        {
+          ++it;
+        }
+      }
+    }
+  }
+  // Destroyed here, outside the lock
 }
 
 void ossia::net::multiplex_protocol::clear()
 {
-  lock_guard guard(m_protocols_mutex);
-  m_protocols.clear();
+  std::vector<std::unique_ptr<protocol_base>> removed;
+  {
+    lock_guard guard(m_protocols_mutex);
+    removed = std::move(m_protocols);
+    m_protocols.clear();
+  }
+  // Destroyed here, outside the lock
 }
 }
