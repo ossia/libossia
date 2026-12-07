@@ -1,5 +1,5 @@
 // A mirror and the PATH_CHANGED of a server: it reads the structure of the
-// address again, as the proposal says
+// address again, as the proposal says (the mirror and the asio mirror)
 #include "TestUtils.hpp"
 #include "include_catch.hpp"
 
@@ -7,8 +7,10 @@
 
 #include <ossia/context.hpp>
 #include <ossia/network/exceptions.hpp>
+#include <ossia/network/context.hpp>
 #include <ossia/network/oscquery/oscquery_mirror.hpp>
 #include <ossia/network/sockets/websocket_server.hpp>
+#include <ossia/protocols/oscquery/oscquery_mirror_asio.hpp>
 
 #include <atomic>
 #include <mutex>
@@ -103,6 +105,20 @@ bool wait_for(ossia::oscquery::oscquery_mirror_protocol& m, F&& f)
   }
   return false;
 }
+
+// The asio mirror does everything on its context: the test runs it
+template <typename F>
+bool wait_for(boost::asio::io_context& ctx, F&& f)
+{
+  for(int i = 0; i < 200; i++)
+  {
+    ctx.poll();
+    if(f())
+      return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return false;
+}
 }
 
 TEST_CASE("test_oscquery_mirror_path_changed", "test_oscquery_mirror_path_changed")
@@ -140,6 +156,45 @@ TEST_CASE("test_oscquery_mirror_path_changed", "test_oscquery_mirror_path_change
   }
   s.send(R"({"COMMAND":"PATH_CHANGED","DATA":"/a"})");
   REQUIRE(wait_for(*proto, [&] {
+    auto a = find_node(dev.get_root_node(), "/a");
+    return a == nullptr || ossia::net::get_zombie(*a);
+  }));
+}
+
+TEST_CASE("test_oscquery_mirror_asio_path_changed", "test_oscquery_mirror_asio_path_changed")
+{
+  fake_server s{5830};
+  {
+    std::lock_guard l{s.mutex};
+    s.a = node_a("b", node_b);
+    s.root = tree(s.a);
+  }
+
+  auto ctx = std::make_shared<ossia::net::network_context>();
+  auto proto = new ossia::oscquery_asio::oscquery_mirror_asio_protocol(
+      ctx, "ws://127.0.0.1:5830", 10830);
+  generic_device dev{std::unique_ptr<protocol_base>(proto), "mirror"};
+  REQUIRE(proto->update(dev.get_root_node()));
+  REQUIRE(find_node(dev.get_root_node(), "/a/b"));
+  REQUIRE(wait_for(ctx->context, [&] { return s.connected.load(); }));
+
+  // The structure of /a changed: the mirror reads it again
+  {
+    std::lock_guard l{s.mutex};
+    s.a = node_a("c", node_c);
+    s.root = tree(s.a);
+  }
+  s.send(R"({"COMMAND":"PATH_CHANGED","DATA":"/a"})");
+  REQUIRE(wait_for(
+      ctx->context, [&] { return find_node(dev.get_root_node(), "/a/c") != nullptr; }));
+
+  // /a is gone: the reading gives a 404, the node goes as with PATH_REMOVED
+  {
+    std::lock_guard l{s.mutex};
+    s.has_a = false;
+  }
+  s.send(R"({"COMMAND":"PATH_CHANGED","DATA":"/a"})");
+  REQUIRE(wait_for(ctx->context, [&] {
     auto a = find_node(dev.get_root_node(), "/a");
     return a == nullptr || ossia::net::get_zombie(*a);
   }));
