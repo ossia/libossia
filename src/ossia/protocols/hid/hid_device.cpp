@@ -120,6 +120,19 @@ std::string hid_error_string(::hid_device* dev)
   return str.empty() ? "unknown error" : str;
 }
 
+std::vector<hid_device_info> enumerate_collections(uint16_t vendor_id, uint16_t product_id)
+{
+  std::vector<hid_device_info> res;
+  if(!hid_initialized())
+    return res;
+
+  auto* list = ::hid_enumerate(vendor_id, product_id);
+  for(auto* d = list; d; d = d->next)
+    res.push_back(to_info(*d));
+  ::hid_free_enumeration(list);
+  return res;
+}
+
 #if defined(_WIN32)
 bool hid_input_readable(const std::string& path)
 {
@@ -216,19 +229,13 @@ std::string hid_device_info::display_name() const
 std::vector<hid_device_info> hid_enumerate(uint16_t vendor_id, uint16_t product_id)
 {
   std::vector<hid_device_info> res;
-  if(!hid_initialized())
-    return res;
-
-  auto* list = ::hid_enumerate(vendor_id, product_id);
-  for(auto* d = list; d; d = d->next)
+  for(auto& d : enumerate_collections(vendor_id, product_id))
   {
-    const std::string_view path = d->path ? d->path : "";
     if(std::none_of(res.begin(), res.end(), [&](const hid_device_info& i) {
-         return i.path == path;
+         return i.path == d.path;
        }))
-      res.push_back(to_info(*d));
+      res.push_back(std::move(d));
   }
-  ::hid_free_enumeration(list);
   return res;
 }
 
@@ -287,30 +294,46 @@ std::vector<uint8_t> hid_read_report_descriptor(std::string_view path)
 #endif
 }
 
-std::optional<hid_device_info> hid_find_device(const hid_device_configuration& conf)
+std::optional<hid_device_info> hid_match_device(
+    std::span<const hid_device_info> devices, const hid_device_configuration& conf)
 {
-  const auto devices = hid_enumerate(conf.vendor_id, conf.product_id);
+  const auto same_device = [&conf](const hid_device_info& d) {
+    return (conf.vendor_id == 0 || d.vendor_id == conf.vendor_id)
+           && (conf.product_id == 0 || d.product_id == conf.product_id);
+  };
+  const auto same_collection = [&conf](const hid_device_info& d) {
+    if(d.usage_page == 0)
+      return true;
+    return (conf.usage_page == 0 || d.usage_page == conf.usage_page)
+           && (conf.usage == 0 || d.usage == conf.usage);
+  };
+
   if(!conf.path.empty())
   {
     for(const auto& d : devices)
-      if(d.path == conf.path
-         && (conf.usage_page == 0 || d.usage_page == 0 || d.usage_page == conf.usage_page))
+      if(d.path == conf.path && same_device(d) && same_collection(d))
         return d;
   }
 
+  if(conf.vendor_id == 0 && conf.product_id == 0 && conf.serial.empty())
+    return std::nullopt;
+
   for(const auto& d : devices)
   {
-    if(conf.vendor_id == 0 && conf.product_id == 0 && conf.serial.empty())
-      break;
+    if(!same_device(d) || !same_collection(d))
+      continue;
     if(!conf.serial.empty() && d.serial != conf.serial)
       continue;
     if(conf.interface_number >= 0 && d.interface_number != conf.interface_number)
       continue;
-    if(conf.usage_page != 0 && d.usage_page != 0 && d.usage_page != conf.usage_page)
-      continue;
     return d;
   }
   return std::nullopt;
+}
+
+std::optional<hid_device_info> hid_find_device(const hid_device_configuration& conf)
+{
+  return hid_match_device(enumerate_collections(conf.vendor_id, conf.product_id), conf);
 }
 
 hid_device::hid_device() = default;

@@ -58,13 +58,21 @@ struct hid_device_configuration
   uint16_t vendor_id{};
   uint16_t product_id{};
   int interface_number{-1};
-  //! 0 matches any.
+  //! The top-level collection; 0 matches any.
   uint16_t usage_page{};
+  uint16_t usage{};
 };
 
 //! Resolves a configuration to a currently connected device.
 OSSIA_EXPORT
 std::optional<hid_device_info> hid_find_device(const hid_device_configuration&);
+
+//! The device of a list a configuration resolves to. The list has one entry
+//! per top-level collection: a device can appear several times, with the
+//! same path on Linux and macOS.
+OSSIA_EXPORT
+std::optional<hid_device_info> hid_match_device(
+    std::span<const hid_device_info> devices, const hid_device_configuration&);
 
 /**
  * A HID device opened for reading and writing reports.
