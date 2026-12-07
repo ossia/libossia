@@ -1,6 +1,7 @@
 #include "hid_device_win_rawinput.hpp"
 
 #include <ossia/detail/fmt.hpp>
+#include <ossia/protocols/hid/hid_rawinput_reports.hpp>
 #include <ossia/protocols/hid/hid_report_descriptor.hpp>
 
 #if !defined(WIN32_LEAN_AND_MEAN)
@@ -26,21 +27,6 @@ namespace ossia::net::detail
 {
 namespace
 {
-using hid::report_field;
-using hid::report_type;
-
-constexpr uint32_t usage_x = 0x00010030;
-constexpr uint32_t usage_y = 0x00010031;
-constexpr uint32_t usage_wheel = 0x00010038;
-constexpr uint32_t usage_ac_pan = 0x000C0238;
-constexpr uint32_t usage_no_event = 0x00070000;
-constexpr uint32_t usage_rollover = 0x00070001;
-
-constexpr uint16_t page_of(uint32_t usage) noexcept
-{
-  return uint16_t(usage >> 16);
-}
-
 // Scan code set 1 to HID keyboard usage (USB HID Usage Tables, chapter 10).
 constexpr uint8_t scancode_usages[0x80] = {
     0x00, 0x29, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, // 00
@@ -104,230 +90,17 @@ uint32_t keyboard_usage(const RAWKEYBOARD& k) noexcept
   return 0;
 }
 
-int32_t find_usage(const report_field& f, uint32_t usage) noexcept
-{
-  auto it = std::find(f.usages.begin(), f.usages.end(), usage);
-  return it == f.usages.end() ? -1 : int32_t(it - f.usages.begin());
-}
-
-struct report_layout
-{
-  hid::report_descriptor descriptor;
-  std::vector<std::size_t> fields;
-  uint8_t id{};
-  std::size_t size{};
-  bool numbered{};
-
-  template <typename F>
-  bool choose(F&& matches)
-  {
-    numbered = descriptor.uses_report_ids();
-    for(const auto& f : descriptor.fields)
-    {
-      if(f.type != report_type::input || f.is_constant()
-         || std::none_of(f.usages.begin(), f.usages.end(), matches))
-        continue;
-      id = f.report_id;
-      size = descriptor.report_size(report_type::input, id);
-      for(std::size_t i = 0; i < descriptor.fields.size(); i++)
-      {
-        const auto& g = descriptor.fields[i];
-        if(g.type == report_type::input && g.report_id == id && !g.is_constant())
-          fields.push_back(i);
-      }
-      return true;
-    }
-    return false;
-  }
-
-  std::vector<uint8_t> make() const
-  {
-    std::vector<uint8_t> r(size + (numbered ? 1 : 0));
-    if(numbered)
-      r[0] = id;
-    return r;
-  }
-
-  static std::span<uint8_t> data(std::vector<uint8_t>& r, bool numbered)
-  {
-    return std::span<uint8_t>{r}.subspan(numbered ? 1 : 0);
-  }
-};
-
-std::vector<uint8_t>
-keyboard_report(const report_layout& layout, const std::vector<uint32_t>& pressed)
-{
-  auto r = layout.make();
-  auto data = report_layout::data(r, layout.numbered);
-
-  std::vector<uint32_t> rest;
-  for(uint32_t usage : pressed)
-  {
-    bool covered = false;
-    for(auto idx : layout.fields)
-    {
-      const auto& f = layout.descriptor.fields[idx];
-      if(!f.is_variable())
-        continue;
-      const auto n = std::min<std::size_t>(f.usages.size(), f.report_count);
-      for(std::size_t i = 0; i < n; i++)
-      {
-        if(f.usages[i] == usage)
-        {
-          hid::insert_field(f, i, f.report_size == 1 ? 1 : f.logical_maximum, data);
-          covered = true;
-        }
-      }
-    }
-    if(!covered)
-      rest.push_back(usage);
-  }
-
-  for(auto idx : layout.fields)
-  {
-    const auto& f = layout.descriptor.fields[idx];
-    if(f.is_variable()
-       || std::none_of(f.usages.begin(), f.usages.end(), [](uint32_t u) {
-      return page_of(u) == 0x07;
-    }))
-      continue;
-
-    std::vector<int32_t> values;
-    for(uint32_t usage : rest)
-      if(auto i = find_usage(f, usage); i >= 0)
-        values.push_back(f.logical_minimum + i);
-
-    if(values.size() > f.report_count)
-    {
-      values.clear();
-      if(auto i = find_usage(f, usage_rollover); i >= 0)
-        values.assign(f.report_count, f.logical_minimum + i);
-    }
-
-    int32_t empty = 0;
-    if(auto i = find_usage(f, usage_no_event); i >= 0)
-      empty = f.logical_minimum + i;
-    else if(f.logical_minimum <= 0)
-      empty = f.logical_maximum + 1;
-
-    for(uint32_t i = 0; i < f.report_count; i++)
-      hid::insert_field(f, i, i < values.size() ? values[i] : empty, data);
-  }
-  return r;
-}
-
-struct mouse_state
-{
-  uint32_t buttons{};
-  int32_t wheel{};
-  int32_t pan{};
-  int32_t position[2]{};
-  LONG last_absolute[2]{};
-  bool has_absolute{};
-};
-
-int32_t wheel_steps(int32_t& accumulator, SHORT delta) noexcept
-{
-  accumulator += delta;
-  const int32_t steps = accumulator / WHEEL_DELTA;
-  accumulator -= steps * WHEEL_DELTA;
-  return steps;
-}
-
-std::vector<uint8_t>
-mouse_report(const report_layout& layout, mouse_state& state, const RAWMOUSE& m)
-{
-  const USHORT flags = m.usButtonFlags;
-  for(int b = 0; b < 5; b++)
-  {
-    if(flags & (1u << (2 * b)))
-      state.buttons |= 1u << b;
-    if(flags & (1u << (2 * b + 1)))
-      state.buttons &= ~(1u << b);
-  }
-  const int32_t wheel
-      = (flags & RI_MOUSE_WHEEL) ? wheel_steps(state.wheel, SHORT(m.usButtonData)) : 0;
-  const int32_t pan
-      = (flags & RI_MOUSE_HWHEEL) ? wheel_steps(state.pan, SHORT(m.usButtonData)) : 0;
-
-  const bool absolute = m.usFlags & MOUSE_MOVE_ABSOLUTE;
-  const LONG motion[2]{m.lLastX, m.lLastY};
-  LONG delta[2]{};
-  for(int a = 0; a < 2; a++)
-    delta[a] = absolute ? (state.has_absolute ? motion[a] - state.last_absolute[a] : 0)
-                        : motion[a];
-
-  auto r = layout.make();
-  auto data = report_layout::data(r, layout.numbered);
-  for(auto idx : layout.fields)
-  {
-    const auto& f = layout.descriptor.fields[idx];
-    if(!f.is_variable())
-      continue;
-    const auto n = std::min<std::size_t>(f.usages.size(), f.report_count);
-    for(std::size_t i = 0; i < n; i++)
-    {
-      const uint32_t usage = f.usages[i];
-      int64_t v = 0;
-      if(page_of(usage) == 0x09)
-      {
-        const uint32_t button = usage & 0xFFFF;
-        v = button >= 1 && button <= 32 && (state.buttons >> (button - 1)) & 1;
-      }
-      else if(usage == usage_x || usage == usage_y)
-      {
-        const int a = usage == usage_x ? 0 : 1;
-        if(f.is_relative())
-        {
-          v = delta[a];
-        }
-        else if(absolute)
-        {
-          v = f.logical_minimum
-              + int64_t(motion[a]) * (int64_t(f.logical_maximum) - f.logical_minimum)
-                    / 65535;
-        }
-        else
-        {
-          state.position[a] = int32_t(std::clamp<int64_t>(
-              int64_t(state.position[a]) + delta[a], f.logical_minimum,
-              f.logical_maximum));
-          v = state.position[a];
-        }
-      }
-      else if(usage == usage_wheel)
-        v = wheel;
-      else if(usage == usage_ac_pan)
-        v = pan;
-      else
-        continue;
-
-      hid::insert_field(
-          f, i, int32_t(std::clamp<int64_t>(v, f.logical_minimum, f.logical_maximum)),
-          data);
-    }
-  }
-
-  if(absolute)
-  {
-    state.last_absolute[0] = motion[0];
-    state.last_absolute[1] = motion[1];
-    state.has_absolute = true;
-  }
-  return r;
-}
-
 struct subscriber
 {
   HANDLE device{};
   DWORD type{};
   USHORT usage_page{};
   USHORT usage{};
-  report_layout layout;
+  rawinput_layout layout;
   bool has_layout{};
 
   std::vector<uint32_t> pressed;
-  mouse_state mouse;
+  rawinput_mouse_state mouse;
 
   hid_device::input_callback on_input;
   hid_device::error_callback on_error;
@@ -360,13 +133,21 @@ struct subscriber
             return;
           pressed.push_back(usage);
         }
-        on_input(keyboard_report(layout, pressed));
+        on_input(rawinput_keyboard_report(layout, pressed));
         break;
       }
       case RIM_TYPEMOUSE: {
         if(!has_layout)
           return;
-        on_input(mouse_report(layout, mouse, ri.data.mouse));
+        const auto& m = ri.data.mouse;
+        for(const auto& r : rawinput_mouse_reports(
+                layout, mouse,
+                {.flags = m.usFlags,
+                 .button_flags = m.usButtonFlags,
+                 .button_data = int16_t(m.usButtonData),
+                 .last_x = int32_t(m.lLastX),
+                 .last_y = int32_t(m.lLastY)}))
+          on_input(r);
         break;
       }
       case RIM_TYPEHID: {
@@ -713,12 +494,10 @@ std::shared_ptr<void> hid_rawinput_open(const hid_device_info& info)
   switch(dev_info.dwType)
   {
     case RIM_TYPEKEYBOARD:
-      s->has_layout = s->layout.choose([](uint32_t u) { return page_of(u) == 0x07; });
+      s->has_layout = s->layout.choose_keyboard();
       break;
     case RIM_TYPEMOUSE:
-      s->has_layout = s->layout.choose([](uint32_t u) {
-        return u == usage_x || u == usage_y || page_of(u) == 0x09;
-      });
+      s->has_layout = s->layout.choose_mouse();
       break;
   }
 

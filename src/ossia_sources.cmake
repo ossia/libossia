@@ -581,12 +581,14 @@ set(OSSIA_JOYSTICK_SRCS
 set(OSSIA_HID_HEADERS
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_device.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_protocol.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_rawinput_reports.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_report_descriptor.hpp"
   )
 
 set(OSSIA_HID_SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_device.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_protocol.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_rawinput_reports.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_report_descriptor.cpp")
 
 if(WIN32)
