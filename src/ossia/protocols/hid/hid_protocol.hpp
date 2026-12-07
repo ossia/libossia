@@ -20,7 +20,9 @@ class parameter_base;
  *
  * Where the report descriptor can be read, each input and output usage gets
  * a parameter under /input and /output. Raw reports are always available
- * under /raw:
+ * under /raw. A device with keyboard keys also gets /input/key_pressed and
+ * /input/key_released, which receive the name of each key going down or up.
+ * Raw reports:
  * - /raw/input: every input report, as a list of bytes (report id first when
  *   the device numbers its reports)
  * - /raw/output: a list of bytes, report id first, written as an output report
@@ -86,6 +88,9 @@ private:
   ossia::net::device_base* m_device{};
 
   std::vector<input_binding> m_inputs;
+  hid::key_tracker m_keys;
+  ossia::net::parameter_base* m_key_pressed{};
+  ossia::net::parameter_base* m_key_released{};
   std::map<const ossia::net::parameter_base*, output_binding> m_outputs;
   std::map<uint8_t, std::vector<uint8_t>> m_output_reports;
   std::mutex m_output_mutex;

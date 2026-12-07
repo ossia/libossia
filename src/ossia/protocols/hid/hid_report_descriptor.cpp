@@ -501,4 +501,135 @@ std::string usage_name(uint32_t usage)
     return known;
   return fmt::format("{}/usage_{:04x}", usage_page_name(page), id);
 }
+
+namespace
+{
+bool is_key(uint32_t usage) noexcept
+{
+  return (usage >> 16) == 0x07 && (usage & 0xFFFF) > 0x03;
+}
+
+bool is_key_error(uint32_t usage) noexcept
+{
+  const uint32_t id = usage & 0xFFFF;
+  return (usage >> 16) == 0x07 && id >= 0x01 && id <= 0x03;
+}
+
+bool has_keys(const report_field& f)
+{
+  if(f.is_variable())
+  {
+    for(uint32_t i = 0; i < f.report_count; i++)
+      if(is_key(f.usage_for(i)))
+        return true;
+    return false;
+  }
+  return std::any_of(f.usages.begin(), f.usages.end(), is_key);
+}
+
+void add_unique(std::vector<uint32_t>& v, uint32_t usage)
+{
+  if(std::find(v.begin(), v.end(), usage) == v.end())
+    v.push_back(usage);
+}
+
+bool contains(const std::vector<uint32_t>& v, uint32_t usage)
+{
+  return std::find(v.begin(), v.end(), usage) != v.end();
+}
+
+std::string key_name(uint32_t usage)
+{
+  return keyboard_name(uint16_t(usage & 0xFFFF));
+}
+}
+
+std::optional<bool>
+selection_state(const report_field& f, uint32_t index, std::span<const uint8_t> data) noexcept
+{
+  bool selected = false;
+  for(uint32_t i = 0; i < f.report_count; i++)
+  {
+    const int32_t v = extract_field(f, i, data);
+    const int64_t idx = int64_t(v) - f.logical_minimum;
+    if(v < f.logical_minimum || v > f.logical_maximum || idx >= int64_t(f.usages.size()))
+      continue;
+    if(is_key_error(f.usages[idx]))
+      return std::nullopt;
+    if(idx == int64_t(index))
+      selected = true;
+  }
+  return selected;
+}
+
+key_tracker::key_tracker(const report_descriptor& d)
+{
+  for(const auto& f : d.fields)
+  {
+    if(f.type != report_type::input || f.is_constant() || !has_keys(f))
+      continue;
+    auto it = std::find_if(m_reports.begin(), m_reports.end(), [&](const report_state& r) {
+      return r.report_id == f.report_id;
+    });
+    if(it == m_reports.end())
+    {
+      m_reports.push_back({.report_id = f.report_id});
+      it = m_reports.end() - 1;
+    }
+    it->fields.push_back({.field = &f});
+  }
+}
+
+std::vector<key_event>
+key_tracker::update(uint8_t report_id, std::span<const uint8_t> data)
+{
+  std::vector<key_event> events;
+  auto it = std::find_if(m_reports.begin(), m_reports.end(), [&](const report_state& r) {
+    return r.report_id == report_id;
+  });
+  if(it == m_reports.end())
+    return events;
+
+  std::vector<uint32_t> down;
+  for(auto& fs : it->fields)
+  {
+    const auto& f = *fs.field;
+    std::vector<uint32_t> field_down;
+    bool error = false;
+    for(uint32_t i = 0; i < f.report_count; i++)
+    {
+      const int32_t v = extract_field(f, i, data);
+      if(f.is_variable())
+      {
+        const uint32_t usage = f.usage_for(i);
+        if(v != 0 && is_key(usage))
+          add_unique(field_down, usage);
+      }
+      else
+      {
+        const int64_t idx = int64_t(v) - f.logical_minimum;
+        if(v < f.logical_minimum || v > f.logical_maximum || idx >= int64_t(f.usages.size()))
+          continue;
+        const uint32_t usage = f.usages[idx];
+        if(is_key_error(usage))
+          error = true;
+        else if(is_key(usage))
+          add_unique(field_down, usage);
+      }
+    }
+    if(!error)
+      fs.down = std::move(field_down);
+    for(auto u : fs.down)
+      add_unique(down, u);
+  }
+
+  for(auto u : it->down)
+    if(!contains(down, u))
+      events.push_back({.pressed = false, .name = key_name(u)});
+  for(auto u : down)
+    if(!contains(it->down, u))
+      events.push_back({.pressed = true, .name = key_name(u)});
+  it->down = std::move(down);
+  return events;
+}
 }
