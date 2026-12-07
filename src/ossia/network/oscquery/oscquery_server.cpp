@@ -366,9 +366,9 @@ void oscquery_server_protocol::set_device(net::device_base& dev)
     auto& old = *m_device;
     old.on_node_created.disconnect<&oscquery_server_protocol::on_nodeCreated>(this);
     old.on_node_removing.disconnect<&oscquery_server_protocol::on_nodeRemoved>(this);
-    dev.on_parameter_created.disconnect<&oscquery_server_protocol::on_parameterChanged>(
+    old.on_parameter_created.disconnect<&oscquery_server_protocol::on_parameterChanged>(
         this);
-    dev.on_parameter_removing.disconnect<&oscquery_server_protocol::on_parameterChanged>(
+    old.on_parameter_removing.disconnect<&oscquery_server_protocol::on_parameterChanged>(
         this);
     old.on_attribute_modified.disconnect<&oscquery_server_protocol::on_attributeChanged>(
         this);
@@ -400,6 +400,10 @@ void oscquery_server_protocol::set_device(net::device_base& dev)
           observe(p, true);
       });
 
+  // A server given another device listens, and runs, already
+  if(m_wsListens)
+    return;
+  m_wsListens = true;
   m_websocketServer->listen(m_wsPort);
   m_serverThread = ossia::thread{[&] {
     ossia::set_thread_name("ossia oscq srv");
