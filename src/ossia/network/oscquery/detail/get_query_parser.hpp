@@ -8,6 +8,9 @@
 #include <ossia/network/oscquery/oscquery_client.hpp>
 #include <ossia/network/oscquery/oscquery_server.hpp>
 
+#include <algorithm>
+#include <mutex>
+
 namespace ossia
 {
 namespace net
@@ -30,20 +33,26 @@ public:
       OscqueryProtocol& proto, const oscquery_server_protocol::connection_handler& hdl,
       ossia::net::node_base& node, std::string_view path, const std::string& listen_text)
   {
-    // First we find for a corresponding client
-    auto clt = proto.find_client(hdl);
+    // Under the lock of the clients, as json_query_answerer::handle_listen:
+    // stop() frees them under it, and the client found lives until the
+    // LISTEN is applied
+    std::lock_guard lock{proto.m_clientsMutex};
+    auto it = std::find_if(
+        proto.m_clients.begin(), proto.m_clients.end(),
+        [&](const auto& clt) { return *clt == hdl; });
 
-    if(clt)
+    if(it != proto.m_clients.end())
     {
+      auto& clt = **it;
       // Then we enable / disable listening
       if(listen_text == detail::text_true())
       {
-        clt->start_listen(std::string(path), node.get_parameter());
+        clt.start_listen(std::string(path), node.get_parameter());
         return {};
       }
       else if(listen_text == detail::text_false())
       {
-        clt->stop_listen(std::string(path));
+        clt.stop_listen(std::string(path));
         return {};
       }
       else
