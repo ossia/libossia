@@ -239,6 +239,32 @@ std::vector<hid_device_info> hid_enumerate(uint16_t vendor_id, uint16_t product_
   return res;
 }
 
+std::vector<hid_device_info> hid_enumerate_collections()
+{
+  return enumerate_collections(0, 0);
+}
+
+std::vector<hid_device_info>
+hid_default_sources(hid_default_kind kind, std::span<const hid_device_info> collections)
+{
+  std::vector<hid_device_info> res;
+  for(const auto& d : collections)
+  {
+    if(d.usage_page != 0x01)
+      continue;
+    const bool wanted = kind == hid_default_kind::keyboard
+                            ? (d.usage == 0x06 || d.usage == 0x07)
+                            : (d.usage == 0x01 || d.usage == 0x02);
+    if(!wanted)
+      continue;
+    if(std::none_of(res.begin(), res.end(), [&](const hid_device_info& i) {
+         return i.path == d.path;
+       }))
+      res.push_back(d);
+  }
+  return res;
+}
+
 uint32_t hid_device_change_count()
 {
   if(!hid_initialized())

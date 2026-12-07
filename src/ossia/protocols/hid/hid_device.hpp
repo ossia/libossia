@@ -40,6 +40,23 @@ struct OSSIA_EXPORT hid_device_info
 OSSIA_EXPORT
 std::vector<hid_device_info> hid_enumerate(uint16_t vendor_id = 0, uint16_t product_id = 0);
 
+//! Every top-level collection: a device can appear several times, with the
+//! same path on Linux and macOS.
+OSSIA_EXPORT
+std::vector<hid_device_info> hid_enumerate_collections();
+
+enum class hid_default_kind : uint8_t
+{
+  keyboard,
+  mouse
+};
+
+//! The collections a default keyboard or mouse reads: every keyboard, or
+//! every mouse, once per path.
+OSSIA_EXPORT
+std::vector<hid_device_info>
+hid_default_sources(hid_default_kind kind, std::span<const hid_device_info> collections);
+
 //! Increases each time the set of connected HID devices changes, as seen by
 //! this call (each call enumerates); 0 if HID support is unavailable.
 OSSIA_EXPORT

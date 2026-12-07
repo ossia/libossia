@@ -114,6 +114,9 @@ public:
   //! `data` excludes the report id.
   std::vector<key_event> update(uint8_t report_id, std::span<const uint8_t> data);
 
+  //! The usages of the keys held, as of the last report of each id.
+  std::vector<uint32_t> pressed() const;
+
 private:
   struct field_state
   {

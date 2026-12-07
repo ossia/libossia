@@ -579,6 +579,8 @@ set(OSSIA_JOYSTICK_SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/joystick/joystick_protocol.cpp")
 
 set(OSSIA_HID_HEADERS
+  "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_default_input.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_default_protocol.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_device.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_protocol.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_rawinput_reports.hpp"
@@ -586,6 +588,8 @@ set(OSSIA_HID_HEADERS
   )
 
 set(OSSIA_HID_SRCS
+  "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_default_input.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_default_protocol.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_device.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_protocol.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/hid/hid_rawinput_reports.cpp"
