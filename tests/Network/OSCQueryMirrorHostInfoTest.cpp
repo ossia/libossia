@@ -3,6 +3,8 @@
 // The mirror facing a server that writes HOST_INFO as the OSCQuery proposal
 // does: HOST_INFO is asked without a value (/?HOST_INFO), and every member of
 // the answer is optional, NAME included. OSC_TRANSPORT, when absent, is UDP.
+// The reader of HOST_INFO keeps no NAME: the cases see the answer taken by its
+// EXTENSIONS and its OSC_PORT.
 #include <ossia/detail/config.hpp>
 
 #include <ossia/network/context.hpp>
@@ -151,7 +153,7 @@ TEST_CASE("test_oscquery_mirror_host_info_asked_without_value", "[oscquery][mirr
   ossia::net::generic_device dev{std::move(p), "mirror"};
 
   REQUIRE(wait_for([&] { return s.count("HOST_INFO") > 0; }));
-  CHECK(wait_for([&] { return !mirror->get_host_info().name.empty(); }));
+  CHECK(wait_for([&] { return !mirror->get_host_info().extensions.empty(); }));
   std::this_thread::sleep_for(50ms);
   CHECK(s.count("HOST_INFO") == 1);
   CHECK(s.count("HOST_INFO=") == 0);
@@ -186,7 +188,7 @@ TEST_CASE("test_oscquery_mirror_host_info_without_osc_transport", "[oscquery][mi
   auto* f = ossia::net::find_node(dev.get_root_node(), "/f");
   REQUIRE(f);
   REQUIRE(f->get_parameter());
-  REQUIRE(wait_for([&] { return !mirror->get_host_info().name.empty(); }));
+  REQUIRE(wait_for([&] { return !mirror->get_host_info().extensions.empty(); }));
 
   // OSC over UDP, the default of the proposal
   CHECK(wait_for([&] { return s.count("START_OSC_STREAMING") > 0; }));
@@ -207,8 +209,8 @@ TEST_CASE("test_oscquery_mirror_host_info_of_this_library", "[oscquery][mirror][
         "ws://127.0.0.1:5802", 10802);
     auto* mirror = p.get();
     ossia::net::generic_device dev{std::move(p), "mirror"};
-    CHECK(wait_for([&] { return mirror->get_host_info().name == "this_library"; }));
-    CHECK(mirror->get_host_info().osc_port.value_or(-1) == 1802);
+    CHECK(wait_for([&] { return mirror->get_host_info().osc_port.value_or(-1) == 1802; }));
+    CHECK(mirror->get_host_info().extensions.count("LISTEN") == 1);
   }
   ctx->context.stop();
   net.join();
