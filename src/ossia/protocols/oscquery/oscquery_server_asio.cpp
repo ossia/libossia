@@ -78,6 +78,10 @@ oscquery_server_protocol_base::oscquery_server_protocol_base(
       [&](ossia::net::ws_connection_handle hdl) { on_connectionOpen(hdl); });
   m_websocketServer->set_close_handler(
       [&](ossia::net::ws_connection_handle hdl) { on_connectionClosed(hdl); });
+  m_websocketServer->set_pong_handler(
+      [this](const ossia::net::ws_connection_handle& hdl, std::string_view payload) {
+    ossia::oscquery::json_query_answerer::on_pong(*this, hdl, payload);
+  });
   m_websocketServer->set_message_handler(
       [&](const ossia::net::ws_connection_handle& hdl, ossia::net::ws_opcode op,
           const std::string& str) {
@@ -147,12 +151,13 @@ bool oscquery_server_protocol_base::write_impl(std::string_view data, bool criti
     for(auto& client_p : m_clients)
     {
       auto& client = *client_p;
-      if(client.osc_socket)
+      if(client.streams())
       {
         client.osc_socket->write(data.data(), data.size());
       }
       else
       {
+        client.ws_since_ping = true;
         m_websocketServer->send_binary_message(client.connection, data);
       }
     }
@@ -203,7 +208,7 @@ bool oscquery_server_protocol_base::push_impl(const T& addr, const ossia::value&
       for(auto& client_p : m_clients)
       {
         auto& client = *client_p;
-        if(client.osc_socket)
+        if(client.streams())
         {
           if(m_logger.outbound_logger)
           {
@@ -215,6 +220,7 @@ bool oscquery_server_protocol_base::push_impl(const T& addr, const ossia::value&
         }
         else
         {
+          client.ws_since_ping = true;
           if(m_logger.outbound_logger)
           {
             m_logger.outbound_logger->info(
@@ -310,7 +316,7 @@ bool oscquery_server_protocol_base::echo_incoming_message(
       auto& client = *client_p;
       if(not_this_protocol || !is_same(client, id))
       {
-        if(client.osc_socket)
+        if(client.streams())
         {
           if(m_logger.outbound_logger)
           {
@@ -322,6 +328,7 @@ bool oscquery_server_protocol_base::echo_incoming_message(
         }
         else
         {
+          client.ws_since_ping = true;
           if(m_logger.outbound_logger)
           {
             m_logger.outbound_logger->info(

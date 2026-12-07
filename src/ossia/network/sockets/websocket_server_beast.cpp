@@ -42,6 +42,7 @@ struct beast_server_state
   std::recursive_mutex handlers_mutex;
   ws_open_handler on_open TS_GUARDED_BY(handlers_mutex);
   ws_close_handler on_close TS_GUARDED_BY(handlers_mutex);
+  ws_pong_handler on_pong TS_GUARDED_BY(handlers_mutex);
   ws_server_message_handler on_message TS_GUARDED_BY(handlers_mutex);
 
   ossia::mutex_t connections_mutex;
@@ -74,9 +75,11 @@ struct beast_server_state
     std::unique_lock lock{handlers_mutex};
     auto o = std::move(on_open);
     auto c = std::move(on_close);
+    auto p = std::move(on_pong);
     auto m = std::move(on_message);
     on_open = {};
     on_close = {};
+    on_pong = {};
     on_message = {};
     lock.unlock();
   }
@@ -224,6 +227,27 @@ public:
       boost::asio::post(m_executor, [self = shared_from_this()] { self->flush(); });
   }
 
+  bool ping(std::string_view payload)
+  {
+    if(payload.size() > 125 || m_stopped.load(std::memory_order_relaxed))
+      return false;
+
+    const std::size_t cost = payload.size() + detail::ws_send_queue::frame_overhead;
+    if(!reserve(cost))
+      return false;
+
+    if(!enqueue_frame(char(0x89), payload))
+    {
+      m_queued.fetch_sub(cost, std::memory_order_relaxed);
+      overflow();
+      return false;
+    }
+
+    if(!m_flush_scheduled.exchange(true, std::memory_order_seq_cst))
+      boost::asio::post(m_executor, [self = shared_from_this()] { self->flush(); });
+    return true;
+  }
+
   //! Strand; what Beast writes itself: handshake reply, control frames
   template <typename ConstBufferSequence>
   void write_raw(const ConstBufferSequence& buffers, raw_write_handler h)
@@ -322,6 +346,16 @@ private:
       }
       m_ws.set_option(opt);
       m_ws.read_message_max(limits.read_message_max);
+      m_ws.control_callback(
+          [this](websocket::frame_type kind, beast::string_view payload) {
+        if(kind != websocket::frame_type::pong || m_phase != phase::open)
+          return;
+        auto self = shared_from_this();
+        notify("pong", [&] {
+          if(m_state->on_pong)
+            m_state->on_pong(self, std::string_view{payload.data(), payload.size()});
+        });
+      });
 
       m_ws.next_layer().start_frames();
       auto& early = m_ws.next_layer().buffer();
@@ -565,10 +599,15 @@ private:
   //! Any thread; false if the queue is full
   bool enqueue(bool text, std::string_view data)
   {
+    return enqueue_frame(char(text ? 0x81 : 0x82), data);
+  }
+
+  bool enqueue_frame(char first, std::string_view data)
+  {
     const std::size_t n = data.size();
     char header[10];
     std::size_t header_size = 2;
-    header[0] = char(text ? 0x81 : 0x82);
+    header[0] = first;
     if(n < 126)
     {
       header[1] = char(n);
@@ -1146,6 +1185,21 @@ void websocket_server_beast::set_close_handler(ws_close_handler h)
   std::lock_guard lock{m_state->handlers_mutex};
   if(!m_state->calls.closed())
     m_state->on_close = std::move(h);
+}
+
+void websocket_server_beast::set_pong_handler(ws_pong_handler h)
+{
+  std::lock_guard lock{m_state->handlers_mutex};
+  if(!m_state->calls.closed())
+    m_state->on_pong = std::move(h);
+}
+
+bool websocket_server_beast::ping(
+    const ws_connection_handle& hdl, std::string_view payload)
+{
+  if(auto conn = detail::connection_of(hdl, *m_state))
+    return conn->ping(payload);
+  return false;
 }
 
 void websocket_server_beast::set_message_handler(ws_server_message_handler h)

@@ -6,7 +6,10 @@
 #include <ossia/network/oscquery/oscquery_server.hpp>
 
 #include <algorithm>
+#include <cstdint>
 #include <mutex>
+#include <string>
+#include <string_view>
 namespace ossia::oscquery
 {
 
@@ -93,6 +96,43 @@ struct json_query_answerer
     return open_osc_sender(proto, hdl, remote_server, remote_sender);
   }
 
+  static std::string stream_ping_payload(uint32_t n)
+  {
+    return "START_OSC_STREAMING " + std::to_string(n);
+  }
+
+  //! With the clients locked
+  template <typename Protocol, typename Client>
+  static void start_stream(Protocol& proto, Client& clt)
+  {
+    clt.osc_ready = false;
+    clt.ws_since_ping = false;
+    clt.stream_ping++;
+    if(!proto.m_websocketServer->ping(clt.connection, stream_ping_payload(clt.stream_ping)))
+      clt.osc_ready = true;
+  }
+
+  template <typename Protocol>
+  static void
+  on_pong(Protocol& proto, const typename Protocol::connection_handler& hdl,
+          std::string_view payload)
+  {
+    std::lock_guard lock{proto.m_clientsMutex};
+    for(auto& clt : proto.m_clients)
+    {
+      if(!(*clt == hdl))
+        continue;
+      if(!clt->has_osc_sender() || clt->osc_ready
+         || payload != stream_ping_payload(clt->stream_ping))
+        return;
+      if(clt->ws_since_ping)
+        start_stream(proto, *clt);
+      else
+        clt->osc_ready = true;
+      return;
+    }
+  }
+
   template <typename Protocol>
   static json_writer::string_t open_osc_sender(
       Protocol& proto, const typename Protocol::connection_handler& hdl, int port,
@@ -120,6 +160,7 @@ struct json_query_answerer
     {
       // Then we set-up the sender
       (*it)->open_osc_sender(proto, port);
+      start_stream(proto, **it);
       if(remotePort != 0)
       {
         (*it)->remote_sender_port = remotePort;

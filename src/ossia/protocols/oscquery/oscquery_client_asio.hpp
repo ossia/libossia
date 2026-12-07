@@ -10,6 +10,7 @@
 #include <ossia/network/sockets/websocket_server_interface.hpp>
 #include <ossia/protocols/oscquery/oscquery_server_asio.hpp>
 
+
 namespace ossia::oscquery_asio
 {
 struct oscquery_client
@@ -21,6 +22,16 @@ struct oscquery_client
   std::string client_ip;
   std::unique_ptr<ossia::net::udp_send_socket> osc_socket;
   int remote_sender_port{};
+
+  //! Guarded by the server's m_clientsMutex. Values go over UDP once the
+  //! client has answered the ping sent behind what its WebSocket held when it
+  //! started streaming, with no value sent over the WebSocket since that ping
+  bool osc_ready{};
+  bool ws_since_ping{};
+  uint32_t stream_ping{};
+
+  bool has_osc_sender() const noexcept { return bool(osc_socket); }
+  bool streams() const noexcept { return osc_socket && osc_ready; }
 
 public:
   oscquery_client() = delete;

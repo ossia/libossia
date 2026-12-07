@@ -21,6 +21,7 @@ using ws_server_message_handler = std::function<
 
 using ws_open_handler = std::function<void(ws_connection_handle)>;
 using ws_close_handler = std::function<void(ws_connection_handle)>;
+using ws_pong_handler = std::function<void(const ws_connection_handle&, std::string_view)>;
 
 /// Abstract interface for a WebSocket + HTTP server.
 ///
@@ -49,6 +50,12 @@ public:
 
   virtual void set_open_handler(ws_open_handler) = 0;
   virtual void set_close_handler(ws_close_handler) = 0;
+  //! Called with the payload of each pong a client sends
+  virtual void set_pong_handler(ws_pong_handler);
+
+  //! Sends a ping behind what was sent to that connection before; false if
+  //! it is not sent. The payload is at most 125 bytes.
+  virtual bool ping(const ws_connection_handle& hdl, std::string_view payload);
 
   /// The message handler is called for both WebSocket messages and HTTP requests.
   /// For HTTP requests, the opcode is ws_opcode::text and the payload is the URI.

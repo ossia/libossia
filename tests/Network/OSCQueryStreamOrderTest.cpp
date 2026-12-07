@@ -257,9 +257,144 @@ TEST_CASE("test_oscquery_stream_starts_behind_websocket", "[oscquery]")
   // On the WebSocket, behind all that waited
   CHECK(behind);
 
-  // Once nothing waits, the values go over UDP
-  std::this_thread::sleep_for(200ms);
+  // The client keeps reading and answering pings: once nothing was sent over
+  // its WebSocket since the last ping it answered, the values go over UDP
+  const auto settle = clock_type::now() + 300ms;
+  while(c.read_frame(f, settle))
+    if(f.opcode == 0x9)
+      c.send_frame(0xA, f.payload);
   sink.received = 0;
   d.f->push_value(2.f);
   CHECK(sink.wait(1000ms));
+}
+
+namespace
+{
+std::string start_streaming(uint16_t port)
+{
+  return R"({"COMMAND":"START_OSC_STREAMING","DATA":{"LOCAL_SERVER_PORT":)"
+         + std::to_string(port) + R"(,"LOCAL_SENDER_PORT":0}})";
+}
+
+// Reads until a ping, which it returns without answering it
+bool next_ping(paused_ws_client& c, std::string& payload)
+{
+  paused_ws_client::frame f;
+  while(c.read_frame(f, clock_type::now() + 2s))
+  {
+    if(f.opcode == 0x9)
+    {
+      payload = f.payload;
+      return true;
+    }
+  }
+  return false;
+}
+}
+
+TEST_CASE("test_oscquery_stream_pong_with_values_behind_its_ping", "[oscquery]")
+{
+  // Values sent over the WebSocket after the ping are not acknowledged by its
+  // pong: a newer value must not overtake them over UDP
+  const bool asio = GENERATE(false, true);
+  INFO((asio ? "asio server" : "server"));
+  const uint16_t osc = asio ? 1829 : 1828, ws = asio ? 5829 : 5828;
+  const uint16_t udp = asio ? 10824 : 10823;
+  exposed_device d{asio, osc, ws};
+  udp_sink sink{udp};
+  paused_ws_client c{ws};
+  REQUIRE(c.connected);
+  std::this_thread::sleep_for(200ms);
+
+  c.send_text(start_streaming(udp));
+  std::string ping;
+  REQUIRE(next_ping(c, ping));
+
+  const std::string chunk(1 << 16, 'x');
+  for(int i = 0; i < 256; i++)
+    d.text->push_value(chunk);
+  d.f->push_value(1.f);
+  std::this_thread::sleep_for(100ms);
+  c.send_frame(0xA, ping);
+  std::this_thread::sleep_for(300ms);
+
+  d.f->push_value(2.f);
+  CHECK(!sink.wait(500ms));
+}
+
+TEST_CASE("test_oscquery_stream_stale_pong", "[oscquery]")
+{
+  // The pong of an earlier START does not open the stream of a later one
+  const bool asio = GENERATE(false, true);
+  INFO((asio ? "asio server" : "server"));
+  const uint16_t osc = asio ? 1831 : 1830, ws = asio ? 5831 : 5830;
+  const uint16_t udp_a = asio ? 10827 : 10825, udp_b = asio ? 10828 : 10826;
+  exposed_device d{asio, osc, ws};
+  udp_sink sink_b{udp_b};
+  paused_ws_client c{ws};
+  REQUIRE(c.connected);
+  std::this_thread::sleep_for(200ms);
+
+  c.send_text(start_streaming(udp_a));
+  std::string ping_a;
+  REQUIRE(next_ping(c, ping_a));
+  c.send_text(start_streaming(udp_b));
+  std::string ping_b;
+  REQUIRE(next_ping(c, ping_b));
+  CHECK(ping_a != ping_b);
+
+  c.send_frame(0xA, ping_a);
+  std::this_thread::sleep_for(300ms);
+  d.f->push_value(2.f);
+  CHECK(!sink_b.wait(500ms));
+
+  // /f=2 went over the WebSocket after ping B: the server pings again, and
+  // the client reads and answers as a client does
+  c.send_frame(0xA, ping_b);
+  paused_ws_client::frame f;
+  const auto settle = clock_type::now() + 300ms;
+  while(c.read_frame(f, settle))
+    if(f.opcode == 0x9)
+      c.send_frame(0xA, f.payload);
+  d.f->push_value(3.f);
+  CHECK(sink_b.wait(1000ms));
+}
+
+TEST_CASE("test_oscquery_stream_client_without_pongs", "[oscquery]")
+{
+  // A client that never answers pings keeps its values on its WebSocket, and
+  // loses none of them
+  const bool asio = GENERATE(false, true);
+  INFO((asio ? "asio server" : "server"));
+  const uint16_t osc = asio ? 1833 : 1832, ws = asio ? 5833 : 5832;
+  const uint16_t udp = asio ? 10830 : 10829;
+  exposed_device d{asio, osc, ws};
+  udp_sink sink{udp};
+  paused_ws_client c{ws};
+  REQUIRE(c.connected);
+  std::this_thread::sleep_for(200ms);
+
+  c.send_text(start_streaming(udp));
+  std::string ping;
+  REQUIRE(next_ping(c, ping));
+
+  const int values = 30;
+  int on_ws = 0;
+  for(int i = 0; i < values; i++)
+  {
+    d.f->push_value(float(i));
+    paused_ws_client::frame f;
+    const auto deadline = clock_type::now() + 1s;
+    while(c.read_frame(f, deadline))
+    {
+      if(f.opcode != 0x9 && f.payload.compare(0, 3, std::string("/f\0", 3)) == 0)
+      {
+        on_ws++;
+        break;
+      }
+    }
+    std::this_thread::sleep_for(100ms);
+  }
+  CHECK(on_ws == values);
+  CHECK(sink.received == 0);
 }
