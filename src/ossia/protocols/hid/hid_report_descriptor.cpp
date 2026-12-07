@@ -632,4 +632,13 @@ key_tracker::update(uint8_t report_id, std::span<const uint8_t> data)
   it->down = std::move(down);
   return events;
 }
+
+std::vector<uint32_t> key_tracker::pressed() const
+{
+  std::vector<uint32_t> res;
+  for(const auto& r : m_reports)
+    for(auto u : r.down)
+      add_unique(res, u);
+  return res;
+}
 }
