@@ -205,6 +205,16 @@ void hid_protocol::build_inputs(ossia::net::node_base& root)
       m_inputs.push_back({.field = &f, .parameter = p, .kind = input_binding::list});
     }
   }
+
+  m_keys = hid::key_tracker{m_descriptor};
+  if(!m_keys.empty())
+  {
+    m_key_pressed = create_node(root, "input/key_pressed").create_parameter(val_type::STRING);
+    m_key_pressed->set_access(access_mode::GET);
+    m_key_released
+        = create_node(root, "input/key_released").create_parameter(val_type::STRING);
+    m_key_released->set_access(access_mode::GET);
+  }
 }
 
 void hid_protocol::build_outputs(ossia::net::node_base& root)
@@ -295,15 +305,10 @@ void hid_protocol::on_input(std::span<const uint8_t> report)
       }
 
       case input_binding::selection: {
-        int32_t pressed = 0;
-        for(uint32_t i = 0; i < f.report_count; i++)
-        {
-          if(hid::extract_field(f, i, data) - f.logical_minimum == int32_t(b.index))
-          {
-            pressed = 1;
-            break;
-          }
-        }
+        const auto state = hid::selection_state(f, b.index, data);
+        if(!state)
+          break;
+        const int32_t pressed = *state;
         if(b.has_last && b.last == pressed)
           break;
         b.last = pressed;
@@ -327,6 +332,16 @@ void hid_protocol::on_input(std::span<const uint8_t> report)
         m_device->on_message(*b.parameter);
         break;
       }
+    }
+  }
+
+  if(m_key_pressed && m_key_released)
+  {
+    for(auto& e : m_keys.update(id, data))
+    {
+      auto& p = e.pressed ? *m_key_pressed : *m_key_released;
+      p.set_value(std::move(e.name));
+      m_device->on_message(p);
     }
   }
 }

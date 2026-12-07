@@ -2,6 +2,7 @@
 #include <ossia/detail/config.hpp>
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -86,4 +87,45 @@ std::string usage_name(uint32_t usage);
 
 OSSIA_EXPORT
 std::string usage_page_name(uint16_t page);
+
+//! Whether usage `index` of an array field is selected in a report, or
+//! nothing when the report holds a keyboard rollover error code.
+OSSIA_EXPORT
+std::optional<bool> selection_state(
+    const report_field& f, uint32_t index, std::span<const uint8_t> data) noexcept;
+
+//! `name` is the key alone, e.g. "a" or "left_shift".
+struct key_event
+{
+  bool pressed{};
+  std::string name;
+};
+
+//! Finds the keys of the Keyboard/Keypad page that go down or up from one
+//! input report to the next: releases first, then presses.
+class OSSIA_EXPORT key_tracker
+{
+public:
+  key_tracker() = default;
+  explicit key_tracker(const report_descriptor& d);
+
+  bool empty() const noexcept { return m_reports.empty(); }
+
+  //! `data` excludes the report id.
+  std::vector<key_event> update(uint8_t report_id, std::span<const uint8_t> data);
+
+private:
+  struct field_state
+  {
+    const report_field* field{};
+    std::vector<uint32_t> down;
+  };
+  struct report_state
+  {
+    uint8_t report_id{};
+    std::vector<field_state> fields;
+    std::vector<uint32_t> down;
+  };
+  std::vector<report_state> m_reports;
+};
 }
