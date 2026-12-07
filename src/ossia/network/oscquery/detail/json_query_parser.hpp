@@ -1,4 +1,6 @@
 #pragma once
+#include <ossia/network/base/message_origin_identifier.hpp>
+#include <ossia/network/osc/detail/osc_receive.hpp>
 #include <ossia/network/oscquery/detail/json_parser.hpp>
 #include <ossia/network/oscquery/detail/json_writer.hpp>
 #include <ossia/network/oscquery/detail/outbound_visitor.hpp>
@@ -6,6 +8,48 @@
 #include <ossia/network/oscquery/oscquery_server.hpp>
 namespace ossia::oscquery
 {
+
+//! A value a client writes as JSON, {"/address": value}: applied as its OSC
+//! messages are, with the client it comes from. With apply_access, a
+//! read-only parameter is not written.
+struct json_client_value_applier
+{
+  ossia::net::message_origin_identifier id;
+  std::string_view address;
+  const rapidjson::Value& value;
+  bool apply_access{};
+
+  bool writable(const ossia::net::parameter_base& param) const noexcept
+  {
+    return !apply_access || param.get_access() != ossia::access_mode::GET;
+  }
+
+  void on_listened_value(
+      ossia::net::parameter_base& param, ossia::net::device_base& dev,
+      ossia::net::network_logger&)
+  {
+    on_value(param, dev);
+  }
+
+  void on_value(ossia::net::parameter_base& param, ossia::net::device_base& dev)
+  {
+    if(writable(param))
+      dev.apply_incoming_message(id, param, json_parser::value_for(param, value));
+  }
+
+  void on_value_quiet(ossia::net::parameter_base& param, ossia::net::device_base& dev)
+  {
+    if(writable(param))
+      dev.apply_incoming_message_quiet(id, param, json_parser::value_for(param, value));
+  }
+
+  void on_unhandled(ossia::net::device_base& dev)
+  {
+    dev.on_unhandled_message(std::string(address), json_parser::read_any_value(value));
+  }
+
+  void log(ossia::net::network_logger&) { }
+};
 
 /**
  * @brief OSCQuery JSON query-answering logic.
@@ -19,16 +63,13 @@ struct json_query_answerer
       Protocol& proto, const typename Protocol::connection_handler& hdl,
       const rapidjson::Document& doc)
   {
-    auto& dev = proto.get_device();
-    auto& root = proto.get_device().get_root_node();
-
     // [ { "/addr/val" : 123 } ] or { "/addr/val": 123 }
     if(doc.IsArray())
     {
       const auto& arr = doc.GetArray();
       for(const auto& e : arr)
       {
-        json_parser::parse_parameter_value(root, e, dev, proto.get_apply_access());
+        write_values(proto, hdl, e);
       }
     }
     else
@@ -45,11 +86,39 @@ struct json_query_answerer
           handle_ignore(proto, hdl, doc);
           break;
         default:
-          json_parser::parse_parameter_value(root, doc, dev, proto.get_apply_access());
+          write_values(proto, hdl, doc);
           break;
       }
     }
     return rapidjson::StringBuffer{};
+  }
+
+  // The values of an object, by address: each goes the way of an OSC message
+  // of that client. It is not sent back to it, and it reaches the other
+  // clients when the device echoes.
+  template <typename Protocol>
+  static void write_values(
+      Protocol& proto, const typename Protocol::connection_handler& hdl,
+      const rapidjson::Value& obj)
+  {
+    if(!obj.IsObject())
+      return;
+    const ossia::net::message_origin_identifier id{
+        proto, (uintptr_t)hdl.lock().get()};
+    for(auto it = obj.MemberBegin(), end = obj.MemberEnd(); it != end; ++it)
+    {
+      const auto address = get_string_view(it->name);
+      if(address.empty() || address[0] != '/')
+      {
+        proto.get_device().on_unhandled_message(
+            std::string(address), json_parser::read_any_value(it->value));
+        continue;
+      }
+      ossia::net::on_input_message<true>(
+          address,
+          json_client_value_applier{id, address, it->value, proto.get_apply_access()},
+          proto.m_listening, proto.get_device(), proto.m_logger);
+    }
   }
 
   template <typename Protocol>
