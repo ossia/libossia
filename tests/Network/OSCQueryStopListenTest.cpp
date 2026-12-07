@@ -112,13 +112,15 @@ TEST_CASE(
         std::this_thread::sleep_for(1ms);
       entered = gate->entered;
     }
-    // Nothing reads the count of a server destroyed
     gate->armed = false;
-    // Stopped while the LISTEN waits at the gate
-    multiplex.stop_expose_to(*exposed);
+    // Stopped while the LISTEN waits at the gate. Only stopped: the server is
+    // destroyed once its network thread has ended, as this test is about
+    // stop() and its clients, not about the destruction of a running server.
+    exposed->stop();
   }
   ctx->context.stop();
   net.join();
+  multiplex.stop_expose_to(*exposed);
 
   REQUIRE(connected);
   REQUIRE(entered);
