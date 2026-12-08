@@ -4,6 +4,10 @@
 #include <ossia/network/oscquery/detail/outbound_visitor.hpp>
 #include <ossia/network/oscquery/oscquery_client.hpp>
 #include <ossia/network/oscquery/oscquery_server.hpp>
+
+#include <algorithm>
+#include <mutex>
+#include <vector>
 namespace ossia::oscquery
 {
 
@@ -118,21 +122,20 @@ struct json_query_answerer
       Protocol& proto, const typename Protocol::connection_handler& hdl,
       const rapidjson::Document& doc)
   {
-    // First we find for a corresponding client
-    auto clt = proto.find_client(hdl);
+    auto nodes = nodes_of(proto, doc);
 
-    if(!clt)
+    // Under the lock of the clients: stop() frees them under it, and the
+    // client found lives until the LISTEN is applied
+    std::lock_guard lock{proto.m_clientsMutex};
+    auto it = std::find_if(
+        proto.m_clients.begin(), proto.m_clients.end(),
+        [&](const auto& clt) { return *clt == hdl; });
+    if(it == proto.m_clients.end())
       throw bad_request_error{"Client not found"};
 
-    auto m = doc.FindMember("DATA");
-    if(m == doc.MemberEnd())
-      return {};
-
-    auto nodes = ossia::net::find_nodes(
-        proto.get_device().get_root_node(), m->value.GetString());
     for(auto n : nodes)
     {
-      clt->start_listen(n->osc_address(), n->get_parameter());
+      (*it)->start_listen(n->osc_address(), n->get_parameter());
     }
     return {};
   }
@@ -142,23 +145,34 @@ struct json_query_answerer
       Protocol& proto, const typename Protocol::connection_handler& hdl,
       const rapidjson::Document& doc)
   {
-    // First we find for a corresponding client
-    auto clt = proto.find_client(hdl);
+    auto nodes = nodes_of(proto, doc);
 
-    if(!clt)
+    // Under the lock of the clients, as handle_listen
+    std::lock_guard lock{proto.m_clientsMutex};
+    auto it = std::find_if(
+        proto.m_clients.begin(), proto.m_clients.end(),
+        [&](const auto& clt) { return *clt == hdl; });
+    if(it == proto.m_clients.end())
       throw bad_request_error{"Client not found"};
 
+    for(auto n : nodes)
+    {
+      (*it)->stop_listen(n->osc_address());
+    }
+    return {};
+  }
+
+  // The nodes a LISTEN or an IGNORE names in DATA. Found before the lock of
+  // the clients is taken: the search walks the tree under its own locks.
+  template <typename Protocol>
+  static std::vector<ossia::net::node_base*>
+  nodes_of(Protocol& proto, const rapidjson::Document& doc)
+  {
     auto m = doc.FindMember("DATA");
     if(m == doc.MemberEnd())
       return {};
-
-    auto nodes = ossia::net::find_nodes(
+    return ossia::net::find_nodes(
         proto.get_device().get_root_node(), m->value.GetString());
-    for(auto n : nodes)
-    {
-      clt->stop_listen(n->osc_address());
-    }
-    return {};
   }
 };
 }
