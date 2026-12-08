@@ -52,7 +52,7 @@ double time_interval::get_speed(time_value date) const noexcept
 {
   if(BOOST_LIKELY(!m_hasTempo))
   {
-    return m_speed;
+    return m_speed * drive_speed();
   }
   else
   {
@@ -62,6 +62,8 @@ double time_interval::get_speed(time_value date) const noexcept
 
 double time_interval::speed_override() const noexcept
 {
+  if(m_driven)
+    return m_drive_speed;
   // The Speed inlet only exists once set_tempo_curve created the extra inlets,
   // which is also the only case in which the callers multiply by this: an
   // interval without a tempo curve never pays for the check.
@@ -83,6 +85,7 @@ tick_transport_info time_interval::current_transport_info() const noexcept
 
   t.musical_start_last_signature = this->m_musical_start_last_signature;
   t.musical_start_last_bar = this->m_musical_start_last_bar;
+  t.musical_start_bar_index = this->m_musical_start_bar_index;
   t.musical_start_position = this->m_musical_start_position;
   t.musical_end_last_bar = this->m_musical_end_last_bar;
   t.musical_end_position = this->m_musical_end_position;
@@ -159,7 +162,7 @@ void time_interval::tick_impl(
   }
   else
   {
-    m_globalSpeed = m_parentSpeed * m_speed;
+    m_globalSpeed = m_parentSpeed * m_speed * drive_speed();
   }
   // A tempo-locked interval advances its own date at its own rate, so it must
   // derive its own musical positions even without a local signature map:
@@ -209,6 +212,33 @@ void time_interval::tick_impl(
       m_musical_start_last_bar
           = (time.impl / m_quarter_duration + bars_since_last_measure_change);
       m_musical_start_position = num_quarters;
+
+      int64_t bars = int64_t(std::floor(quarters_since_last_measure_change / quarters_in_bar));
+      if(has_map)
+      {
+        for(auto it = m_timeSignature.begin(); it != m_timeSignature.end(); ++it)
+        {
+          auto next = std::next(it);
+          if(next == m_timeSignature.end() || it->first >= time)
+            break;
+          if(next->first > time)
+            break;
+          const double len = (next->first - it->first).impl / m_quarter_duration;
+          const double qib = 4. * double(it->second.upper) / it->second.lower;
+          if(qib > 0.)
+            bars += int64_t(std::ceil(len / qib - 1e-9));
+        }
+        if(!m_timeSignature.empty() && m_timeSignature.begin()->first <= time
+           && m_timeSignature.begin()->first.impl > 0)
+        {
+          const double qib = 4. * double(parent_request.signature.upper)
+                             / std::max(1, int(parent_request.signature.lower));
+          const double len = m_timeSignature.begin()->first.impl / m_quarter_duration;
+          if(qib > 0.)
+            bars += int64_t(std::ceil(len / qib - 1e-9));
+        }
+      }
+      m_musical_start_bar_index = bars;
     }
 
     if(new_date.impl != old_date.impl)
@@ -238,6 +268,7 @@ void time_interval::tick_impl(
   {
     m_musical_start_last_signature = parent_request.musical_start_last_signature;
     m_musical_start_last_bar = parent_request.musical_start_last_bar;
+    m_musical_start_bar_index = parent_request.musical_start_bar_index;
     m_musical_start_position = parent_request.musical_start_position;
     m_musical_end_last_bar = parent_request.musical_end_last_bar;
     m_musical_end_position = parent_request.musical_end_position;
@@ -274,7 +305,7 @@ double time_interval::local_time_factor(
   if(BOOST_UNLIKELY(m_hasTempo && parent_request.speed != 0))
     return (m_speed * speed_override() * tempo(m_date) / ossia::root_tempo)
            / parent_request.speed;
-  return m_speed;
+  return m_speed * drive_speed();
 }
 
 ossia::time_value
@@ -370,8 +401,13 @@ void time_interval::tick_offset(
   if(BOOST_UNLIKELY(seek_request >= 0))
   {
     itv_node->seek = std::numeric_limits<int64_t>::min();
-    transport(time_value{seek_request});
+    if(m_driven)
+      note_drive_conflict();
+    else
+      transport(time_value{seek_request});
   }
+  if(BOOST_UNLIKELY(m_driven && itv_node->speed_override != ossia::nodes::interval::no_speed))
+    note_drive_conflict();
 #endif
 
   if(BOOST_UNLIKELY(m_hasTempo && parent_request.speed != 0))
@@ -398,8 +434,8 @@ void time_interval::tick_offset(
   {
     ossia::token_request slice;
     tick_impl(
-        m_date, m_date + take_step(date.impl * m_speed),
-        to_local_offset(offset, m_speed),
+        m_date, m_date + take_step(date.impl * m_speed * drive_speed()),
+        to_local_offset(offset, m_speed * drive_speed()),
         musical_slice(parent_request, offset, double(date.impl), slice));
   }
 }
@@ -457,6 +493,96 @@ double time_interval::tempo(
   return parent_request.tempo;
 }
 
+namespace
+{
+constexpr double physical_step = 0.01;
+
+double curve_tempo(const tempo_curve& c, double seconds) noexcept
+{
+  return c.value_at(int64_t(seconds * flicks_per_second<double>));
+}
+
+double integrate(const tempo_curve& c, double from, double to) noexcept
+{
+  double seconds = 0.;
+  for(double d = from; d < to; d += physical_step)
+  {
+    const double step = std::min(physical_step, to - d);
+    const double t = curve_tempo(c, d + step / 2.);
+    seconds += t > 0. ? step * ossia::root_tempo / t : 0.;
+  }
+  return seconds;
+}
+}
+
+double time_interval::physical_seconds(time_value date) const noexcept
+{
+  const double end = double(std::max<int64_t>(date.impl, 0)) / flicks_per_second<double>;
+  if(!m_hasTempo)
+    return end;
+#if defined(OSSIA_SCENARIO_DATAFLOW)
+  if(float t = static_cast<ossia::nodes::interval*>(node.get())->tempo;
+     t != ossia::nodes::interval::no_tempo)
+    return t > 0. ? end * ossia::root_tempo / t : 0.;
+#endif
+  if(m_physical.empty())
+    return end;
+  const auto last = m_physical.size() - 1;
+  if(end >= double(last))
+    return m_physical[last]
+           + (m_tempoAfterCurve > 0. ? (end - double(last)) * ossia::root_tempo / m_tempoAfterCurve
+                                     : 0.);
+  const auto k = std::size_t(end);
+  return m_physical[k] + integrate(m_tempoCurve, double(k), end);
+}
+
+time_value time_interval::date_at_physical(double seconds) const noexcept
+{
+  if(seconds <= 0.)
+    return time_value{};
+  if(!m_hasTempo)
+    return time_value{int64_t(seconds * flicks_per_second<double>)};
+#if defined(OSSIA_SCENARIO_DATAFLOW)
+  if(float t = static_cast<ossia::nodes::interval*>(node.get())->tempo;
+     t != ossia::nodes::interval::no_tempo)
+    return time_value{
+        int64_t(t > 0. ? seconds * t / ossia::root_tempo * flicks_per_second<double> : 0.)};
+#endif
+  if(m_physical.empty())
+    return time_value{int64_t(seconds * flicks_per_second<double>)};
+  const auto last = m_physical.size() - 1;
+  double d{};
+  if(seconds >= m_physical[last])
+  {
+    if(m_tempoAfterCurve <= 0.)
+      d = double(last);
+    else
+      d = double(last) + (seconds - m_physical[last]) * m_tempoAfterCurve / ossia::root_tempo;
+  }
+  else
+  {
+    const auto it = std::upper_bound(m_physical.begin(), m_physical.end(), seconds);
+    const auto k = std::size_t(std::distance(m_physical.begin(), it)) - 1;
+    double elapsed = m_physical[k];
+    d = double(k);
+    while(d < double(k + 1))
+    {
+      const double t = curve_tempo(m_tempoCurve, d + physical_step / 2.);
+      if(t <= 0.)
+        break;
+      const double step_seconds = physical_step * ossia::root_tempo / t;
+      if(elapsed + step_seconds >= seconds)
+      {
+        d += physical_step * (seconds - elapsed) / step_seconds;
+        break;
+      }
+      elapsed += step_seconds;
+      d += physical_step;
+    }
+  }
+  return time_value{int64_t(d * flicks_per_second<double>)};
+}
+
 std::shared_ptr<time_interval> time_interval::create(
     time_interval::exec_callback callback, time_event& startEvent, time_event& endEvent,
     ossia::time_value nominal, ossia::time_value min, ossia::time_value max)
@@ -498,7 +624,7 @@ void time_interval::start_and_tick()
 void time_interval::start()
 {
   // launch the clock
-  if(m_nominal <= m_offset)
+  if(!m_max.infinite() && m_max <= m_offset)
     return stop();
 
   m_runs++;
@@ -555,6 +681,7 @@ void time_interval::enter_run()
 
 void time_interval::offset(ossia::time_value date)
 {
+  m_relocations++;
   m_offset = date;
   m_date = date;
   m_date_residue = 0.;
@@ -578,6 +705,7 @@ void time_interval::offset(ossia::time_value date)
 
 void time_interval::transport(time_value date)
 {
+  m_relocations++;
   m_offset = date;
   m_date = date;
   m_date_residue = 0.;
@@ -616,6 +744,7 @@ void time_interval::state(ossia::time_value from, ossia::time_value to)
     tok.length_sample = m_tick_length_sample;
     tok.musical_start_last_signature = this->m_musical_start_last_signature;
     tok.musical_start_last_bar = this->m_musical_start_last_bar;
+    tok.musical_start_bar_index = this->m_musical_start_bar_index;
     tok.musical_start_position = this->m_musical_start_position;
     tok.musical_end_last_bar = this->m_musical_end_last_bar;
     tok.musical_end_position = this->m_musical_end_position;
@@ -741,6 +870,8 @@ void time_interval::add_time_process(std::shared_ptr<time_process> timeProcess)
   if(!timeProcess)
     return;
 
+  timeProcess->parent_interval = this;
+
   // todo what if the interval started
   if(m_running)
   {
@@ -769,6 +900,7 @@ void time_interval::remove_time_process(time_process* timeProcess)
       m_processes, [=](const auto& other) { return other.get() == timeProcess; });
   if(it != m_processes.end())
   {
+    (*it)->parent_interval = nullptr;
     m_processes.erase(it);
   }
 }
@@ -806,9 +938,18 @@ void time_interval::mute_from_parent(bool m)
 void time_interval::set_tempo_curve(std::optional<tempo_curve> curve)
 {
   m_hasTempo = bool(curve);
+  m_physical.clear();
   if(m_hasTempo)
   {
     m_tempoCurve = *std::move(curve);
+    int64_t curve_end = 0;
+    for(const auto& p : m_tempoCurve.get_points())
+      curve_end = std::max(curve_end, p.first);
+    const auto whole = std::size_t(std::ceil(double(curve_end) / flicks_per_second<double>));
+    m_physical.resize(whole + 1);
+    for(std::size_t i = 1; i <= whole; i++)
+      m_physical[i] = m_physical[i - 1] + integrate(m_tempoCurve, double(i - 1), double(i));
+    m_tempoAfterCurve = curve_tempo(m_tempoCurve, double(whole));
     auto n = static_cast<ossia::nodes::interval*>(node.get());
     if(n->root_inputs().size() == 1)
     {

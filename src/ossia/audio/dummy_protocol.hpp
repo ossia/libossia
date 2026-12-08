@@ -10,23 +10,25 @@ namespace ossia
 {
 class dummy_engine final : public audio_engine
 {
-  int effective_sample_rate{}, effective_buffer_size{};
   std::atomic_bool m_active;
-  // Inputs that only ever hear silence, for what needs some to exist
-  std::vector<float> m_silence;
+  std::vector<float> m_storage;
   std::vector<float*> m_inputs;
+  std::vector<float*> m_outputs;
 
 public:
-  dummy_engine(int rate, int bs, int inputs = 0)
+  dummy_engine(int rate, int bs, int inputs = 0, int outputs = 0)
   {
     effective_sample_rate = rate;
     effective_buffer_size = bs;
-    effective_inputs = std::max(0, inputs);
-    effective_outputs = 0;
+    effective_inputs = std::max(inputs, 0);
+    effective_outputs = std::max(outputs, 0);
 
-    m_silence.assign(std::size_t(effective_inputs) * std::max(bs, 1), 0.f);
+    const std::size_t bs_alloc = std::max(bs, 1);
+    m_storage.assign((effective_inputs + effective_outputs) * bs_alloc, 0.f);
     for(int i = 0; i < effective_inputs; i++)
-      m_inputs.push_back(m_silence.data() + std::size_t(i) * std::max(bs, 1));
+      m_inputs.push_back(m_storage.data() + i * bs_alloc);
+    for(int i = 0; i < effective_outputs; i++)
+      m_outputs.push_back(m_storage.data() + (effective_inputs + i) * bs_alloc);
 
     setup_thread();
   }
@@ -101,13 +103,11 @@ public:
         if(samples < 0)
           samples = 0;
 
+        for(float* in : m_inputs)
+          std::fill_n(in, samples, 0.f);
         ossia::audio_tick_state ts{
-            m_inputs.empty() ? nullptr : m_inputs.data(),
-            nullptr,
-            effective_inputs,
-            0,
-            (uint64_t)samples,
-            ns_total / 1e9};
+            m_inputs.data(),   m_outputs.data(),  effective_inputs,
+            effective_outputs, (uint64_t)samples, ns_total / 1e9};
         audio_tick(ts);
 
         start = clk::now();

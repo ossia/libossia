@@ -49,6 +49,9 @@ struct inbound_socket_configuration
   uint16_t port{};
   std::string multicast_group{};
   std::string multicast_interface{"0.0.0.0"};
+  //! Other programs on this machine may listen on the same port, and each
+  //! gets the broadcasts
+  bool shared{};
 };
 
 struct double_fd_configuration

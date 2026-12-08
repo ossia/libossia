@@ -61,8 +61,25 @@ void artnet_protocol::set_device(ossia::net::device_base& dev)
   m_timer.start([this] { this->update_function(); });
 }
 
+bool artnet_protocol::try_send_raw(std::span<const uint8_t> packet) noexcept
+{
+  std::unique_lock lock{m_send_mutex, std::try_to_lock};
+  if(!lock.owns_lock())
+    return false;
+  try
+  {
+    m_socket.write(reinterpret_cast<const char*>(packet.data()), packet.size());
+    return true;
+  }
+  catch(...)
+  {
+    return false;
+  }
+}
+
 void artnet_protocol::update_function()
 {
+  std::lock_guard lock{m_send_mutex};
   for(int current_universe = 0; current_universe < m_buffer.universes();
       current_universe++)
   {
@@ -96,7 +113,12 @@ artnet_input_protocol::artnet_input_protocol(
     ossia::net::network_context_ptr ctx, const dmx_config& conf,
     const ossia::net::inbound_socket_configuration& socket)
     : dmx_input_protocol_base{ctx, conf}
-    , m_socket{socket, ctx->context}
+    , m_socket{[&] {
+      auto s = socket;
+      s.bind = "0.0.0.0";
+      s.shared = true;
+      return s;
+    }(), ctx->context}
 {
 }
 
@@ -109,6 +131,16 @@ void artnet_input_protocol::set_device(ossia::net::device_base& dev)
   m_socket.open();
 
   m_socket.receive([this](const char* bytes, int sz) {
+    if(sz >= 10 && std::memcmp(bytes, "Art-Net", 8) == 0
+       && !(uint8_t(bytes[8]) == 0x00 && uint8_t(bytes[9]) == 0x50))
+    {
+      const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                           std::chrono::steady_clock::now().time_since_epoch())
+                           .count();
+      listeners.dispatch(
+          std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(bytes), sz), now);
+      return;
+    }
     if(sz < int(sizeof(art_dmx_packet_header)) + 1)
       return;
 

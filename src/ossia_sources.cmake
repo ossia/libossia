@@ -98,6 +98,7 @@ set(API_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/base/parameter_data.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/base/protocol.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/base/value_callback.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/common/raw_listener.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/common/complex_type.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/common/debug.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/common/destination_qualifiers.hpp"
@@ -474,6 +475,7 @@ set(OSSIA_MIDI_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/midi/midi_stream.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/midi/detail/channel.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/midi/detail/midi_impl.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/midi_endpoint.hpp"
     )
 
 set(OSSIA_MIDI_SRCS
@@ -481,7 +483,8 @@ set(OSSIA_MIDI_SRCS
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/midi/midi_protocol.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/midi/midi_node.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/midi/midi_parameter.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/midi/midi_stream.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/midi/midi_stream.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/midi_endpoint.cpp")
 
 set(OSSIA_OSCQUERY_HEADERS
 
@@ -603,6 +606,13 @@ set(OSSIA_WIIMOTE_SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/wiimote/wiimote_parameter.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/wiimote/wiimote_protocol.cpp")
 
+set(OSSIA_LINK_HEADERS
+  "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/link_endpoint.hpp"
+)
+set(OSSIA_LINK_SRCS
+  "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/link_endpoint.cpp"
+)
+
 set(OSSIA_ARTNET_HEADERS
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/artnet/dmx_protocol_base.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/artnet/dmx_parameter.hpp"
@@ -611,6 +621,7 @@ set(OSSIA_ARTNET_HEADERS
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/artnet/e131_protocol.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/artnet/dmxusbpro_protocol.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/artnet/artnet_protocol.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/artnet_endpoint.hpp"
   )
 
 set(OSSIA_ARTNET_SRCS
@@ -620,6 +631,7 @@ set(OSSIA_ARTNET_SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/artnet/e131_protocol.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/artnet/dmxusbpro_protocol.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/ossia/protocols/artnet/artnet_protocol.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/artnet_endpoint.cpp"
 )
 
 set(OSSIA_MQTT5_HEADERS
@@ -780,6 +792,30 @@ set(OSSIA_DATAFLOW_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_device.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_engine.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_parameter.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_ring.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/host_time_filter.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/smpte.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/messages.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/mtc.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/midi_clock.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/midi_clock_engine.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/osc_commands.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/nodes.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/sysex.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/artnet_sync.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/source.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/follower.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/clock_endpoint.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/endpoint.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/hub.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/osc_endpoint.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/timecode_synchronizer.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/frame_timecode_endpoint.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/jack_endpoint.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_bridge.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_tap.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/bridged_audio_parameter.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/bridged_audio_protocol.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_protocol.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_tick.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/drwav_handle.hpp"
@@ -894,6 +930,25 @@ set(OSSIA_DATAFLOW_HEADERS
 
 set(OSSIA_DATAFLOW_SRCS
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_parameter.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_ring.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_bridge.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_tap.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/bridged_audio_parameter.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/bridged_audio_protocol.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/smpte.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/mtc.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/midi_clock.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/osc_commands.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/nodes.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/sysex.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/artnet_sync.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/follower.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/endpoint.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/hub.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/osc_endpoint.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/timecode_synchronizer.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/frame_timecode_endpoint.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/jack_endpoint.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_protocol.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_device.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_engine.cpp"

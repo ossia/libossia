@@ -925,6 +925,9 @@ struct token_request
                                                       // notes (at prev_date)
   ossia::quarter_note musical_start_last_bar{}; // Position of the last bar start in
                                                 // quarter notes (at prev_date)
+  //! Bars before the one prev_date is in; a bar a signature change cuts short
+  //! counts as one
+  int64_t musical_start_bar_index{};
   ossia::quarter_note musical_start_position{}; // Current position in quarter notes
   ossia::quarter_note musical_end_last_bar{};   // Position of the last bar start in
                                                 // quarter notes (at date)
@@ -935,7 +938,7 @@ struct token_request
 // memcpys, and it should not grow carelessly.
 static_assert(std::is_trivially_copyable_v<token_request>);
 static_assert(std::is_standard_layout_v<token_request>);
-static_assert(sizeof(token_request) == 104);
+static_assert(sizeof(token_request) == 112);
 
 inline bool operator==(const token_request& lhs, const token_request& rhs)
 {
@@ -944,6 +947,7 @@ inline bool operator==(const token_request& lhs, const token_request& rhs)
          && lhs.speed == rhs.speed && lhs.tempo == rhs.tempo
          && lhs.signature == rhs.signature
          && lhs.musical_start_last_bar == rhs.musical_start_last_bar
+         && lhs.musical_start_bar_index == rhs.musical_start_bar_index
          && lhs.musical_start_position == rhs.musical_start_position
          && lhs.musical_end_last_bar == rhs.musical_end_last_bar
          && lhs.musical_end_position == rhs.musical_end_position

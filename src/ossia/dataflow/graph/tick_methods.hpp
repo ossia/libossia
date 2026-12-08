@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <ossia/audio/audio_tick.hpp>
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/graph/graph_interface.hpp>
@@ -134,7 +135,11 @@ struct buffer_tick
     // we could run a syscall and call now() but that's a bit more costly.
     st.cur_date = seconds * 1e9;
 
-    const auto flicks = frameCount * st.samplesToModelRatio;
+    const int32_t skip
+        = std::clamp<int32_t>(st.pending_start_frame, 0, int32_t(frameCount));
+    st.pending_start_frame = 0;
+    const auto played = int64_t(frameCount) - skip;
+    const auto flicks = played * st.samplesToModelRatio;
 
     ossia::token_request tok{};
     tok.prev_date = scenar.last_date();
@@ -144,12 +149,13 @@ struct buffer_tick
       tok.prev_date = 0_tv;
 
     tok.date = tok.prev_date + flicks;
+    tok.offset = ossia::time_value{int64_t(skip * st.samplesToModelRatio)};
 
     // This is the one thing the audio callback knows for certain: the buffer
     // is frameCount samples. Everything downstream carries cuts of this span
     // rather than reconstructing them from the flick-quantised model dates.
-    tok.start_sample = 0;
-    tok.length_sample = int32_t(frameCount);
+    tok.start_sample = skip;
+    tok.length_sample = int32_t(played);
 
     // Notify the current transport state
     if(transport.allocated())
