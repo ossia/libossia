@@ -148,6 +148,7 @@ private:
   void query_stop();
 
   void on_nodeRenamed(const ossia::net::node_base& n, std::string oldname);
+  void listen_again(const std::string& path);
 
   void start_http();
 

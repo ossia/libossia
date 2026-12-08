@@ -498,6 +498,17 @@ void oscquery_mirror_protocol::set_device(net::device_base& dev)
       });
 }
 
+// A node comes back where one was removed, and this client still follows
+// what was there (the node stayed, as a zombie): the server forgot who
+// listened when the node went. Ask again.
+void oscquery_mirror_protocol::listen_again(const std::string& path)
+{
+  if(!m_hasWS)
+    return;
+  for(const auto& address : m_listening.keys_at_or_under(path))
+    ws_send_message(json_writer::listen(address));
+}
+
 void oscquery_mirror_protocol::run_commands()
 {
   bool ok = false;
@@ -831,6 +842,7 @@ bool oscquery_mirror_protocol::on_WSMessage(
               m_functionQueue.enqueue(
                   [this, f = std::move(full_path), doc = std::move(data)] {
                 json_parser::parse_path_added(m_device->get_root_node(), f, *doc);
+                listen_again(f);
               });
             }
           }
