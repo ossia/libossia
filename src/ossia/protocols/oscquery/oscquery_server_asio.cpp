@@ -431,8 +431,16 @@ void oscquery_server_protocol_base::stop()
       auto it = m_clients.begin();
       while(it != m_clients.end())
       {
-        auto con = m_websocketServer->impl().get_con_from_hdl((*it)->connection);
-        con->close(websocketpp::close::status::going_away, "Server shutdown");
+        // A client whose connection is already gone is removed all the same:
+        // none must remain once the WebSocket server is reset below
+        try
+        {
+          auto con = m_websocketServer->impl().get_con_from_hdl((*it)->connection);
+          con->close(websocketpp::close::status::going_away, "Server shutdown");
+        }
+        catch(...)
+        {
+        }
         it = m_clients.erase(it);
       }
       m_clientCount = 0;
