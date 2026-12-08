@@ -73,6 +73,15 @@ oscquery_server_protocol_base::oscquery_server_protocol_base(
       [&](connection_handler hdl) { on_connectionOpen(hdl); });
   m_websocketServer->set_close_handler(
       [&](connection_handler hdl) { on_connectionClosed(hdl); });
+  m_websocketServer->set_pong_handler([this](connection_handler hdl, std::string payload) {
+    // A client that started streaming has read what its WebSocket held then
+    if(payload != ossia::oscquery::json_query_answerer::stream_ping)
+      return;
+    lock_t lock(m_clientsMutex);
+    for(auto& client : m_clients)
+      if(*client == hdl)
+        client->osc_ready = true;
+  });
   m_websocketServer->set_message_handler(
       [&](const connection_handler& hdl, websocketpp::frame::opcode::value op,
           const std::string& str) {
@@ -152,7 +161,7 @@ bool oscquery_server_protocol_base::write_impl(std::string_view data, bool criti
     for(auto& client_p : m_clients)
     {
       auto& client = *client_p;
-      if(client.osc_socket)
+      if(client.streams())
       {
         client.osc_socket->write(data.data(), data.size());
       }
@@ -195,7 +204,7 @@ bool oscquery_server_protocol_base::push_impl(const T& addr, const ossia::value&
       for(auto& client_p : m_clients)
       {
         auto& client = *client_p;
-        if(client.osc_socket)
+        if(client.streams())
         {
           if(m_logger.outbound_logger)
           {
@@ -302,7 +311,7 @@ bool oscquery_server_protocol_base::echo_incoming_message(
       auto& client = *client_p;
       if(not_this_protocol || !is_same(client, id))
       {
-        if(client.osc_socket)
+        if(client.streams())
         {
           if(m_logger.outbound_logger)
           {

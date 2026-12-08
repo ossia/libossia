@@ -78,6 +78,12 @@ public:
   }
 
   template <typename Handler>
+  void set_pong_handler(Handler h)
+  {
+    m_server->set_pong_handler(h);
+  }
+
+  template <typename Handler>
   void set_close_handler(Handler h)
   {
     m_server->set_close_handler(h);
@@ -295,6 +301,18 @@ public:
   {
     auto con = m_server->get_con_from_hdl(hdl);
     con->send(message.data(), message.size(), websocketpp::frame::opcode::binary);
+  }
+
+  //! Sends a ping behind what waits to be written to that connection; false
+  //! if it could not be sent
+  bool ping(connection_handler hdl, const std::string& payload)
+  {
+    websocketpp::lib::error_code ec;
+    auto con = m_server->get_con_from_hdl(hdl, ec);
+    if(!con || ec)
+      return false;
+    con->ping(payload, ec);
+    return !ec;
   }
 
   server_t& impl() { return *m_server; }
