@@ -828,6 +828,9 @@ void oscquery_server_protocol::stop()
 {
   try
   {
+    // No message of a client is applied once the server is stopped: this
+    // waits for one being applied on the thread of the context
+    m_oscServer->stop_receiving();
     m_oscServer->close();
   }
   catch(...)
