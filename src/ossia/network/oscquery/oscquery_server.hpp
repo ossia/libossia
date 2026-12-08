@@ -156,6 +156,7 @@ private:
   // The local ports
   uint16_t m_oscPort{};
   uint16_t m_wsPort{};
+  bool m_wsListens{};
 
   bool m_echo{};
   bool m_disableZeroconf{};

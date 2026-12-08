@@ -382,9 +382,9 @@ void oscquery_server_protocol_base::set_device(net::device_base& dev)
     old.on_node_created.disconnect<&oscquery_server_protocol_base::on_nodeCreated>(this);
     old.on_node_removing.disconnect<&oscquery_server_protocol_base::on_nodeRemoved>(
         this);
-    dev.on_parameter_created
+    old.on_parameter_created
         .disconnect<&oscquery_server_protocol_base::on_parameterChanged>(this);
-    dev.on_parameter_removing
+    old.on_parameter_removing
         .disconnect<&oscquery_server_protocol_base::on_parameterChanged>(this);
     old.on_attribute_modified
         .disconnect<&oscquery_server_protocol_base::on_attributeChanged>(this);
@@ -417,7 +417,12 @@ void oscquery_server_protocol_base::set_device(net::device_base& dev)
           observe(p, true);
       });
 
-  m_websocketServer->listen(m_wsPort);
+  // A server given another device listens already
+  if(!m_wsListens)
+  {
+    m_websocketServer->listen(m_wsPort);
+    m_wsListens = true;
+  }
 }
 
 void oscquery_server_protocol_base::stop()
@@ -799,8 +804,12 @@ oscquery_server_protocol::oscquery_server_protocol(
 
 void oscquery_server_protocol::set_device(ossia::net::device_base& dev)
 {
+  const bool receives = m_device != nullptr;
   oscquery_server_protocol_base::set_device(dev);
 
+  // A server given another device receives already
+  if(receives)
+    return;
   m_oscServer->open();
   m_oscServer->receive(
       [this](const char* data, std::size_t sz) { process_raw_osc_data(data, sz); });
