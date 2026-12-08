@@ -43,6 +43,20 @@ struct http_error
   }
 };
 
+// The answer to /?HOST_INFO: every member of it is optional, so nothing in it
+// tells it from another answer
+struct http_host_info_answer
+{
+  static constexpr auto reserve_expect = 4096;
+  oscquery_mirror_protocol& self;
+
+  template <typename T, typename S>
+  void operator()(T& req, const S& str)
+  {
+    self.on_host_info_answer(str);
+  }
+};
+
 using http_request = ossia::net::http_get_request<http_answer, http_error>;
 
 struct http_client_context
@@ -629,7 +643,14 @@ void oscquery_mirror_protocol::init()
     }
   }
 
-  http_send_message("/?HOST_INFO=1");
+  {
+    // As the proposal asks it: without a value
+    using request = ossia::net::http_get_request<http_host_info_answer, http_error>;
+    auto hrq = std::make_shared<request>(
+        http_host_info_answer{*this}, http_error{}, m_http->context, m_httpHost,
+        "/?HOST_INFO");
+    hrq->resolve(m_httpHost, m_queryPort);
+  }
   m_oscServer->run();
 }
 
@@ -690,6 +711,57 @@ std::string to_ip(std::string uri)
   return uri;
 }
 
+void oscquery_mirror_protocol::on_host_info_answer(const std::string& message)
+{
+  try
+  {
+    auto data = json_parser::parse(message);
+    if(data->IsObject())
+      on_host_info(*data);
+    if(m_logger.inbound_logger)
+      m_logger.inbound_logger->info("HOST_INFO: {}", message);
+  }
+  catch(std::exception& e)
+  {
+    if(m_logger.inbound_logger)
+      m_logger.inbound_logger->warn("Error while parsing: {} ==> {}", e.what(), message);
+  }
+}
+
+void oscquery_mirror_protocol::on_host_info(const rapidjson::Value& data)
+{
+  // TODO oscquery_mirror should actually take a host_info
+  // as argument - or we should provide a factory function.
+  // The ip of the OSC server on the server
+  auto info = json_parser::parse_host_info(data);
+  {
+    std::lock_guard lock{m_host_info_mutex};
+    m_host_info = std::move(info);
+    if(!m_host_info.osc_ip)
+      m_host_info.osc_ip = m_queryHost;
+    if(!m_host_info.osc_port)
+      m_host_info.osc_port = std::stoi(m_queryPort);
+  }
+  // A server that names no OSC_TRANSPORT takes OSC over UDP, the default of
+  // the proposal
+  if(m_host_info.osc_transport.value_or(host_info::UDP) == host_info::UDP)
+  {
+    m_oscSender = std::make_unique<osc::sender<oscquery::osc_outbound_visitor>>(
+        m_logger, to_ip(*m_host_info.osc_ip), *m_host_info.osc_port);
+
+    // Send to the server the local receiver port
+    if(m_host_info.extensions["OSC_STREAMING"])
+    {
+      ws_send_message(json_writer::start_osc_streaming(
+          m_oscServer->port(), m_oscSender->localPort()));
+    }
+  }
+  else
+  {
+    // TODO
+  }
+}
+
 bool oscquery_mirror_protocol::on_WSMessage(
     oscquery_mirror_protocol::connection_handler, const std::string& message)
 {
@@ -715,35 +787,7 @@ bool oscquery_mirror_protocol::on_WSMessage(
       switch(json_parser::message_type(*data))
       {
         case message_type::HostInfo: {
-          // TODO oscquery_mirror should actually take a host_info
-          // as argument - or we should provide a factory function.
-          // The ip of the OSC server on the server
-          auto info = json_parser::parse_host_info(*data);
-          {
-            std::lock_guard lock{m_host_info_mutex};
-            m_host_info = std::move(info);
-            if(!m_host_info.osc_ip)
-              m_host_info.osc_ip = m_queryHost;
-            if(!m_host_info.osc_port)
-              m_host_info.osc_port = std::stoi(m_queryPort);
-          }
-          if(m_host_info.osc_transport == host_info::UDP)
-          {
-            m_oscSender = std::make_unique<osc::sender<oscquery::osc_outbound_visitor>>(
-                m_logger, to_ip(*m_host_info.osc_ip), *m_host_info.osc_port);
-
-            // Send to the server the local receiver port
-            if(m_host_info.extensions["OSC_STREAMING"])
-            {
-              ws_send_message(json_writer::start_osc_streaming(
-                  m_oscServer->port(), m_oscSender->localPort()));
-            }
-          }
-          else
-          {
-            // TODO
-          }
-
+          on_host_info(*data);
           break;
         }
         case message_type::Namespace: {
