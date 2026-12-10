@@ -344,6 +344,39 @@ struct geometry
     void* sampler_handle{};
   };
   ossia::small_vector<auxiliary_texture, 2> auxiliary_textures;
+  // An acceleration structure for ray tracing that travels with the geometry.
+  // Not a buffer and not a texture: `handle` points at an object of the
+  // renderer that built it, which stays where it is while the structure
+  // behind it is rebuilt or replaced, so that a new structure does not make
+  // this a new geometry.
+  struct auxiliary_acceleration_structure
+  {
+    std::string name;  // Shader-visible name (e.g. "scene_tlas")
+    // Which consumers the structure was built for: what a consumer's hit
+    // shaders are, hence which shader each instance runs, is part of the
+    // structure. 0: any consumer may use it.
+    uint64_t profile{};
+    std::shared_ptr<void> handle;
+  };
+  ossia::small_vector<auxiliary_acceleration_structure, 1>
+      auxiliary_acceleration_structures;
+  // The structure called `name` built for `profile`, else one built for any
+  // consumer. A `profile` of 0 asks for any structure of that name.
+  const auxiliary_acceleration_structure* find_auxiliary_acceleration_structure(
+      std::string_view name, uint64_t profile = 0) const noexcept
+  {
+    const auxiliary_acceleration_structure* any = nullptr;
+    for(auto& a : auxiliary_acceleration_structures)
+    {
+      if(a.name != name)
+        continue;
+      if(a.profile == profile)
+        return &a;
+      if(!any && (profile == 0 || a.profile == 0))
+        any = &a;
+    }
+    return any;
+  }
   const auxiliary_buffer* find_auxiliary(std::string_view name) const noexcept
   {
     for(auto& a : auxiliary)
@@ -1183,19 +1216,39 @@ struct point_cloud_component
 };
 using point_cloud_component_ptr = std::shared_ptr<const point_cloud_component>;
 
-struct volume_channel
+// One sparse grid of a volume, as a NanoVDB grid: `data` holds the bytes of a
+// nanovdb::GridData followed by its tree, which is what a shader walks with
+// PNanoVDB.h. Nothing here gives a grid a role: a consumer finds the grids it
+// reads by their name.
+struct volume_grid
 {
+  std::string name; // As in the file: "density", "temperature", "v"...
   buffer_resource_ptr data;
-  enum class type : uint8_t { scalar_float, vector_float, scalar_half } data_type{};
+
+  enum class value_type : uint8_t { scalar_float, vector_float } type{};
+  enum class grid_class : uint8_t { unknown, level_set, fog_volume, staggered } cls{};
+
+  // Inclusive bounds of the active voxels, in the index space of this grid.
+  int32_t index_min[3]{};
+  int32_t index_max[3]{-1, -1, -1};
+
+  // Index space of this grid to the space of the node holding the volume,
+  // column-major. The grids of a volume do not always share one: a
+  // temperature can have half the resolution of its density.
+  float index_to_local[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 };
 
+// A volume: the grids of one file or one simulation (density, temperature,
+// velocity, anything else), each with its own transform.
 struct volume_component
 {
-  ossia::small_vector<volume_channel, 4> channels;
-  buffer_resource_ptr active_voxel_indices;
+  ossia::small_vector<volume_grid, 4> grids;
 
-  uint32_t resolution[3]{};
-  float voxel_size{0.1f};
+  // The transform of the first grid: index space to the space of the node
+  // holding the component, column-major.
+  float index_to_local[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+
+  // Bounds of all the grids, in the space of the node.
   float bounds_min[3]{};
   float bounds_max[3]{};
 
@@ -1213,6 +1266,13 @@ struct instance_component
   buffer_resource_ptr instance_custom;      // Optional per-instance application data
 
   uint32_t instance_count{};
+
+  // By how much the instance transforms multiply the prototype's surface
+  // areas, as far as the producer knows without reading the transforms back
+  // (they may only exist on the GPU): |det|^(2/3) of the linear part common
+  // to all of them. 1 when unknown. Used to weigh the group against other
+  // light emitters; a wrong value changes sampling noise, not the result.
+  float area_scale{1.f};
 
   enum class transform_format : uint8_t
   {
