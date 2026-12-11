@@ -190,6 +190,15 @@ public:
     start_accept(ec);
   }
 
+  //! The port the server listens on, once listen() returned: the one the
+  //! system chose if it was given 0. 0 if it does not listen.
+  uint16_t local_port() const
+  {
+    boost::system::error_code ec;
+    const auto endpoint = m_server->get_local_endpoint(ec);
+    return ec ? 0 : endpoint.port();
+  }
+
   void start_accept(boost::system::error_code& ec)
   {
     ec = boost::system::error_code();
