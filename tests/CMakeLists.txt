@@ -297,6 +297,7 @@ if(OSSIA_PROTOCOL_OSCQUERY)
   ossia_add_test(WebSocketServerBeastTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/WebSocketServerBeastTest.cpp")
   ossia_add_test(WebSocketServerBeastCloseTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/WebSocketServerBeastCloseTest.cpp")
   ossia_add_test(OSCQueryServerBeastTest  "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSCQueryServerBeastTest.cpp")
+  ossia_add_test(OSCQueryPortZeroTest     "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSCQueryPortZeroTest.cpp")
   ossia_add_test(OSCQueryRename "Network/OSCQuery_rename.cpp")
 endif()
 
