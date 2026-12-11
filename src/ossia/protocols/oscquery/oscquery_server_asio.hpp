@@ -80,6 +80,8 @@ public:
   void stop() override;
   ossia::net::device_base& get_device() const noexcept { return *m_device; }
 
+  //! The port of the WebSocket and HTTP server: once it listens, the one the
+  //! system chose if it was given 0
   int get_ws_port() const noexcept { return m_wsPort; }
 
   bool force_ws() const noexcept { return m_forceWS.load(std::memory_order_relaxed); }
@@ -167,8 +169,9 @@ protected:
   // To lock m_clients
   mutex_t m_clientsMutex;
 
-  // The local ports
-  uint16_t m_wsPort{};
+  // The local ports. Atomic: set_device writes the port the server listens on,
+  // the thread of the context reads it for HOST_INFO
+  std::atomic<uint16_t> m_wsPort{};
 
   // Will only send changes through WS
   std::atomic_bool m_forceWS{};
@@ -189,6 +192,8 @@ public:
   void update_zeroconf();
   void set_device(net::device_base& dev) override;
   void stop() override;
+  //! The OSC (UDP) port: once the server has a device, the one the system
+  //! chose if it was given 0
   int get_osc_port() const noexcept { return m_oscPort; }
 
 private:

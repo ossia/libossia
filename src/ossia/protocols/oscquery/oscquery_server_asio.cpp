@@ -409,8 +409,6 @@ void oscquery_server_protocol_base::set_device(net::device_base& dev)
       this);
   dev.on_node_renamed.connect<&oscquery_server_protocol_base::on_nodeRenamed>(this);
 
-  update_zeroconf();
-
   ossia::net::visit_parameters(
       dev.get_root_node(), [&](ossia::net::node_base& n, ossia::net::parameter_base& p) {
         if(p.callback_count() > 0)
@@ -418,6 +416,12 @@ void oscquery_server_protocol_base::set_device(net::device_base& dev)
       });
 
   m_websocketServer->listen(m_wsPort);
+
+  // Given 0, the system chose the port: HOST_INFO and the announcement, made
+  // once the server listens, give that one
+  if(const auto port = m_websocketServer->local_port())
+    m_wsPort = port;
+  update_zeroconf();
 }
 
 void oscquery_server_protocol_base::stop()
@@ -733,7 +737,7 @@ void oscquery_server_protocol_base::update_zeroconf()
   try
   {
     m_zeroconfServerWS = net::make_zeroconf_server(
-        get_device().get_name(), "_oscjson._tcp", "", m_wsPort, 0);
+        get_device().get_name(), "_oscjson._tcp", "", get_ws_port(), 0);
   }
   catch(const std::exception& e)
   {
@@ -799,9 +803,17 @@ oscquery_server_protocol::oscquery_server_protocol(
 
 void oscquery_server_protocol::set_device(ossia::net::device_base& dev)
 {
+  // Bound before the WebSocket server listens: HOST_INFO, served from then on,
+  // gives the OSC port the system chose if it was given 0
+  m_oscServer->open();
+  if(const auto port = m_oscServer->local_port())
+  {
+    m_oscPort = port;
+    ossia::get<ossia::net::udp_server_configuration>(m_oscConf[0]).port = port;
+  }
+
   oscquery_server_protocol_base::set_device(dev);
 
-  m_oscServer->open();
   m_oscServer->receive(
       [this](const char* data, std::size_t sz) { process_raw_osc_data(data, sz); });
 }
