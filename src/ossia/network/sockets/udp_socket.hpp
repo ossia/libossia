@@ -43,6 +43,17 @@ public:
   ~udp_receive_socket() = default;
 
   void assign(int sock) { m_socket.assign(boost::asio::ip::udp::v4(), sock); }
+
+  //! The port the socket is bound to, once open() returned: the one the
+  //! system chose if it was given 0. 0 if there is none. Not read from
+  //! m_endpoint, which receive() overwrites with the sender of each datagram.
+  uint16_t local_port() const
+  {
+    boost::system::error_code ec;
+    const auto endpoint = m_socket.local_endpoint(ec);
+    return ec ? 0 : endpoint.port();
+  }
+
   void open()
   {
 #if defined(__EMSCRIPTEN__)
