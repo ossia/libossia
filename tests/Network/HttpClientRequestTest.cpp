@@ -583,6 +583,36 @@ TEST_CASE("http_client_no_content_length", "http_client_no_content_length")
   srv.stop();
 }
 
+// ---- Chunked transfer encoding ----
+
+TEST_CASE("http_client_chunked", "http_client_chunked")
+{
+  // A server that streams its reply (an OSCQuery server that does not know
+  // the size of its tree in advance): the body comes in chunks, each with its
+  // size in hexadecimal, and the client must give the body alone
+  http_test_server srv;
+  srv.response
+      = "HTTP/1.1 200 OK\r\n"
+        "Content-Type: application/json\r\n"
+        "Transfer-Encoding: chunked\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+        "e\r\n"
+        "{\"FULL_PATH\":\"\r\n"
+        "1c\r\n"
+        "/\",\"CONTENTS\":{},\"ACCESS\":0}\r\n"
+        "0\r\n"
+        "\r\n";
+  srv.start();
+
+  auto res = do_request(srv, "GET", "/");
+
+  REQUIRE(res.got_response);
+  REQUIRE(res.status == 200);
+  REQUIRE(res.body == R"({"FULL_PATH":"/","CONTENTS":{},"ACCESS":0})");
+  srv.stop();
+}
+
 // ---- Connection refused ----
 
 TEST_CASE("http_client_connection_refused", "http_client_connection_refused")
