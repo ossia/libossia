@@ -2,6 +2,7 @@
 
 #include "audio_protocol.hpp"
 
+#include <ossia/dataflow/data.hpp>
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/telemetry.hpp>
 #include <ossia/detail/math.hpp>
@@ -9,7 +10,7 @@
 #include <ossia/math/safe_math.hpp>
 #include <ossia/network/common/complex_type.hpp>
 
-#include <utility>
+#include <algorithm>
 
 namespace ossia
 {
@@ -89,6 +90,17 @@ void audio_parameter::push_value(const audio_port& port)
     }
   }
 }
+
+void audio_parameter::read_tick(
+    audio_vector& res, const audio_port* written, bool) const
+{
+  if(written)
+    ossia::mix(written->get(), res);
+  else
+    clone_value(res);
+}
+
+void audio_parameter::push_feedback(const audio_port&) { }
 
 void audio_parameter::pull_value() { }
 
@@ -174,8 +186,8 @@ net::parameter_base& audio_parameter::set_bounding(bounding_mode)
 virtual_audio_parameter::virtual_audio_parameter(int num_channels, net::node_base& n)
     : audio_parameter{n}
 {
-  set_channels(num_channels);
   auto& proto = static_cast<ossia::audio_protocol&>(n.get_device().get_protocol());
+  set_channels(num_channels);
   proto.register_parameter(*this);
 }
 
@@ -183,45 +195,180 @@ auto virtual_audio_parameter::make_channels(int num_channels) const -> channels
 {
   auto& proto
       = static_cast<ossia::audio_protocol&>(get_node().get_device().get_protocol());
-  const std::size_t n = std::max(num_channels, 0);
+  return allocate_channels(std::max(num_channels, 0), proto.max_frames());
+}
+
+auto virtual_audio_parameter::allocate_channels(std::size_t n, std::size_t max_frames)
+    -> channels
+{
   channels c;
+  c.max_frames = max_frames;
   c.data.resize(n);
-  // Always on the heap: swapping inline storage with it would allocate, on the
-  // audio thread.
-  c.spans.reserve(std::max(n, inline_channels + 1));
-  for(auto& d : c.data)
+  c.inputs.resize(n);
+  c.feedback.resize(n);
+  c.spans.reserve(n);
+  for(std::size_t i = 0; i < n; i++)
   {
-    d.resize(proto.max_frames());
-    c.spans.push_back(d);
+    c.data[i].resize(max_frames);
+    c.inputs[i].resize(max_frames);
+    c.feedback[i].resize(2 * max_frames);
+    c.spans.push_back(c.data[i]);
   }
   return c;
 }
 
+void virtual_audio_parameter::set_channels(int num_channels)
+{
+  auto c = make_channels(num_channels);
+  swap_channels(c);
+}
+
+void virtual_audio_parameter::begin_tick(std::size_t frames)
+{
+  if(frames > m_max_frames)
+  {
+    [[unlikely]];
+    // The engine did not announce ticks this long.
+    auto c = allocate_channels(m_audio_data.size(), frames);
+    swap_channels(c);
+  }
+  m_tick_frames = frames;
+  m_offset = 0;
+  m_written = false;
+
+  const std::size_t N = m_audio_data.size();
+  for(std::size_t c = 0; c < N; c++)
+    audio[c] = {m_audio_data[c].data(), frames};
+
+  const std::size_t ring = 2 * m_max_frames;
+  const std::size_t first = std::min(frames, ring - m_feedback_pos);
+  for(auto& f : m_feedback)
+  {
+    std::fill_n(f.begin() + m_feedback_pos, first, 0.f);
+    std::fill_n(f.begin(), frames - first, 0.f);
+  }
+}
+
+void virtual_audio_parameter::end_tick() noexcept
+{
+  m_feedback_pos = (m_feedback_pos + m_tick_frames) % (2 * m_max_frames);
+  m_tick_frames = 0;
+}
+
 void virtual_audio_parameter::push_value(const audio_port& port)
 {
-  const double g = gain();
-  auto min_chan = std::min(port.channels(), (std::size_t)audio.size());
-  for(std::size_t chan = 0; chan < min_chan; chan++)
+  if(!m_written)
   {
-    auto& src = port.channel(chan);
-    auto& dst = audio[chan];
-    const auto N = std::min(src.size(), (std::size_t)dst.size());
-    for(std::size_t i = 0; i < N; i++)
-    {
-      // Important: here we must not mix
-      dst[i] = float(src[i] * g);
-    }
+    for(auto& chan : m_audio_data)
+      std::fill_n(chan.begin(), m_tick_frames, 0.f);
+    m_written = true;
   }
 
-  if(auto m = meter.load(std::memory_order_acquire))
+  const float g = gain();
+  const std::size_t chans = std::min(port.channels(), std::size_t(audio.size()));
+  for(std::size_t c = 0; c < chans; c++)
   {
-    // Only what was written now: the rest is from earlier buffers.
-    constexpr auto max = ossia::telemetry::max_meter_channels;
-    ossia::static_vector<std::span<const float>, max> written;
-    for(std::size_t chan = 0, n = std::min(min_chan, max); chan < n; chan++)
-      written.push_back(
-          audio[chan].first(std::min(port.channel(chan).size(), audio[chan].size())));
-    m->pending.accumulate(std::span{std::as_const(written)});
+    const auto& src = port.channel(c);
+    auto& dst = audio[c];
+    const std::size_t N = std::min(src.size(), dst.size());
+    for(std::size_t i = 0; i < N; i++)
+      dst[i] += float(src[i] * g);
+  }
+}
+
+namespace
+{
+//! Calls f(i, pos, n) for the parts of N samples of a ring from `from` on: the
+//! samples from i are at pos.
+template <typename F>
+void for_ring(std::size_t from, std::size_t N, std::size_t ring, F&& f)
+{
+  from %= ring;
+  const std::size_t first = std::min(N, ring - from);
+  f(std::size_t(0), from, first);
+  if(first < N)
+    f(first, std::size_t(0), N - first);
+}
+}
+
+void virtual_audio_parameter::push_feedback(const audio_port& port)
+{
+  const float g = gain();
+  const std::size_t ring = 2 * m_max_frames;
+  const std::size_t from = m_feedback_pos + m_offset;
+  const std::size_t chans = std::min(port.channels(), m_feedback.size());
+  for(std::size_t c = 0; c < chans; c++)
+  {
+    const auto& src = port.channel(c);
+    auto& dst = m_feedback[c];
+    const std::size_t N = std::min(src.size(), m_tick_frames - m_offset);
+    for_ring(from, N, ring, [&](std::size_t i, std::size_t pos, std::size_t n) {
+      for(std::size_t k = 0; k < n; k++)
+        dst[pos + k] += float(src[i + k] * g);
+    });
+  }
+}
+
+void virtual_audio_parameter::read_tick(
+    audio_vector& res, const audio_port* written, bool feedback) const
+{
+  const std::size_t chans = m_audio_data.size();
+  const std::size_t N = m_tick_frames - m_offset;
+  if(res.size() < chans)
+  {
+    const std::size_t had = res.size();
+    ossia::audio_buffer_pool::set_channels(res, chans);
+    for(std::size_t c = had; c < res.size(); c++)
+      res[c].clear();
+  }
+
+  const double g = gain();
+  const std::size_t ring = 2 * m_max_frames;
+  const std::size_t now = m_feedback_pos + m_offset;
+  const std::size_t from = now + m_max_frames;
+  for(std::size_t c = 0; c < chans; c++)
+  {
+    auto& dst = res[c];
+    if(dst.size() < N)
+      dst.resize(N);
+
+    if(!input_mapping.empty())
+    {
+      const float* src = m_inputs[c].data() + m_offset;
+      for(std::size_t i = 0; i < N; i++)
+        dst[i] += src[i];
+    }
+
+    if(written)
+    {
+      if(c < written->channels())
+      {
+        const auto& src = written->channel(c);
+        const std::size_t n = std::min(N, src.size());
+        for(std::size_t i = 0; i < n; i++)
+          dst[i] += src[i] * g;
+      }
+    }
+    else if(m_written)
+    {
+      for(std::size_t i = 0; i < N; i++)
+        dst[i] += audio[c][i];
+    }
+
+    if(feedback)
+    {
+      // Each writer of a loop is heard one buffer later: what those that ran
+      // before this reader sent in this tick is not heard twice.
+      const auto& fb = m_feedback[c];
+      for_ring(from, N, ring, [&](std::size_t i, std::size_t pos, std::size_t n) {
+        for(std::size_t k = 0; k < n; k++)
+          dst[i + k] += fb[pos + k];
+      });
+      for_ring(now, N, ring, [&](std::size_t i, std::size_t pos, std::size_t n) {
+        for(std::size_t k = 0; k < n; k++)
+          dst[i + k] -= fb[pos + k];
+      });
+    }
   }
 }
 

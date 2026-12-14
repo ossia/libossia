@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include <ossia/audio/audio_parameter.hpp>
 #include <ossia/dataflow/bench_state.hpp>
 #include <ossia/dataflow/graph/graph_interface.hpp>
 #include <ossia/dataflow/graph/graph_utils.hpp>
@@ -14,6 +15,7 @@
 #include <ossia-config.hpp>
 
 #include <algorithm>
+#include <functional>
 #include <span>
 
 // #define OSSIA_GRAPH_DEBUG
@@ -47,6 +49,18 @@ public:
 
   void sort_all_nodes(const graph_t& gr)
   {
+    sort_all_nodes(gr, [&] {
+      auto view = boost::filtered_graph{gr, no_delay_edges{&gr}};
+      custom_topological_sort<graph_t>(
+          view, std::back_inserter(m_topo_order_cache), m_color_map_cache,
+          m_stack_cache);
+    });
+  }
+
+  //! `sort` fills m_topo_order_cache.
+  template <typename F>
+  void sort_all_nodes(const graph_t& gr, F&& sort)
+  {
     try
     {
       // Get a total order on nodes
@@ -57,10 +71,7 @@ public:
       // TODO this should be doable with a single vector
       m_topo_order_cache.clear();
       m_topo_order_cache.reserve(m_nodes.size());
-      auto view = boost::filtered_graph{gr, no_delay_edges{&gr}};
-      custom_topological_sort<graph_t>(
-          view, std::back_inserter(m_topo_order_cache), m_color_map_cache,
-          m_stack_cache);
+      sort();
 
       // First put the ones without any I/O (most likely states)
       for(auto vtx : m_topo_order_cache)
@@ -111,11 +122,14 @@ public:
   {
     try
     {
-      if(m_dirty)
+      // The buses that an address leads to can change while the graph does not.
+      const auto buses = e.audio_buses_revision();
+      if(m_dirty || buses != m_buses_revision)
       {
         update_fun(*this, e.exec_devices());
         m_enabled_cache.clear();
         m_dirty = false;
+        m_buses_revision = buses;
       }
 
       // Filter disabled nodes (through strict relationships).
@@ -178,30 +192,346 @@ public:
   //! How many nodes at the start of m_all_nodes have no ports.
   std::size_t m_nodes_without_ports{};
 
+  std::vector<graph_vertex_t> m_topo_order_cache;
+
 protected:
   void print(std::ostream& stream) override { print_graph(m_graph, stream); }
 
 private:
   node_flat_set m_enabled_cache;
   node_flat_set m_disabled_cache;
-  std::vector<graph_vertex_t> m_topo_order_cache;
+  uint64_t m_buses_revision{};
 
   friend class ::DataflowTest;
 };
 
+//! That a node runs after another one without a cable between them.
+struct node_dependency
+{
+  graph_vertex_t after{};
+  graph_vertex_t before{};
+  //! The next one of the same node, in the list they are in.
+  int next{-1};
+};
+
+//! Orders the nodes that write to a bus of the audio device before those that
+//! read it, as a cable would. Where that would close a loop, the ports are
+//! marked: the loop goes through the feedback of the bus.
+struct bus_order
+{
+  //! A graph is sorted on the audio thread when it changes.
+  void reserve([[maybe_unused]] std::size_t n)
+  {
+#if defined(OSSIA_PROTOCOL_AUDIO) && !defined(OSSIA_FREESTANDING)
+    m_readers.reserve(n);
+    m_writers.reserve(n);
+    m_vertices.reserve(n);
+    m_seen.reserve(n);
+    m_lists.reserve(n);
+    m_stack.reserve(n);
+    m_positions.reserve(n);
+    m_dependencies.reserve(4 * n);
+#endif
+  }
+
+  [[nodiscard]] std::span<const node_dependency> dependencies() const noexcept
+  {
+#if defined(OSSIA_PROTOCOL_AUDIO)
+    return m_dependencies;
+#else
+    return {};
+#endif
+  }
+
+  //! Finds the dependencies. They are kept beside the graph, whose edges stay
+  //! as they are.
+  template <typename Graph_T, typename DevicesT>
+  void update(Graph_T& g, const DevicesT& devices)
+  {
+#if defined(OSSIA_PROTOCOL_AUDIO)
+    const ossia::graph_t& graph = g.m_graph;
+    find_users(graph, devices);
+    m_dependencies.clear();
+    m_lists.assign(boost::num_vertices(graph), {});
+    for(const auto& w : m_writers)
+    {
+      const auto rs = readers(w.bus);
+      if(rs.empty())
+        continue;
+      // The dependencies added for a writer lead to it: what it runs after does
+      // not change until the next one.
+      visit_dependencies(w.vertex, graph);
+      for(const auto& r : rs)
+      {
+        if(m_seen[r.vertex])
+          mark_feedback(r, w);
+        else
+          add(r.vertex, w.vertex);
+      }
+    }
+#endif
+  }
+
+  //! For the schedulings that order the nodes by all their addresses: marks the
+  //! ports of the loops that are left in `order`.
+  template <typename DevicesT>
+  void mark_loops(
+      [[maybe_unused]] const ossia::graph_t& graph,
+      [[maybe_unused]] const DevicesT& devices,
+      [[maybe_unused]] std::span<const graph_vertex_t> order)
+  {
+#if defined(OSSIA_PROTOCOL_AUDIO)
+    find_users(graph, devices);
+    m_positions.assign(boost::num_vertices(graph), 0);
+    for(std::size_t i = 0; i < order.size(); i++)
+      m_positions[order[i]] = i;
+    for(const auto& w : m_writers)
+      for(const auto& r : readers(w.bus))
+        if(m_positions[r.vertex] <= m_positions[w.vertex])
+          mark_feedback(r, w);
+#endif
+  }
+
+  //! Appends the vertices of the graph to `order`, each after those it depends
+  //! on.
+  void sort(
+      [[maybe_unused]] const ossia::graph_t& graph,
+      [[maybe_unused]] std::vector<graph_vertex_t>& order)
+  {
+#if defined(OSSIA_PROTOCOL_AUDIO)
+    enum : char
+    {
+      unseen,
+      open,
+      done
+    };
+    const std::size_t count = boost::num_vertices(graph);
+    m_seen.assign(count, unseen);
+    m_stack.clear();
+    const auto enter = [&](graph_vertex_t v) {
+      m_seen[v] = open;
+      m_stack.push_back({v, 0, m_lists[v].first});
+    };
+    for(graph_vertex_t root = 0; root < count; root++)
+    {
+      if(m_seen[root] != unseen)
+        continue;
+      enter(root);
+      while(!m_stack.empty())
+      {
+        auto& cur = m_stack.back();
+        const auto& edges = graph.out_edge_list(cur.vertex);
+        graph_vertex_t next{};
+        if(cur.edge < edges.size())
+        {
+          const auto& e = edges[cur.edge++];
+          if(e.get_property()->delayed())
+            continue;
+          next = e.get_target();
+        }
+        else if(cur.dependency >= 0)
+        {
+          const auto& d = m_dependencies[cur.dependency];
+          cur.dependency = d.next;
+          next = d.before;
+        }
+        else
+        {
+          m_seen[cur.vertex] = done;
+          order.push_back(cur.vertex);
+          m_stack.pop_back();
+          continue;
+        }
+
+        if(m_seen[next] == unseen)
+          enter(next);
+        else if(m_seen[next] == open)
+          throw boost::not_a_dag{};
+      }
+    }
+#endif
+  }
+
+private:
+#if defined(OSSIA_PROTOCOL_AUDIO)
+  template <typename Port>
+  struct user
+  {
+    ossia::virtual_audio_parameter* bus{};
+    graph_vertex_t vertex{};
+    Port* port{};
+  };
+  struct dependency_list
+  {
+    int first{-1};
+    int last{-1};
+  };
+  struct visit
+  {
+    graph_vertex_t vertex{};
+    std::size_t edge{};
+    int dependency{};
+  };
+
+  template <typename DevicesT>
+  void find_users(const ossia::graph_t& graph, const DevicesT& devices)
+  {
+    const std::size_t count = boost::num_vertices(graph);
+    m_readers.clear();
+    m_writers.clear();
+    // In the order of the vertices: which edge of a loop is the delayed one does
+    // not depend on where the nodes are in memory.
+    for(graph_vertex_t vertex = 0; vertex < count; vertex++)
+    {
+      auto& node = *graph[vertex];
+      ossia::for_each_inlet(node, [&](ossia::inlet& in) {
+        if(in.which() != ossia::audio_port::which)
+          return;
+        auto& port = static_cast<ossia::audio_inlet&>(in);
+        port.feedback_buses.clear();
+        if(!may_read(port))
+          return;
+        each_bus(port, devices, [&](ossia::virtual_audio_parameter* bus) {
+          m_readers.push_back({bus, vertex, &port});
+        });
+      });
+      ossia::for_each_outlet(node, [&](ossia::outlet& out) {
+        if(out.which() != ossia::audio_port::which)
+          return;
+        auto& port = static_cast<ossia::audio_outlet&>(out);
+        port.feedback_buses.clear();
+        if(!may_write(port))
+          return;
+        each_bus(port, devices, [&](ossia::virtual_audio_parameter* bus) {
+          m_writers.push_back({bus, vertex, &port});
+        });
+      });
+    }
+
+    // The readers of a bus are next to each other. A bus that only goes to the
+    // card has none, and orders nothing.
+    std::ranges::sort(m_readers, [](const auto& a, const auto& b) {
+      return std::less<>{}(a.bus, b.bus) || (a.bus == b.bus && a.vertex < b.vertex);
+    });
+  }
+
+  [[nodiscard]] std::span<const user<ossia::audio_inlet>>
+  readers(const ossia::virtual_audio_parameter* bus) const
+  {
+    return std::ranges::equal_range(
+        m_readers, bus, std::less<>{}, [](const auto& r) { return r.bus; });
+  }
+
+  static void mark_feedback(const auto& reader, const auto& writer)
+  {
+    mark(*writer.port, writer.bus);
+    mark(*reader.port, writer.bus);
+  }
+
+  static bool is_glutton(const ossia::graph_edge* e) noexcept
+  {
+    return e->con.target<ossia::immediate_glutton_connection>();
+  }
+
+  //! Whether the inlet may read its address in some tick, depending on the nodes
+  //! that are enabled: see init_inlet.
+  static bool may_read(const ossia::inlet& in) noexcept
+  {
+    return in.sources.empty()
+           || ossia::any_of(in.sources, [](const ossia::graph_edge* e) {
+      return !e->con.target<ossia::immediate_strict_connection>() && !e->delayed();
+    });
+  }
+
+  //! Whether the outlet may write to its address: see teardown_outlet.
+  static bool may_write(const ossia::outlet& out) noexcept
+  {
+    return ossia::all_of(
+               out.targets, [](const ossia::graph_edge* e) { return e->observer; })
+           || ossia::any_of(out.targets, is_glutton);
+  }
+
+  template <typename DevicesT, typename F>
+  static void each_bus(const auto& port, const DevicesT& devices, F f)
+  {
+    if(port.address)
+      apply_to_destination(
+          port.address, devices, [&](ossia::net::parameter_base* p, bool) {
+        if(auto bus = dynamic_cast<ossia::virtual_audio_parameter*>(p))
+          f(bus);
+      }, do_nothing_for_nodes{});
+  }
+
+  static void mark(auto& port, const ossia::audio_parameter* bus)
+  {
+    if(!ossia::contains(port.feedback_buses, bus))
+      port.feedback_buses.push_back(bus);
+  }
+
+  void add(graph_vertex_t after, graph_vertex_t before)
+  {
+    const int index = int(m_dependencies.size());
+    auto& list = m_lists[after];
+    if(list.last >= 0)
+      m_dependencies[list.last].next = index;
+    else
+      list.first = index;
+    list.last = index;
+    m_dependencies.push_back({after, before});
+  }
+
+  //! Marks in m_seen `node` and all the nodes it runs after. The delayed cables
+  //! do not order their nodes.
+  void visit_dependencies(graph_vertex_t node, const ossia::graph_t& graph)
+  {
+    m_seen.assign(boost::num_vertices(graph), false);
+    m_vertices.clear();
+    m_vertices.push_back(node);
+    while(!m_vertices.empty())
+    {
+      const auto v = m_vertices.back();
+      m_vertices.pop_back();
+      if(m_seen[v])
+        continue;
+      m_seen[v] = true;
+      for(const auto& e : graph.out_edge_list(v))
+        if(!e.get_property()->delayed())
+          m_vertices.push_back(e.get_target());
+      for(int d = m_lists[v].first; d >= 0; d = m_dependencies[d].next)
+        m_vertices.push_back(m_dependencies[d].before);
+    }
+  }
+
+  std::vector<user<ossia::audio_inlet>> m_readers;
+  std::vector<user<ossia::audio_outlet>> m_writers;
+  std::vector<node_dependency> m_dependencies;
+  //! Per vertex, those of its node.
+  std::vector<dependency_list> m_lists;
+  std::vector<graph_vertex_t> m_vertices;
+  std::vector<visit> m_stack;
+  std::vector<char> m_seen;
+  std::vector<std::size_t> m_positions;
+#endif
+};
+
 struct simple_update
 {
-  ossia::graph_t& m_sub_graph;
+  bus_order m_order;
   template <typename Graph_T>
   simple_update(Graph_T& g, const ossia::graph_setup_options& opt)
-      : m_sub_graph{g.m_graph}
   {
+    m_order.reserve(1024);
   }
 
   template <typename Graph_T, typename DevicesT>
   void operator()(Graph_T& g, const DevicesT& devices)
   {
-    g.sort_all_nodes(g.m_graph);
+    m_order.update(g, devices);
+    if(m_order.dependencies().empty())
+      g.sort_all_nodes(g.m_graph);
+    else
+      g.sort_all_nodes(
+          g.m_graph, [&] { m_order.sort(g.m_graph, g.m_topo_order_cache); });
   }
 };
 
@@ -213,6 +543,7 @@ public:
       : m_color{boost::make_two_bit_color_map_fast(
           0, boost::get(boost::vertex_index, g.m_graph))}
   {
+    m_loops.reserve(1024);
   }
 
   template <typename Graph_T, typename DevicesT>
@@ -281,6 +612,7 @@ public:
     }
 
     g.sort_all_nodes(m_sub_graph);
+    m_loops.mark_loops(m_graph, devices, g.m_topo_order_cache);
   }
 
   bool find_path(graph_vertex_t source, graph_vertex_t sink, graph_t& graph)
@@ -312,6 +644,7 @@ public:
   graph_t m_sub_graph;
 
 private:
+  bus_order m_loops;
   boost::circular_buffer<graph_vertex_t> m_queue;
 
   using pmap_type = decltype(boost::make_two_bit_color_map_fast(
@@ -329,6 +662,7 @@ public:
   template <typename Graph_T>
   tc_update(Graph_T& g, const ossia::graph_setup_options& opt)
   {
+    m_loops.reserve(1024);
   }
   template <typename Graph_T, typename DevicesT>
   void operator()(Graph_T& g, const DevicesT& devices)
@@ -342,11 +676,14 @@ public:
     tc_add_addresses(g, g.m_graph, m_sub_graph, g.m_nodes, g.m_all_nodes, impl, devices);
 
     g.sort_all_nodes(m_sub_graph);
+    m_loops.mark_loops(g.m_graph, devices, g.m_topo_order_cache);
   }
 
   graph_t m_sub_graph;
 
 private:
+  bus_order m_loops;
+
   template <
       typename BaseGraph, typename TCGraph, typename NodeMap, typename AllNodes,
       typename TC, typename Devices>

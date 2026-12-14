@@ -224,6 +224,29 @@ struct outlet_inserter
 
 void outlet::write(execution_state& e)
 {
+#if defined(OSSIA_PROTOCOL_AUDIO)
+  if(which() == audio_port::which)
+  {
+    // The nodes may run at the same time: what they send to an audio address
+    // always goes through the execution state, that mixes it.
+    const auto& self = static_cast<const audio_outlet&>(*this);
+    if(self.data.empty() || !(scope & port::scope_t::both))
+      return;
+    apply_to_destination(
+        address, e.exec_devices(),
+        [&](ossia::net::parameter_base* addr, bool) {
+      if(auto p = dynamic_cast<ossia::audio_parameter*>(addr))
+      {
+        if(ossia::contains(self.feedback_buses, p))
+          e.insert_feedback(*p, self.data);
+        e.insert(*p, self.data);
+      }
+        },
+        do_nothing_for_nodes{});
+    return;
+  }
+#endif
+
   apply_to_destination(
       address, e.exec_devices(),
       [&](ossia::net::parameter_base* addr, bool unique) {
