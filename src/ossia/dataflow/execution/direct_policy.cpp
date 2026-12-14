@@ -230,8 +230,29 @@ void direct_execution_state_policy::insert(
 void direct_execution_state_policy::insert(
     ossia::audio_parameter& dest, const audio_port& v)
 {
-  if(!v.empty())
+  if(v.empty())
+    return;
+  // The nodes that read a bus run after those that write to it, in the same
+  // tick: it cannot wait for the end of the tick.
+  if(auto bus = dynamic_cast<ossia::virtual_audio_parameter*>(&dest))
+  {
+    std::lock_guard lock{bus->mix_mutex};
+    bus->push_value(v);
+  }
+  else
+  {
     m_audioQueue.enqueue(audio_msg{&v, &dest});
+  }
+}
+
+void direct_execution_state_policy::insert_feedback(
+    ossia::audio_parameter& dest, const audio_port& v)
+{
+  if(auto bus = dynamic_cast<ossia::virtual_audio_parameter*>(&dest))
+  {
+    std::lock_guard lock{bus->mix_mutex};
+    bus->push_feedback(v);
+  }
 }
 
 void direct_execution_state_policy::insert(

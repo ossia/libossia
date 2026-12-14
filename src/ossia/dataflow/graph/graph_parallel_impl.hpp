@@ -223,7 +223,8 @@ public:
   //! again and they run in parallel with the others.
   void update_graph(
       ossia::node_map& nodes, const std::vector<graph_node*>& topo_order,
-      std::size_t nodes_without_ports, ossia::graph_t& graph)
+      std::size_t nodes_without_ports, ossia::graph_t& graph,
+      std::span<const node_dependency> dependencies)
   {
     flow_nodes.clear();
     flow_graph.clear();
@@ -275,23 +276,39 @@ public:
       flow_nodes[node] = flow_graph.emplace(*node);
     }
 
+    // A delayed cable does not order its nodes, but they share its buffer: they
+    // run one after the other, the way the others are sorted.
+    const auto order = [this](ossia::graph_node& before, ossia::graph_node& after) {
+      auto* first = flow_nodes[&before];
+      auto* second = flow_nodes[&after];
+      if(first && second && first != second)
+        first->precede(*second);
+    };
     for(auto [ei, ei_end] = boost::edges(graph); ei != ei_end; ++ei)
     {
-      auto edge = *ei;
-      auto& n1 = graph[edge.m_source];
-      auto& n2 = graph[edge.m_target];
-
-      auto& sender = flow_nodes[n2.get()];
-      auto& receiver = flow_nodes[n1.get()];
-      sender->precede(*receiver);
+      const auto edge = *ei;
+      auto& in = *graph[edge.m_source];
+      auto& out = *graph[edge.m_target];
+      if(graph[edge]->delayed() && flow_nodes[&out] > flow_nodes[&in])
+        order(in, out);
+      else
+        order(out, in);
     }
+    for(const auto& d : dependencies)
+      order(*graph[d.before], *graph[d.after]);
   }
 
   template <typename Graph_T, typename DevicesT>
   void operator()(Graph_T& g, const DevicesT& devices)
   {
     impl(g, devices);
-    update_graph(g.m_nodes, g.m_all_nodes, g.m_nodes_without_ports, impl.m_sub_graph);
+    if constexpr(requires { impl.m_order; })
+      update_graph(
+          g.m_nodes, g.m_all_nodes, g.m_nodes_without_ports, g.m_graph,
+          impl.m_order.dependencies());
+    else
+      update_graph(
+          g.m_nodes, g.m_all_nodes, g.m_nodes_without_ports, impl.m_sub_graph, {});
   }
 
 private:

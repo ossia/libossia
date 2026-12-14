@@ -33,15 +33,6 @@ local_state_execution_policy::~local_state_execution_policy() { }
 void local_state_execution_policy::commit_common()
 {
 #if defined(OSSIA_PROTOCOL_AUDIO)
-  // FIXME to solve the deeper issue with virtual audio cables,
-  // execution should be :
-  // 1. read the addresses from all ports that need that into respective processes
-  // 2. clear the local state
-  // 3. start execution the tick
-  // otherwise there's no way to have mixing of data in virtual ports as we cannot clear
-  // at the beginning of the tick (won't be able to read from previous tick) or at the
-  // end of the tick (the data that was just written will get deleted).
-
   // FIXME this does not look necessary?
   // Why not just push to the audio address
   for(auto& elt : m_audioState)
@@ -256,6 +247,15 @@ void local_state_execution_policy::insert(
 #endif
 }
 
+void local_state_execution_policy::insert_feedback(
+    ossia::audio_parameter& param, const audio_port& v)
+{
+#if defined(OSSIA_PROTOCOL_AUDIO)
+  OSSIA_EXEC_STATE_LOCK_WRITE(*this);
+  param.push_feedback(v);
+#endif
+}
+
 void local_state_execution_policy::insert(
     ossia::net::midi::midi_parameter& param, const midi_port& v)
 {
@@ -360,6 +360,22 @@ void local_state_execution_policy::clear_local_state()
 
 bool local_state_execution_policy::find_and_copy(net::parameter_base& addr, inlet& in)
 {
+#if defined(OSSIA_PROTOCOL_AUDIO)
+  if(in.which() == audio_port::which)
+  {
+    auto& audio = static_cast<ossia::audio_inlet&>(in);
+    auto param = dynamic_cast<ossia::audio_parameter*>(&addr);
+    if(!param)
+      return false;
+    OSSIA_EXEC_STATE_LOCK_READ(*this);
+    auto it = m_audioState.find(param);
+    if(it == m_audioState.end() || it->second.empty())
+      return false;
+    param->read_tick(
+        audio.data.get(), &it->second, ossia::contains(audio.feedback_buses, param));
+    return true;
+  }
+#endif
   return in.visit(local_pull_visitor{*this, &addr});
 }
 }
