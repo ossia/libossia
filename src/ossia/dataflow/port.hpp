@@ -156,6 +156,7 @@ public:
   friend struct midi_outlet;
 };
 
+class audio_parameter;
 namespace telemetry
 {
 struct meter_tap;
@@ -196,6 +197,11 @@ struct OSSIA_EXPORT audio_inlet : public ossia::inlet
   //! When set, pre_process feeds it what the inlet receives, once every
   //! source has been mixed in. Swap it in and out from the audio thread only.
   std::shared_ptr<ossia::telemetry::meter_tap> meter;
+
+  //! Those of the buses it reads that a node which runs after it writes to, in
+  //! a loop: they give it what that one wrote before. Set when the graph is
+  //! sorted.
+  ossia::small_vector<const ossia::audio_parameter*, 2> feedback_buses;
 };
 
 struct OSSIA_EXPORT midi_inlet : public ossia::inlet
@@ -368,6 +374,10 @@ public:
   };
   upmix_mode upmix{upmix_mode::none};
   uint16_t upmix_channels{};
+
+  //! Those of the buses it writes to that a node which runs before it reads, in
+  //! a loop. Set when the graph is sorted.
+  ossia::small_vector<const ossia::audio_parameter*, 2> feedback_buses;
 };
 
 #if BOOST_VERSION >= 107200

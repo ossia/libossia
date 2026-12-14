@@ -31,6 +31,10 @@ public:
   // ramps over the buffer, or over the part it was made in when the buffer is
   // played in several, that advance_tick ends.
   void apply_main_gain(const audio_tick_state& state) noexcept;
+
+  // Once the graph is done, before apply_main_gain: adds every bus to the card
+  // outputs it is sent to, and meters it.
+  void finish_tick(const audio_tick_state& state) noexcept;
   //! The next apply_main_gain starts at the gains of /out/main and /out/N instead of
   //! ramping from the one of its previous call, which may be long ago.
   void reset_main_gain_ramp() noexcept
@@ -75,8 +79,8 @@ public:
   //! previous ones, to be freed off the audio thread.
   void swap_ports(ports& p) noexcept;
 
-  //! The longest tick of the engine, which the buffers of the virtual ports made
-  //! from then on are sized for.
+  //! The longest tick of the engine, which the buses made from then on are
+  //! sized for. Also the delay of a loop through a bus.
   void set_max_frames(std::size_t f) noexcept
   {
     m_max_frames.store(f > 0 ? f : 1, std::memory_order_relaxed);
@@ -84,6 +88,12 @@ public:
   [[nodiscard]] std::size_t max_frames() const noexcept
   {
     return m_max_frames.load(std::memory_order_relaxed);
+  }
+
+  //! Changes along with the list that the callback walks, and the names in it.
+  [[nodiscard]] uint64_t buses_revision() const noexcept
+  {
+    return m_buses_revision.load(std::memory_order_relaxed);
   }
 
   [[nodiscard]] ossia::net::device_base& get_device() const { return *m_dev; }
@@ -101,6 +111,7 @@ protected:
   ossia::net::device_base* m_dev{};
 
 private:
+  void on_node_renamed(const ossia::net::node_base&, const std::string&) noexcept;
   template <typename F>
   void each_output_gain(F f) noexcept;
   void scale_outputs(
@@ -110,6 +121,7 @@ private:
   audio_tick_state m_tick;
   std::size_t m_tick_pos{};
   ports m_live;
+  std::atomic<uint64_t> m_buses_revision{1};
   // The callback raises it when the driver asks for more than it announced.
   std::atomic<std::size_t> m_max_frames{512};
   std::atomic_bool m_main_gain_reset{true};

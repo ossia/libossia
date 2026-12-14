@@ -92,6 +92,8 @@ struct OSSIA_EXPORT execution_state : public Nano::Observer
   //! inlets reading them get in this tick. A value is received once: the next
   //! begin_tick() does not give it again.
   void receive_new_values();
+  //! Changes when the audio devices get or lose buses.
+  [[nodiscard]] uint64_t audio_buses_revision() const noexcept;
 
   void clear_devices();
   void reset();
@@ -105,6 +107,7 @@ struct OSSIA_EXPORT execution_state : public Nano::Observer
 
   void insert(ossia::net::parameter_base& dest, const ossia::value_port& v);
   void insert(ossia::audio_parameter& dest, const audio_port& v);
+  void insert_feedback(ossia::audio_parameter& dest, const audio_port& v);
   void insert(ossia::net::midi::midi_parameter& dest, const midi_port& v);
 
   void commit();
