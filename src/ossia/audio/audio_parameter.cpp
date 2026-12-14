@@ -3,10 +3,7 @@
 #include "audio_protocol.hpp"
 
 #include <ossia/dataflow/execution_state.hpp>
-#include <ossia/dataflow/telemetry.hpp>
 #include <ossia/network/common/complex_type.hpp>
-
-#include <array>
 
 namespace ossia
 {
@@ -190,27 +187,23 @@ auto virtual_audio_parameter::make_channels(int num_channels) const -> channels
 void virtual_audio_parameter::push_value(const audio_port& port)
 {
   const double g = gain();
+  // The writers of the tick are already summed: only what the card gave at
+  // the start of the tick is mixed with.
+  const bool mix = !input_mapping.empty();
   auto min_chan = std::min(port.channels(), (std::size_t)audio.size());
   for(std::size_t chan = 0; chan < min_chan; chan++)
   {
     auto& src = port.channel(chan);
     auto& dst = audio[chan];
     const auto N = std::min(src.size(), (std::size_t)dst.size());
-    for(std::size_t i = 0; i < N; i++)
-    {
-      // Important: here we must not mix
-      dst[i] = float(src[i] * g);
-    }
+    if(mix)
+      for(std::size_t i = 0; i < N; i++)
+        dst[i] += float(src[i] * g);
+    else
+      for(std::size_t i = 0; i < N; i++)
+        dst[i] = float(src[i] * g);
   }
-
-  if(auto m = meter.load(std::memory_order_acquire))
-  {
-    std::array<const float*, ossia::telemetry::max_meter_channels> chans;
-    const auto n = std::min(audio.size(), chans.size());
-    for(std::size_t c = 0; c < n; c++)
-      chans[c] = audio[c].data();
-    m->pending.accumulate(chans.data(), int(n), n > 0 ? audio[0].size() : 0);
-  }
+  m_written = true;
 }
 
 virtual_audio_parameter::~virtual_audio_parameter()

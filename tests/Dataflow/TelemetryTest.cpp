@@ -288,6 +288,7 @@ TEST_CASE("A playhead publishes its latest position", "[telemetry][playhead]")
 
 TEST_CASE("A virtual port meters what the graph writes to it", "[telemetry][audio]")
 {
+  // Metered once the tick is done, whatever wrote to it during the tick.
   ossia::audio_protocol* proto{};
   ossia::net::generic_device dev{
       [&] {
@@ -299,27 +300,32 @@ TEST_CASE("A virtual port meters what the graph writes to it", "[telemetry][audi
   auto& node = ossia::net::create_node(dev.get_root_node(), "/bus");
   node.set_parameter(std::make_unique<ossia::virtual_audio_parameter>(2, node));
   auto& param = static_cast<ossia::virtual_audio_parameter&>(*node.get_parameter());
-  proto->setup_buffers(
-      {.inputs = nullptr, .outputs = nullptr, .n_in = 0, .n_out = 0, .frames = frames});
+  const ossia::audio_tick_state st{
+      .inputs = nullptr, .outputs = nullptr, .n_in = 0, .n_out = 0, .frames = frames};
 
   ossia::audio_port port;
   port.set_channels(2);
   port.channel(0).assign(frames, 0.5);
   port.channel(1).assign(frames, -0.75);
+  auto tick = [&] {
+    proto->setup_buffers(st);
+    param.push_value(port);
+    proto->finish_tick(st);
+  };
 
   // Nothing is metered without a tap.
-  param.push_value(port);
+  tick();
 
   meter_tap tap;
   param.meter = &tap;
-  param.push_value(port);
+  tick();
   CHECK(tap.pending.ticks == 1);
   CHECK(tap.pending.channels == 2);
   CHECK(tap.pending.peak[0] == Catch::Approx(0.5));
   CHECK(tap.pending.peak[1] == Catch::Approx(0.75));
 
   param.meter = nullptr;
-  param.push_value(port);
+  tick();
   CHECK(tap.pending.ticks == 1);
 }
 
@@ -341,22 +347,19 @@ TEST_CASE("A parameter not written to during a tick is not touched", "[telemetry
   proto->setup_buffers(
       {.inputs = nullptr, .outputs = nullptr, .n_in = 0, .n_out = 0, .frames = frames});
 
-  meter_tap tap;
-  param.meter = &tap;
-
   ossia::execution_state st;
   ossia::audio_port port;
   port.set_channels(1);
   port.channel(0).assign(frames, 0.5);
   st.insert(param, port);
   st.commit();
-  CHECK(tap.pending.ticks == 1);
+  CHECK(param.audio[0][0] == Catch::Approx(0.5));
 
+  param.audio[0][0] = 0.25f;
   st.commit();
-  CHECK(tap.pending.ticks == 1);
+  CHECK(param.audio[0][0] == Catch::Approx(0.25));
 
   st.insert(param, port);
   st.commit();
-  CHECK(tap.pending.ticks == 2);
-  param.meter = nullptr;
+  CHECK(param.audio[0][0] == Catch::Approx(0.5));
 }

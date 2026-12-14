@@ -29,6 +29,11 @@ public:
   // /out/N the channel, whichever address a signal was sent to. A gain change
   // ramps over the buffer.
   void apply_main_gain(const audio_tick_state& state) noexcept;
+
+  // Once the graph is done, before apply_main_gain: adds every bus to the card
+  // outputs it is sent to, and meters it. A bus that nothing wrote to during
+  // the tick is silenced, so that its last buffer is not read again.
+  void finish_tick(const audio_tick_state& state) noexcept;
   //! The next apply_main_gain starts at the gains of /out/main and /out/N instead of
   //! ramping from the one of its previous call, which may be long ago.
   void reset_main_gain_ramp() noexcept { m_main_gain_reset = true; }
