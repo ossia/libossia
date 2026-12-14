@@ -23,6 +23,11 @@ jobs:
       # Checks out a copy of your repository on the ubuntu-latest machine
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          # Super-Linter compares the head of a pull request with master: the
+          # head of a pull request from a fork is in the clone only with the
+          # whole history, as a parent of the merge commit
+          fetch-depth: 0
 
       # Runs the Super-Linter action
       - name: Prepare Build Environment

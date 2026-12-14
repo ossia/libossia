@@ -45,6 +45,10 @@ jobs:
           </html>
           EOF
       - name: Deploy Documentation
+        # Only master is published: a pull request builds the documentation,
+        # and neither replaces the published one nor needs to write to the
+        # repository, which the token of a pull request from a fork cannot do
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         uses: peaceiris/actions-gh-pages@v3
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
