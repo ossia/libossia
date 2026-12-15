@@ -1,8 +1,6 @@
 #pragma once
 
 #include <charconv>
-#include <cstdint>
-#include <cstring>
 #include <system_error>
 #include <type_traits>
 
@@ -10,6 +8,8 @@
 // target (notably macOS < 26). Keep the private, header-only implementation
 // behind this adapter: the public Boost.Charconv API needs a binary library.
 #if !defined(__cpp_lib_to_chars) || defined(_LIBCPP_VERSION)
+#include <ossia/math/safe_math.hpp>
+
 #include <boost/charconv/detail/fast_float/fast_float.hpp>
 #endif
 
@@ -34,15 +34,10 @@ from_chars(const char* first, const char* last, T& value) noexcept
     // After a successful parse the spelling and end pointer are already known.
     const bool negative = *first == '-';
     const char c = first[negative];
-    if(c == 'n' || c == 'N' || c == 'i' || c == 'I')
-    {
-      using U = std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
-      constexpr U inf_bits = sizeof(T) == 4 ? 0x7f800000u : 0x7ff0000000000000ull;
-      constexpr U nan_bits = sizeof(T) == 4 ? 0x7fc00000u : 0x7ff8000000000000ull;
-      const U sign = U(negative) << (sizeof(T) * 8 - 1);
-      const U bits = sign | ((c == 'n' || c == 'N') ? nan_bits : inf_bits);
-      std::memcpy(&value, &bits, sizeof(T));
-    }
+    if(c == 'n' || c == 'N')
+      ossia::safe_set_nan(value, negative);
+    else if(c == 'i' || c == 'I')
+      ossia::safe_set_inf(value, negative);
     else
 #endif
       value = tmp;
