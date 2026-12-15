@@ -14,7 +14,10 @@
 
 #include "include_catch.hpp"
 
+#include <bit>
+#include <cstdint>
 #include <limits>
+#include <type_traits>
 
 namespace
 {
@@ -24,6 +27,23 @@ constexpr auto inf = std::numeric_limits<double>::infinity();
 constexpr auto dmax = std::numeric_limits<double>::max();
 constexpr auto dmin = std::numeric_limits<double>::min();
 constexpr auto denorm = std::numeric_limits<double>::denorm_min();
+}
+
+TEMPLATE_TEST_CASE(
+    "Special value setters preserve the sign and kind", "[safe_math]", float, double)
+{
+  using U = std::conditional_t<sizeof(TestType) == 4, std::uint32_t, std::uint64_t>;
+  constexpr U sign = U{1} << (sizeof(U) * 8 - 1);
+  TestType value{};
+  for(bool negative : {false, true})
+  {
+    ossia::safe_set_nan(value, negative);
+    CHECK(ossia::safe_isnan(value));
+    CHECK((std::bit_cast<U>(value) & sign) == (negative ? sign : 0));
+    ossia::safe_set_inf(value, negative);
+    CHECK(ossia::safe_isinf(value));
+    CHECK((std::bit_cast<U>(value) & sign) == (negative ? sign : 0));
+  }
 }
 
 TEST_CASE("safe_isnan", "safe_math")

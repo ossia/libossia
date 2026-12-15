@@ -2,8 +2,10 @@
 #include <ossia/detail/config.hpp>
 
 #include <cmath>
+#include <concepts>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 
 namespace ossia
 {
@@ -23,6 +25,28 @@ OSSIA_INLINE std::uint64_t opaque_bits(double val) noexcept
 }
 }
 #endif
+
+// Under -ffast-math Clang can drop assignments of floating-point NaN and
+// infinity. Write the signed IEEE 754 representation directly instead.
+template <typename T>
+  requires(std::same_as<T, float> || std::same_as<T, double>)
+OSSIA_INLINE void safe_set_nan(T& value, bool negative = false) noexcept
+{
+  using U = std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
+  constexpr U quiet_nan = sizeof(T) == 4 ? 0x7fc00000u : 0x7ff8000000000000ull;
+  const U bits = quiet_nan | (U(negative) << (sizeof(T) * 8 - 1));
+  std::memcpy(&value, &bits, sizeof(value));
+}
+
+template <typename T>
+  requires(std::same_as<T, float> || std::same_as<T, double>)
+OSSIA_INLINE void safe_set_inf(T& value, bool negative = false) noexcept
+{
+  using U = std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
+  constexpr U infinity = sizeof(T) == 4 ? 0x7f800000u : 0x7ff0000000000000ull;
+  const U bits = infinity | (U(negative) << (sizeof(T) * 8 - 1));
+  std::memcpy(&value, &bits, sizeof(value));
+}
 
 OSSIA_INLINE bool safe_isnan(double val) noexcept
 {
