@@ -219,7 +219,7 @@ void custom_depth_first_search(
 
   for(auto [ui, ui_end] = vertices(g); ui != ui_end; ++ui)
   {
-    Vertex u = implicit_cast<Vertex>(*ui);
+    Vertex u = *ui;
     put(color, u, Color::white());
     vis.initialize_vertex(u, g);
   }
@@ -233,7 +233,7 @@ void custom_depth_first_search(
 
   for(auto [ui, ui_end] = vertices(g); ui != ui_end; ++ui)
   {
-    Vertex u = implicit_cast<Vertex>(*ui);
+    Vertex u = *ui;
     ColorValue u_color = get(color, u);
     if(u_color == Color::white())
     {
