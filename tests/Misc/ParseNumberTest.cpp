@@ -19,10 +19,12 @@ TEST_CASE("Strict parsing requires a whole number; relaxed parsing accepts a pre
     CHECK_FALSE(ossia::parse_relax<float>(s));
 }
 
-TEST_CASE("Floating from_chars preserves the destination and stopping pointer on errors")
+TEMPLATE_TEST_CASE(
+    "Floating from_chars preserves the destination and stopping pointer on errors",
+    "[from_chars]", float, double)
 {
-  double value = 42.;
-  for(std::string_view s : {"1e999ms", "1e-999ms"})
+  TestType value = 42;
+  for(std::string_view s : {"1e999ms", "1e-999ms", "-1e999ms", "-1e-999ms"})
   {
     const auto r = ossia::from_chars(s.data(), s.data() + s.size(), value);
     CHECK(r.ec == std::errc::result_out_of_range);
