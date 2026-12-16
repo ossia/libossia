@@ -643,6 +643,13 @@ try
   lock_t lock(m_clientsMutex);
   for(auto& client : m_clients)
   {
+    // Who listened to the node, or under it, listens to nothing there any
+    // more: a node added later at the same address is another one, and a
+    // client that wants it asks again
+    {
+      std::lock_guard lck{client->listeningMutex};
+      ossia::erase_addresses(client->listening, n.osc_address());
+    }
     m_websocketServer->send_message(client->connection, mess);
   }
 }
@@ -699,14 +706,10 @@ try
     for(auto& client_p : m_clients)
     {
       auto& client = *client_p;
+      // The node and what is under it: a client that listens to a
+      // parameter of a renamed container still listens to it
       std::lock_guard lck{client.listeningMutex};
-      auto it = client.listening.find(old_addr);
-      if(it != client.listening.end())
-      {
-        auto v = it->second;
-        client.listening.erase(it);
-        client.listening.insert({n.osc_address(), v});
-      }
+      ossia::rename_addresses(client.listening, old_addr, n.osc_address());
     }
   }
   const auto mess = json_writer::path_renamed(old_addr, n.osc_address());
