@@ -684,6 +684,14 @@ void oscquery_server_protocol::on_nodeRenamed(
     const net::node_base& n, std::string oldname)
 try
 {
+  // The device itself: its address is still "/", no path was renamed. Its
+  // name is what it is announced under: it is announced again, under the new
+  // one.
+  if(!n.get_parent())
+  {
+    update_zeroconf();
+    return;
+  }
   auto old_addr = n.osc_address();
   auto it = old_addr.find_last_of('/');
   old_addr.resize(it + 1);
