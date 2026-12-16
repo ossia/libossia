@@ -7,6 +7,8 @@
 #include <ossia/network/oscquery/oscquery_server.hpp>
 #include <ossia/network/sockets/websocket_server.hpp>
 
+#include <atomic>
+
 namespace osc
 {
 template <typename T>
@@ -29,6 +31,12 @@ struct oscquery_client
   std::string client_ip;
   std::unique_ptr<osc::sender<oscquery::osc_outbound_visitor>> sender;
   int remote_sender_port{};
+
+  //! Set once it has answered the ping sent behind what its WebSocket held
+  //! when it started streaming
+  std::atomic_bool osc_ready{false};
+  //! Whether its values go over UDP
+  bool streams() const { return sender && osc_ready; }
 
 public:
   oscquery_client() = delete;
