@@ -5,6 +5,8 @@
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/network/common/complex_type.hpp>
 
+#include <algorithm>
+
 namespace ossia
 {
 
@@ -190,18 +192,27 @@ void virtual_audio_parameter::push_value(const audio_port& port)
   // The writers of the tick are already summed: only what the card gave at
   // the start of the tick is mixed with.
   const bool mix = !input_mapping.empty();
-  auto min_chan = std::min(port.channels(), (std::size_t)audio.size());
-  for(std::size_t chan = 0; chan < min_chan; chan++)
+  for(std::size_t chan = 0; chan < audio.size(); chan++)
   {
-    auto& src = port.channel(chan);
     auto& dst = audio[chan];
+    if(chan >= port.channels())
+    {
+      // Else the last buffer written to the channel would repeat.
+      if(!mix)
+        std::fill(dst.begin(), dst.end(), 0.f);
+      continue;
+    }
+    auto& src = port.channel(chan);
     const auto N = std::min(src.size(), (std::size_t)dst.size());
     if(mix)
       for(std::size_t i = 0; i < N; i++)
         dst[i] += float(src[i] * g);
     else
+    {
       for(std::size_t i = 0; i < N; i++)
         dst[i] = float(src[i] * g);
+      std::fill(dst.begin() + N, dst.end(), 0.f);
+    }
   }
   m_written = true;
 }

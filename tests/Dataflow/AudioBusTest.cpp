@@ -152,6 +152,31 @@ TEST_CASE("A bus nothing writes to is silent", "[audio][bus]")
   CHECK(Card::read(bus)[0][0] == Catch::Approx(0.));
 }
 
+TEST_CASE("What a tick does not write to a bus is silent", "[audio][bus]")
+{
+  Card c;
+  auto& bus = c.bus("/quad", 4);
+  bus.output_mapping = {0, 1, 2, 3};
+  c.tick([&] { bus.push_value(Card::constant(4, 0.5)); });
+  REQUIRE(all(c.out_buffers[3], 0.5f));
+
+  SECTION("the channels a stereo writer leaves out")
+  {
+    c.tick([&] { bus.push_value(Card::constant(2, 0.25)); });
+    CHECK(all(c.out_buffers[0], 0.25f));
+    CHECK(all(c.out_buffers[1], 0.25f));
+    CHECK(all(c.out_buffers[2], 0.f));
+    CHECK(all(c.out_buffers[3], 0.f));
+  }
+
+  SECTION("the end of a shorter buffer")
+  {
+    c.tick([&] { bus.push_value(Card::constant(4, 0.25, frames / 2)); });
+    CHECK(c.out_buffers[0][0] == Catch::Approx(0.25));
+    CHECK(c.out_buffers[0][frames - 1] == Catch::Approx(0.));
+  }
+}
+
 TEST_CASE("A bus starts from the card inputs it is mapped to", "[audio][bus]")
 {
   Card c;
