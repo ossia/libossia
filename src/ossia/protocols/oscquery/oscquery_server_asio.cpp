@@ -422,30 +422,37 @@ void oscquery_server_protocol_base::set_device(net::device_base& dev)
 
 void oscquery_server_protocol_base::stop()
 {
-  if(m_websocketServer)
+  // Taken out under the lock of the clients: a connection that finishes
+  // closing on the network thread reads it under that lock, and finds it gone
+  std::unique_ptr<ossia::net::websocket_server> ws;
+  try
   {
-    try
+    lock_t lock(m_clientsMutex);
+    ws = std::move(m_websocketServer);
+    if(ws)
     {
-      lock_t lock(m_clientsMutex);
       // close client-connections before stopping
       auto it = m_clients.begin();
       while(it != m_clients.end())
       {
-        auto con = m_websocketServer->impl().get_con_from_hdl((*it)->connection);
+        auto con = ws->impl().get_con_from_hdl((*it)->connection);
         con->close(websocketpp::close::status::going_away, "Server shutdown");
         it = m_clients.erase(it);
       }
       m_clientCount = 0;
     }
-    catch(...)
-    {
-      logger().error("Error when freeing connections");
-    }
+  }
+  catch(...)
+  {
+    logger().error("Error when freeing connections");
+  }
 
+  if(ws)
+  {
     try
     {
-      m_websocketServer->stop();
-      m_websocketServer.reset();
+      ws->stop();
+      ws.reset();
     }
 
     catch(...)
@@ -602,6 +609,7 @@ catch(...)
 
 void oscquery_server_protocol_base::on_connectionClosed(const connection_handler& hdl)
 {
+  std::string endpoint;
   {
     lock_t lock(m_clientsMutex);
     auto it = ossia::find_if(m_clients, [&](auto& clt) { return *clt == hdl; });
@@ -610,10 +618,16 @@ void oscquery_server_protocol_base::on_connectionClosed(const connection_handler
       --m_clientCount;
       m_clients.erase(it);
     }
+
+    // A connection closed by stop() may finish closing after it, on the
+    // network thread: the WebSocket server is gone by then
+    if(!m_websocketServer)
+      return;
+    auto con = m_websocketServer->impl().get_con_from_hdl(hdl);
+    endpoint = con->get_remote_endpoint();
   }
 
-  auto con = m_websocketServer->impl().get_con_from_hdl(hdl);
-  onClientDisconnected(con->get_remote_endpoint());
+  onClientDisconnected(endpoint);
 }
 
 void oscquery_server_protocol_base::on_nodeCreated(const net::node_base& n)
