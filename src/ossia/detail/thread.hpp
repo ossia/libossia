@@ -91,6 +91,19 @@ bool set_thread_realtime(ossia::thread& t, int prio = 95, bool algo_fifo = true)
 OSSIA_EXPORT
 bool set_current_thread_realtime(int prio = 95, bool algo_fifo = true, bool log = true);
 
+//! Allocates and frees one block of each small size (up to 4 KiB), once per
+//! thread: an allocator sets up its per-thread state, and its storage for a
+//! size, the first time a thread asks for it (microseconds, page faults, and a
+//! global lock under contention). For real-time threads only: each warmed
+//! thread keeps that storage (a few hundred kB with snmalloc). The audio
+//! backends call it where their thread starts, or, when the audio API gives
+//! no access to its thread before the first callback, in that callback,
+//! which then outputs silence instead of running the engine.
+//! Returns true when this call did the work, false when the thread was
+//! already warm (or on platforms where it does nothing).
+OSSIA_EXPORT
+bool warm_up_thread_allocator() noexcept;
+
 //! Keeps the process's memory resident (mlockall), so that a real-time
 //! thread never waits for a page to come back from swap. Pages are locked as
 //! they are first touched: address space reserved but not used stays free.

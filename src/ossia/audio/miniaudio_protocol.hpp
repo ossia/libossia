@@ -411,6 +411,10 @@ private:
     self.m_last_callback.store(
         std::chrono::steady_clock::now().time_since_epoch().count(),
         std::memory_order_release);
+    // miniaudio runs nothing of ours on its thread before this callback (and
+    // CoreAudio's thread is not even miniaudio's). Output is pre-silenced.
+    if(ossia::warm_up_thread_allocator()) [[unlikely]]
+      return;
 #endif
     // Zero when the backend does not report it
     self.observed_sample_rate.store(

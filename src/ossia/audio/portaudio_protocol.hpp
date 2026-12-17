@@ -295,6 +295,9 @@ private:
 
     auto& self = *static_cast<portaudio_engine*>(userData);
     self.m_callbacks.fetch_add(1, std::memory_order_relaxed);
+    // PortAudio runs nothing of ours on its thread before this callback.
+    if(ossia::warm_up_thread_allocator()) [[unlikely]]
+      return clearBuffers(((float**)output), nframes, self.effective_outputs);
     // The flags of one host period reach every callback that period is split
     // into; they share its time stamp.
     if(statusFlags

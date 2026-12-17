@@ -49,6 +49,7 @@ public:
       ossia::set_thread_name("ossia audio 0");
       ossia::set_thread_pinned(thread_type::Audio, 0);
       ossia::set_thread_realtime(m_runThread, 99);
+      ossia::warm_up_thread_allocator();
 
       using clk = std::chrono::high_resolution_clock;
 
