@@ -360,6 +360,7 @@ private:
   {
     ossia::set_thread_name("ossia audio 0");
     ossia::set_thread_pinned(thread_type::Audio, 0);
+    ossia::warm_up_thread_allocator();
   }
 
   void process(float** float_input, float** float_output, uint64_t nframes)

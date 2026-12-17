@@ -50,6 +50,7 @@ public:
   decltype(&::pa_stream_begin_write) pa_stream_begin_write{};
   decltype(&::pa_stream_write) pa_stream_write{};
   decltype(&::pa_stream_set_name) pa_stream_set_name{};
+  decltype(&::pa_mainloop_api_once) pa_mainloop_api_once{};
 
   static const libpulse& instance()
   {
@@ -134,6 +135,8 @@ private:
     pa_stream_write = library.symbol<decltype(&::pa_stream_write)>("pa_stream_write");
     pa_stream_set_name
         = library.symbol<decltype(&::pa_stream_set_name)>("pa_stream_set_name");
+    pa_mainloop_api_once
+        = library.symbol<decltype(&::pa_mainloop_api_once)>("pa_mainloop_api_once");
 
     // in terms of regex:
     // decltype\(&::([a-z_]+)\) [a-z_]+{};
@@ -250,6 +253,12 @@ public:
     {
       throw std::runtime_error("Cannot start pulseaudio main loop");
     }
+    // The write callback runs on the main loop's thread: warm it up there
+    // before the stream exists.
+    if(pa.pa_mainloop_api_once)
+      pa.pa_mainloop_api_once(
+          m_api, [](pa_mainloop_api*, void*) { ossia::warm_up_thread_allocator(); },
+          nullptr);
     if(auto err
        = pa.pa_context_connect(m_context, nullptr, PA_CONTEXT_NOAUTOSPAWN, nullptr);
        err != 0)
@@ -428,12 +437,44 @@ private:
   }
 
   static void success_cb(pa_stream*, int, void*) { }
+  static void write_silence(pa_stream* stream, size_t requested_bytes)
+  {
+    auto& pa = libpulse::instance();
+    size_t bytes_to_fill = requested_bytes;
+    float* buffer = nullptr;
+    do
+    {
+      if(auto res = pa.pa_stream_begin_write(stream, (void**)&buffer, &bytes_to_fill);
+         res != 0)
+      {
+        // we're in huge trouble
+        return;
+      }
+
+      std::fill_n(buffer, bytes_to_fill / sizeof(float), 0);
+
+      if(auto res = pa.pa_stream_write(
+             stream, buffer, bytes_to_fill, nullptr, 0LL, PA_SEEK_RELATIVE);
+         res != 0)
+      {
+        // we're in huge trouble
+        return;
+      }
+
+      requested_bytes -= bytes_to_fill;
+      bytes_to_fill = requested_bytes;
+    } while(requested_bytes > 0);
+  }
   static void output_callback(pa_stream* stream, size_t requested_bytes, void* userdata)
   {
     static const thread_local auto _ = [] {
       ossia::set_thread_name("ossia audio 0");
       return 0;
     }();
+
+    // Normally warmed up already by the main loop, see the constructor.
+    if(ossia::warm_up_thread_allocator()) [[unlikely]]
+      return write_silence(stream, requested_bytes);
 
     auto& self = *static_cast<pulseaudio_engine*>(userdata);
     self.tick_start();
@@ -446,31 +487,7 @@ private:
     if(self.stop_processing || !clt)
     {
       self.tick_clear();
-      do
-      {
-        // Do nothing
-        if(auto res = pa.pa_stream_begin_write(stream, (void**)&buffer, &bytes_to_fill);
-           res != 0)
-        {
-          // we're in huge trouble
-          return;
-        }
-
-        std::fill_n(buffer, bytes_to_fill / sizeof(float), 0);
-
-        if(auto res = pa.pa_stream_write(
-               stream, buffer, bytes_to_fill, nullptr, 0LL, PA_SEEK_RELATIVE);
-           res != 0)
-        {
-          // we're in huge trouble
-          return;
-        }
-
-        requested_bytes -= bytes_to_fill;
-        bytes_to_fill = requested_bytes;
-      } while(requested_bytes > 0);
-
-      return;
+      return write_silence(stream, requested_bytes);
     }
 
     {
