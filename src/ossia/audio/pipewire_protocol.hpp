@@ -19,13 +19,18 @@
 #include <libremidi/backends/linux/pipewire/subscription.hpp>
 #include <libremidi/backends/linux/pipewire/types.hpp>
 
+#include <pipewire/data-loop.h>
 #include <pipewire/filter.h>
 #include <pipewire/keys.h>
+#include <pipewire/loop.h>
 #include <pipewire/properties.h>
 #include <spa/param/latency-utils.h>
 #include <spa/utils/result.h>
 
 #include <fmt/format.h>
+
+#include <dlfcn.h>
+#include <pthread.h>
 
 #include <atomic>
 #include <chrono>
@@ -212,6 +217,8 @@ public:
       created = (pw.filter_connect(
                      this->filter, PW_FILTER_FLAG_RT_PROCESS, nullptr, 0)
                  >= 0);
+      if (created)
+        warm_up_data_loop();
     });
 
     if (!this->filter)
@@ -312,6 +319,54 @@ public:
     // process cycles and re-export the node, which re-runs activation and
     // driver assignment.
     m_watchdog = ossia::thread{[this] { watchdog_main(); }};
+  }
+
+  // The process callback runs on the data loop's thread: warm its allocator
+  // up there, between cycles, instead of in the first cycle. Called with the
+  // thread loop locked, after pw_filter_connect has picked the data loop.
+  void warm_up_data_loop() noexcept
+  {
+    pw_loop* data_loop{};
+    void* lib = ::dlopen("libpipewire-0.3.so.0", RTLD_LAZY | RTLD_NOLOAD);
+    if (!lib)
+      lib = ::dlopen("libpipewire-0.3.so", RTLD_LAZY | RTLD_NOLOAD);
+    if (!lib)
+      return;
+    // pw_filter_get_data_loop: PipeWire 1.1.0. Before, every filter ran on
+    // the context's data loop.
+    using filter_loop_t = pw_loop* (*)(pw_filter*);
+    using context_loop_t = pw_data_loop* (*)(pw_context*);
+    using data_loop_t = pw_loop* (*)(pw_data_loop*);
+    if (auto get = reinterpret_cast<filter_loop_t>(
+            ::dlsym(lib, "pw_filter_get_data_loop")))
+    {
+      data_loop = get(this->filter);
+    }
+    else
+    {
+      auto get_ctx = reinterpret_cast<context_loop_t>(
+          ::dlsym(lib, "pw_context_get_data_loop"));
+      auto get_loop = reinterpret_cast<data_loop_t>(
+          ::dlsym(lib, "pw_data_loop_get_loop"));
+      if (get_ctx && get_loop && loop->pw_context_ptr())
+        if (auto* dl = get_ctx(loop->pw_context_ptr()))
+          data_loop = get_loop(dl);
+    }
+    ::dlclose(lib);
+    if (!data_loop)
+      return;
+
+    const pthread_t caller = pthread_self();
+    pw_loop_invoke(
+        data_loop,
+        [](spa_loop*, bool, std::uint32_t, const void* data, size_t,
+           void*) -> int {
+      // A loop that has not run yet calls us inline, on the caller's thread:
+      // the first cycle then warms up instead.
+      if (!pthread_equal(*static_cast<const pthread_t*>(data), pthread_self()))
+        ossia::warm_up_thread_allocator();
+      return 0;
+    }, 0, &caller, sizeof(caller), false, nullptr);
   }
 
   std::uint32_t filter_node_id() const noexcept
@@ -722,6 +777,13 @@ public:
 
     if (nframes == 0)
       return;
+
+    // Normally warmed up already, see warm_up_data_loop().
+    if (ossia::warm_up_thread_allocator()) [[unlikely]]
+    {
+      clear_buffers(self, nframes, self.output_ports.size());
+      return;
+    }
 
     // Chunk offsets are in graph-rate samples; use the cycle's actual rate
     // for the time math (m_rate.expected as a fallback for a zero clock).

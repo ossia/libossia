@@ -68,3 +68,28 @@ TEST_CASE("ossia::thread moves, joins, detaches like std::thread", "[thread]")
   d.detach();
   CHECK(!d.joinable());
 }
+
+#if defined(_WIN32)
+#include <windows.h>
+TEST_CASE("a thread is named without allocating, long names truncated", "[thread]")
+{
+  std::wstring got_short, got_long;
+  std::thread{[&] {
+    ossia::set_thread_name("ossia audio 0");
+    PWSTR desc{};
+    if(SUCCEEDED(GetThreadDescription(GetCurrentThread(), &desc)))
+    {
+      got_short = desc;
+      LocalFree(desc);
+    }
+    ossia::set_thread_name(std::string(100, 'x'));
+    if(SUCCEEDED(GetThreadDescription(GetCurrentThread(), &desc)))
+    {
+      got_long = desc;
+      LocalFree(desc);
+    }
+  }}.join();
+  CHECK(got_short == L"ossia audio 0");
+  CHECK(got_long == std::wstring(63, L'x'));
+}
+#endif
