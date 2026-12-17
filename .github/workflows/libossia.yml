@@ -110,6 +110,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/latest-ubuntu-toolchain
+      - name: Install JACK
+        # Headers for the JACK backend and its tests, and a server for the
+        # test that goes through libjack.
+        run: sudo DEBIAN_FRONTEND=noninteractive apt-get install -yqq libjack-jackd2-dev jackd2
       - name: Build
         env:
           STATIC: ${{ matrix.static }}
@@ -123,7 +127,10 @@ jobs:
             -DOSSIA_CI=1 \
             -DOSSIA_TESTING=1
           cmake --build build
+          export JACK_DEFAULT_SERVER=ossia-ci
+          jackd --no-realtime -d dummy -r 48000 -p 256 > jackd.log 2>&1 &
           cmake --build build --target test
+          kill %1 || true
           cmake --build build --target install
       - name: Archive Package
         uses: actions/upload-artifact@v4
