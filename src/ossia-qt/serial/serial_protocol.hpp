@@ -162,6 +162,7 @@ public:
   W_SLOT(on_write, (const QByteArray&))
 
   void on_write(std::string_view b) noexcept;
+  void write_raw(const char* data, std::size_t sz) noexcept;
 
   void on_read(const QByteArray& arr);
   W_SLOT(on_read)
