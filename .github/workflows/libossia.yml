@@ -109,10 +109,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/latest-ubuntu-toolchain
-      - name: Install JACK
-        # Headers for the JACK backend and its tests, and a server for the
-        # test that goes through libjack.
-        run: sudo DEBIAN_FRONTEND=noninteractive apt-get install -yqq libjack-jackd2-dev jackd2
+      - name: Install JACK and jemalloc
+        # Headers for the JACK backend and its tests, a server for the test
+        # that goes through libjack, and an allocator to preload for
+        # SystemAllocTest.
+        run: sudo DEBIAN_FRONTEND=noninteractive apt-get install -yqq libjack-jackd2-dev jackd2 libjemalloc-dev
       - name: Build
         env:
           STATIC: ${{ matrix.static }}
