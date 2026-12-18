@@ -23,6 +23,17 @@ ossia_add_test(SafeMathTest "${CMAKE_CURRENT_SOURCE_DIR}/Math/SafeMathTest.cpp")
 ossia_add_test(FiltersTest  "${CMAKE_CURRENT_SOURCE_DIR}/Math/FiltersTest.cpp")
 ossia_add_test(ParseNumberTest "${CMAKE_CURRENT_SOURCE_DIR}/Misc/ParseNumberTest.cpp")
 ossia_add_test(ThreadStackTest "${CMAKE_CURRENT_SOURCE_DIR}/Misc/ThreadStackTest.cpp")
+ossia_add_test(SystemAllocTest "${CMAKE_CURRENT_SOURCE_DIR}/Misc/SystemAllocTest.cpp")
+if(UNIX AND NOT APPLE)
+  # With an allocator interposed on the C library's, as LD_PRELOAD does: the
+  # system allocator must then be that one, which other modules free with.
+  find_library(OSSIA_TEST_JEMALLOC NAMES jemalloc)
+  if(OSSIA_TEST_JEMALLOC)
+    add_test(NAME ossia_target_SystemAllocTest_preloaded COMMAND ossia_SystemAllocTest)
+    set_tests_properties(ossia_target_SystemAllocTest_preloaded
+      PROPERTIES ENVIRONMENT "LD_PRELOAD=${OSSIA_TEST_JEMALLOC}")
+  endif()
+endif()
 if(OSSIA_ENABLE_JACK AND TARGET jack AND NOT WIN32)
   ossia_add_test(JackThreadCreatorTest "${CMAKE_CURRENT_SOURCE_DIR}/Audio/JackThreadCreatorTest.cpp")
   target_link_libraries(ossia_JackThreadCreatorTest PRIVATE jack)
