@@ -68,6 +68,8 @@ ossia_add_test(ZeroconfServerFdTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/Zerocon
 if(NOT WIN32)
   ossia_add_test(OSC_UnixTest   "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSC_UnixTest.cpp")
   ossia_add_test(OSC_UDPTest   "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSC_UDPTest.cpp")
+  # A device destroyed while datagrams arrive. Meant to be run under ASan or TSan.
+  ossia_add_test(OSCDeviceReleaseUnderTrafficTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSCDeviceReleaseUnderTrafficTest.cpp")
   ossia_add_test(OSC_TCP_SlipTest   "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSC_TCP_SlipTest.cpp")
   ossia_add_test(OSC_WS_Test   "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSC_WS_Test.cpp")
   ossia_add_test(WebSocketClientTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/WebSocketClientTest.cpp")
