@@ -383,4 +383,44 @@ TEST_CASE(
 
   REQUIRE(!got_message);
 }
+
+TEST_CASE(
+    "test_unix_datagram_socket_stopped_hands_no_datagram", "test_socket_lifetime")
+{
+  // A datagram already read when stop_receiving() is called is not handed to
+  // the callback, and nothing is received afterwards.
+  boost::asio::io_context ctx;
+
+  const std::string path = "/tmp/ossia-socket-lifetime-test-stop.dgram";
+  ::unlink(path.c_str());
+
+  ossia::net::fd_configuration conf;
+  conf.fd = path;
+
+  auto sock = std::make_unique<ossia::net::unix_datagram_socket>(conf, ctx);
+  sock->open();
+
+  int received = 0;
+  sock->receive([&](const char*, std::size_t) {
+    // The first datagram stops the socket; the second one is already queued
+    if(++received == 1)
+      sock->stop_receiving();
+  });
+
+  boost::asio::local::datagram_protocol::socket sender{ctx};
+  sender.open();
+  const char msg[] = "hello";
+  sender.send_to(
+      boost::asio::buffer(msg), boost::asio::local::datagram_protocol::endpoint{path});
+  sender.send_to(
+      boost::asio::buffer(msg), boost::asio::local::datagram_protocol::endpoint{path});
+
+  drain(ctx);
+  CHECK(received == 1);
+
+  sock.reset();
+  drain(ctx);
+  ::unlink(path.c_str());
+  CHECK(received == 1);
+}
 #endif
