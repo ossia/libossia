@@ -59,6 +59,37 @@ inline void score_release_device(
   wait2.wait_for(std::chrono::seconds(1));
 }
 
+//! Runs a context on a thread of its own, as score does: run() again when it
+//! returns, for something may stop the context (destroying a WebSocket client
+//! device does: websocket_client::stop calls websocketpp's endpoint::stop,
+//! which stops the io_context it was given).
+struct context_thread
+{
+  explicit context_thread(std::shared_ptr<ossia::net::network_context> c)
+      : ctx{std::move(c)}
+  {
+  }
+  context_thread(const context_thread&) = delete;
+  context_thread& operator=(const context_thread&) = delete;
+  ~context_thread() { join(); }
+
+  void join()
+  {
+    if(!thread.joinable())
+      return;
+    running = false;
+    ctx->context.stop();
+    thread.join();
+  }
+
+  std::shared_ptr<ossia::net::network_context> ctx;
+  std::atomic_bool running{true};
+  std::thread thread{[this] {
+    while(running)
+      ctx->run();
+  }};
+};
+
 //! Pumps a context run by no other thread
 inline void pump(ossia::net::network_context& ctx)
 {
@@ -118,7 +149,7 @@ void released_by_score_under_traffic(const Transport& transport)
   // As in score: the context runs on its own thread, another one sends without
   // pause, and the GUI thread creates and releases OSC devices.
   auto ctx = std::make_shared<ossia::net::network_context>();
-  std::thread net_thread{[ctx] { ctx->run(); }};
+  context_thread net_thread{ctx};
 
   std::atomic_bool sending{true};
   std::thread sender_thread{[&] {
@@ -140,6 +171,10 @@ void released_by_score_under_traffic(const Transport& transport)
       p->add_callback([&](const ossia::value&) { applied++; });
     }));
     created.wait();
+    // A transport that connects in several steps (a WebSocket handshake) gets
+    // the time to connect
+    if constexpr(requires { Transport::connection_time; })
+      std::this_thread::sleep_for(Transport::connection_time);
     std::this_thread::sleep_for(std::chrono::microseconds(200 + 37 * (i % 50)));
 
     score_release_device(*ctx, std::move(dev));
@@ -147,7 +182,6 @@ void released_by_score_under_traffic(const Transport& transport)
 
   sending = false;
   sender_thread.join();
-  ctx->context.stop();
   net_thread.join();
 
   CHECK(applied > 0);
@@ -163,7 +197,7 @@ void destroyed_off_the_network_thread_under_traffic(const Transport& transport)
   // of the context: a parameter made while the context applies datagrams is
   // another matter (generic_node::create_parameter is not synchronized).
   auto ctx = std::make_shared<ossia::net::network_context>();
-  std::thread net_thread{[ctx] { ctx->run(); }};
+  context_thread net_thread{ctx};
 
   std::atomic_bool sending{true};
   std::thread sender_thread{[&] {
@@ -183,13 +217,16 @@ void destroyed_off_the_network_thread_under_traffic(const Transport& transport)
       p->add_callback([&](const ossia::value&) { applied++; });
     }));
     created.wait();
+    // A transport that connects in several steps (a WebSocket handshake) gets
+    // the time to connect
+    if constexpr(requires { Transport::connection_time; })
+      std::this_thread::sleep_for(Transport::connection_time);
     std::this_thread::sleep_for(std::chrono::microseconds(200 + 37 * (i % 50)));
     dev.reset();
   }
 
   sending = false;
   sender_thread.join();
-  ctx->context.stop();
   net_thread.join();
 
   CHECK(applied > 0);
@@ -256,7 +293,7 @@ void given_another_device_under_traffic(const Transport& transport)
     p->add_callback([&](const ossia::value&) { applied++; });
   }
 
-  std::thread net_thread{[ctx] { ctx->run(); }};
+  context_thread net_thread{ctx};
   std::atomic_bool sending{true};
   std::thread sender_thread{[&] {
     typename Transport::sender sender{transport};
@@ -275,7 +312,6 @@ void given_another_device_under_traffic(const Transport& transport)
   sending = false;
   sender_thread.join();
   first.reset();
-  ctx->context.stop();
   net_thread.join();
 
   CHECK(applied > 0);
