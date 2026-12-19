@@ -185,7 +185,7 @@ bool set_current_thread_realtime(int prio, bool algo_fifo, bool log)
   int policy{};
   sched_param current{};
   if(pthread_getschedparam(pthread_self(), &policy, &current) == 0
-     && (policy == SCHED_FIFO || policy == SCHED_RR))
+     && is_realtime_policy(policy))
     return true;
   return set_thread_realtime(pthread_self(), prio, algo_fifo, log);
 #else
