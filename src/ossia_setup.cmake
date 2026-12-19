@@ -117,6 +117,8 @@ endif()
 set(THREADS_PREFER_PTHREAD_FLAG)
 find_package(Threads REQUIRED)
 target_link_libraries(ossia PUBLIC $<BUILD_INTERFACE:Threads::Threads>)
+# dlsym (ossia/detail/system_alloc.cpp); part of libc from glibc 2.34.
+target_link_libraries(ossia PRIVATE ${CMAKE_DL_LIBS})
 
 target_compile_options(ossia PRIVATE ${OSSIA_COMPILE_OPTIONS})
 target_link_libraries(ossia PRIVATE ${OSSIA_LINK_OPTIONS})

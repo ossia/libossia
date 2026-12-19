@@ -64,6 +64,7 @@ set(API_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/detail/string_algorithms.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/detail/string_map.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/detail/string_view.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/detail/system_alloc.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/detail/thread.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/detail/thread_priority.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/detail/timed_vec.hpp"
@@ -259,6 +260,7 @@ set(SRCS
     ${API_HEADERS}
 #    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/ossia.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/context.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/detail/system_alloc.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/detail/thread.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/detail/any_map.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/detail/disable_fpe.cpp"

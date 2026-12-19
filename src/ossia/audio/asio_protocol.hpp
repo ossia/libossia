@@ -664,12 +664,7 @@ private:
       return 0;
     }();
 
-    self->tick_start();
-
-    if(self->stop_processing)
-    {
-      self->tick_clear();
-      // Clear output buffers
+    const auto silence = [self, doubleBufferIndex] {
       for(int i = 0; i < self->m_outputCount; i++)
       {
         auto& info = self->m_bufferInfos[self->m_inputCount + i];
@@ -683,6 +678,18 @@ private:
       if(self->m_postOutput)
         ASIOOutputReady();
       return nullptr;
+    };
+
+    // The driver runs nothing of ours on its thread before this callback.
+    if(ossia::warm_up_thread_allocator()) [[unlikely]]
+      return silence();
+
+    self->tick_start();
+
+    if(self->stop_processing)
+    {
+      self->tick_clear();
+      return silence();
     }
 
     const long frames = self->m_bufferSize;

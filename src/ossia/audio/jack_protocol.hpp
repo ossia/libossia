@@ -11,6 +11,12 @@
 #include <weak_libjack.h>
 #if defined(_WIN32)
 #include <TlHelp32.h>
+#else
+#include <pthread.h>
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 #endif
 
 #include <algorithm>
@@ -58,10 +64,105 @@ inline bool has_jackd_process()
 }
 #endif
 
+#if !defined(_WIN32)
+namespace detail
+{
+struct jack_thread_start
+{
+  void* (*fun)(void*);
+  void* arg;
+};
+
+inline void* jack_thread_entry(void* p)
+{
+  const jack_thread_start s = *static_cast<jack_thread_start*>(p);
+  delete static_cast<jack_thread_start*>(p);
+  ossia::warm_up_thread_allocator();
+  return s.fun(s.arg);
+}
+
+//! Whether a new mapping is faulted in and locked as soon as it is created,
+//! i.e. mlockall(MCL_FUTURE) without MCL_ONFAULT is on. jack1 does that before
+//! it creates its threads, and a 16 MiB stack would then be committed and
+//! locked whole (ms to create, 16 MiB of locked memory per thread).
+inline bool new_mappings_are_locked() noexcept
+{
+#if defined(__linux__)
+  const auto page = (std::size_t)sysconf(_SC_PAGESIZE);
+  void* p = mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if(p == MAP_FAILED)
+    return false;
+  unsigned char resident = 0;
+  const bool locked = mincore(p, page, &resident) == 0 && (resident & 1);
+  munmap(p, page);
+  return locked;
+#else
+  return false;
+#endif
+}
+
+//! The stack jack_thread_creator gives a thread libjack asks for with attr:
+//! the one of the other libossia threads, unless that would lock it whole.
+inline std::size_t jack_thread_stack_size(const pthread_attr_t* attr) noexcept
+{
+  std::size_t requested{};
+  if(attr)
+    pthread_attr_getstacksize(attr, &requested);
+  if(new_mappings_are_locked())
+    return requested;
+  return std::max(requested, ossia::thread::stack_size);
+}
+
+// libjack creates the process thread, which runs our audio callback, with a
+// fixed 512 KiB stack (jack2's THREAD_STACK); give it the stack of the other
+// libossia threads, keeping libjack's scheduling.
+inline int jack_thread_creator(
+    pthread_t* thread, const pthread_attr_t* attr, void* (*fun)(void*), void* arg)
+{
+  auto* start = new jack_thread_start{fun, arg};
+
+  pthread_attr_t a;
+  pthread_attr_init(&a);
+  if(attr)
+  {
+    int v{};
+    sched_param param{};
+    if(pthread_attr_getdetachstate(attr, &v) == 0)
+      pthread_attr_setdetachstate(&a, v);
+    if(pthread_attr_getinheritsched(attr, &v) == 0)
+      pthread_attr_setinheritsched(&a, v);
+    if(pthread_attr_getschedpolicy(attr, &v) == 0)
+      pthread_attr_setschedpolicy(&a, v);
+    if(pthread_attr_getschedparam(attr, &param) == 0)
+      pthread_attr_setschedparam(&a, &param);
+    if(pthread_attr_getscope(attr, &v) == 0)
+      pthread_attr_setscope(&a, v);
+  }
+  if(const auto size = jack_thread_stack_size(attr); size > 0)
+    pthread_attr_setstacksize(&a, size);
+  int err = pthread_create(thread, &a, jack_thread_entry, start);
+  pthread_attr_destroy(&a);
+
+  if(err != 0)
+    err = pthread_create(thread, attr, jack_thread_entry, start);
+  if(err != 0)
+    delete start;
+  return err;
+}
+}
+#endif
+
 struct jack_client
 {
+  // The creator is process-wide: every libjack user in the process (e.g.
+  // PortAudio's JACK host API) gets it while a client is open, and it is
+  // taken back when the client closes, so that libjack never calls into this
+  // image once it may be unloaded (a Pd or Max external).
   jack_client(std::string name) noexcept
   {
+#if !defined(_WIN32)
+    jack_set_thread_creator(&detail::jack_thread_creator);
+#endif
     client = jack_client_open(name.c_str(), JackNoStartServer, nullptr);
   }
 
@@ -69,6 +170,10 @@ struct jack_client
   {
     if(client)
       jack_client_close(client);
+#if !defined(_WIN32)
+    // Not nullptr: jack1 calls whatever it was given.
+    jack_set_thread_creator(&pthread_create);
+#endif
   }
   operator jack_client_t*() const noexcept { return client; }
 
@@ -333,6 +438,10 @@ private:
     }();
 
     auto& self = *static_cast<jack_engine*>(arg);
+    // Warmed up by jack_thread_creator, except on Windows.
+    if(ossia::warm_up_thread_allocator()) [[unlikely]]
+      return clear_buffers(self, nframes, self.output_ports.size());
+
     self.tick_start();
 
     const auto inputs = self.input_ports.size();

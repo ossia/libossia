@@ -100,6 +100,13 @@ private:
       return 0;
     }();
 
+    // SDL runs nothing of ours on its thread before this callback.
+    if(ossia::warm_up_thread_allocator()) [[unlikely]]
+    {
+      memset(data, 0, bytes);
+      return;
+    }
+
     auto& self = *static_cast<sdl_protocol*>(userData);
     self.tick_start();
     if(!self.m_start)

@@ -15,6 +15,7 @@
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__) && !defined(OSSIA_FREESTANDING)
 #define OSSIA_THREAD_PTHREAD 1
 #include <pthread.h>
+#include <sched.h>
 #endif
 
 namespace ossia
@@ -85,11 +86,36 @@ OSSIA_EXPORT
 bool set_thread_realtime(std::thread& t, int prio = 95, bool algo_fifo = true);
 OSSIA_EXPORT
 bool set_thread_realtime(ossia::thread& t, int prio = 95, bool algo_fifo = true);
+#if defined(OSSIA_THREAD_PTHREAD)
+//! SCHED_FIFO or SCHED_RR. Linux reports a policy set with
+//! SCHED_RESET_ON_FORK (rtkit, PipeWire, jack2's fallback) with that flag.
+constexpr bool is_realtime_policy(int policy) noexcept
+{
+#if defined(__linux__)
+  policy &= ~0x40000000; // SCHED_RESET_ON_FORK
+#endif
+  return policy == SCHED_FIFO || policy == SCHED_RR;
+}
+#endif
+
 //! For threads created by a library, e.g. an audio API's callback thread.
 //! A thread that already has a real-time policy keeps it. Audio callbacks
 //! pass log = false: logging allocates and locks.
 OSSIA_EXPORT
 bool set_current_thread_realtime(int prio = 95, bool algo_fifo = true, bool log = true);
+
+//! Allocates and frees one block of each small size (up to 4 KiB), once per
+//! thread: an allocator sets up its per-thread state, and its storage for a
+//! size, the first time a thread asks for it (microseconds, page faults, and a
+//! global lock under contention). For real-time threads only: each warmed
+//! thread keeps that storage (a few hundred kB with snmalloc). The audio
+//! backends call it where their thread starts, or, when the audio API gives
+//! no access to its thread before the first callback, in that callback,
+//! which then outputs silence instead of running the engine.
+//! Returns true when this call did the work, false when the thread was
+//! already warm (or on platforms where it does nothing).
+OSSIA_EXPORT
+bool warm_up_thread_allocator() noexcept;
 
 //! Keeps the process's memory resident (mlockall), so that a real-time
 //! thread never waits for a page to come back from swap. Pages are locked as

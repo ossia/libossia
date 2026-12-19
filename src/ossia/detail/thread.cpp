@@ -9,6 +9,8 @@
 #include <boost/predef.h>
 
 #include <cstdint>
+#include <cstdlib>
+#include <iterator>
 #include <optional>
 #include <system_error>
 #include <string>
@@ -66,37 +68,30 @@ void preload_memory(const void* ptr, std::size_t size)
   touch_pages(ptr, size);
 }
 
+// No allocation: an audio callback names its thread on its first call.
+static void set_thread_description(HANDLE hdl, std::string_view name)
+{
+  if(!hdl)
+    return;
+  wchar_t wname[64]{};
+  name = name.substr(0, std::size(wname) - 1);
+  if(!name.empty())
+  {
+    const int n = MultiByteToWideChar(
+        CP_UTF8, 0, name.data(), (int)name.size(), wname, (int)std::size(wname) - 1);
+    wname[n > 0 ? n : 0] = 0;
+  }
+  SetThreadDescription(hdl, wname);
+}
+
 void set_thread_name(std::thread& t, std::string_view name)
 {
-  auto hdl = reinterpret_cast<HANDLE>(t.native_handle());
-  std::wstring wname;
-  if (!name.empty())
-  {
-    const int sizeNeeded = MultiByteToWideChar(CP_UTF8, 0, name.data(), name.size(), nullptr, 0);
-    if(sizeNeeded > 0) {
-      wname.resize(sizeNeeded);
-      MultiByteToWideChar(CP_UTF8, 0, name.data(), name.size(), wname.data(), sizeNeeded);
-    }
-  }
-  SetThreadDescription(hdl, wname.data());
+  set_thread_description(reinterpret_cast<HANDLE>(t.native_handle()), name);
 }
 
 void set_thread_name(std::string_view name)
 {
-  auto hdl = GetCurrentThread();
-  if(!hdl)
-    return;
-
-  std::wstring wname;
-  if (!name.empty())
-  {
-    const int sizeNeeded = MultiByteToWideChar(CP_UTF8, 0, name.data(), name.size(), nullptr, 0);
-    if(sizeNeeded > 0) {
-      wname.resize(sizeNeeded);
-      MultiByteToWideChar(CP_UTF8, 0, name.data(), name.size(), wname.data(), sizeNeeded);
-    }
-  }
-  SetThreadDescription(hdl, wname.data());
+  set_thread_description(GetCurrentThread(), name);
 }
 bool set_thread_realtime(ossia::thread& t, int prio, bool algo_fifo)
 {
@@ -105,19 +100,7 @@ bool set_thread_realtime(ossia::thread& t, int prio, bool algo_fifo)
 
 void set_thread_name(ossia::thread& t, std::string_view name)
 {
-  auto hdl = reinterpret_cast<HANDLE>(t.native_handle());
-  std::wstring wname;
-  if(!name.empty())
-  {
-    const int sizeNeeded
-        = MultiByteToWideChar(CP_UTF8, 0, name.data(), name.size(), nullptr, 0);
-    if(sizeNeeded > 0)
-    {
-      wname.resize(sizeNeeded);
-      MultiByteToWideChar(CP_UTF8, 0, name.data(), name.size(), wname.data(), sizeNeeded);
-    }
-  }
-  SetThreadDescription(hdl, wname.data());
+  set_thread_description(reinterpret_cast<HANDLE>(t.native_handle()), name);
 }
 
 void set_thread_pinned(std::thread& t, int cpu) { }
@@ -202,7 +185,7 @@ bool set_current_thread_realtime(int prio, bool algo_fifo, bool log)
   int policy{};
   sched_param current{};
   if(pthread_getschedparam(pthread_self(), &policy, &current) == 0
-     && (policy == SCHED_FIFO || policy == SCHED_RR))
+     && is_realtime_policy(policy))
     return true;
   return set_thread_realtime(pthread_self(), prio, algo_fifo, log);
 #else
@@ -779,6 +762,34 @@ const thread_specs& get_thread_specs() noexcept
 
 namespace ossia
 {
+bool warm_up_thread_allocator() noexcept
+{
+#if defined(__EMSCRIPTEN__) || defined(OSSIA_FREESTANDING)
+  return false;
+#else
+  static thread_local bool done = false;
+  if(done)
+    return false;
+  done = true;
+
+  // The small size classes of the common allocators. Each one warmed keeps
+  // a slab or a run of pages resident for the thread: up to 4 KiB that is
+  // about 430 kB per thread with snmalloc as score configures it (2.4 MB up
+  // to 64 KiB), 40 kB with glibc. Larger blocks are rare on a real-time
+  // thread and are not worth keeping around for every one.
+  static constexpr std::size_t sizes[]
+      = {16,  32,  48,  64,  80,   96,   112,  128,  160,  192,  224,  256,  320,  384,
+         448, 512, 640, 768, 896, 1024, 1280, 1536, 1792, 2048, 2560, 3072, 3584, 4096};
+  // volatile: a malloc / free pair whose result is unused may be elided.
+  void* volatile blocks[std::size(sizes)];
+  for(std::size_t i = 0; i < std::size(sizes); i++)
+    blocks[i] = std::malloc(sizes[i]);
+  for(std::size_t i = 0; i < std::size(sizes); i++)
+    std::free(blocks[i]);
+  return true;
+#endif
+}
+
 #if defined(OSSIA_THREAD_PTHREAD)
 namespace
 {
