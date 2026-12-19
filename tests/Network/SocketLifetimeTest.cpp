@@ -159,6 +159,74 @@ TEST_CASE("test_serial_line_destroyed_with_pending_read", "test_socket_lifetime"
 }
 #endif
 
+#if !defined(_WIN32)
+namespace
+{
+//! A serial_socket stopped between two frames hands the second one to nobody,
+//! and is destroyed with its read still pending afterwards.
+template <typename Framing>
+void serial_stopped_hands_nothing(const std::string& frame)
+{
+  pty_pair pty;
+  if(!pty.valid())
+    SKIP("could not allocate a pseudo-terminal");
+
+  boost::asio::io_context ctx;
+  ossia::net::serial_configuration conf;
+  conf.port = pty.slave;
+  auto sock = std::make_unique<ossia::net::serial_socket<Framing>>(conf, ctx);
+  sock->connect();
+  drain(ctx);
+
+  int received = 0;
+  sock->receive([&](const unsigned char*, std::size_t) { received++; });
+
+  // What is written to the master reaches the slave a little later
+  auto run_for_a_while = [&] {
+    for(int i = 0; i < 20; i++)
+    {
+      ctx.run_for(std::chrono::milliseconds(5));
+      ctx.restart();
+    }
+  };
+
+  REQUIRE(::write(pty.master, frame.data(), frame.size()) == ssize_t(frame.size()));
+  run_for_a_while();
+  REQUIRE(received == 1);
+
+  sock->stop_receiving();
+  REQUIRE(::write(pty.master, frame.data(), frame.size()) == ssize_t(frame.size()));
+  run_for_a_while();
+  CHECK(received == 1);
+
+  sock.reset();
+  drain(ctx);
+  CHECK(received == 1);
+}
+}
+
+TEST_CASE("test_serial_socket_stopped_hands_nothing", "test_socket_lifetime")
+{
+  serial_stopped_hands_nothing<ossia::net::no_framing>("x");
+}
+
+TEST_CASE("test_serial_slip_stopped_hands_nothing", "test_socket_lifetime")
+{
+  serial_stopped_hands_nothing<ossia::net::slip_framing>("\xC0x\xC0");
+}
+
+TEST_CASE("test_serial_cobs_stopped_hands_nothing", "test_socket_lifetime")
+{
+  serial_stopped_hands_nothing<ossia::net::cobs_framing>(std::string("\x02x\0", 3));
+}
+
+TEST_CASE("test_serial_size_prefix_stopped_hands_nothing", "test_socket_lifetime")
+{
+  serial_stopped_hands_nothing<ossia::net::size_prefix_framing>(
+      std::string("\0\0\0\x01x", 5));
+}
+#endif
+
 TEST_CASE("test_udp_receive_socket_destroyed_with_pending_read", "test_socket_lifetime")
 {
   boost::asio::io_context ctx;

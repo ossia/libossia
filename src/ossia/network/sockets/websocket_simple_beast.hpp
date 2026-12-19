@@ -6,6 +6,7 @@
 #include <ossia/network/sockets/websocket_client_interface.hpp>
 #include <ossia/network/sockets/websocket_factory.hpp>
 #include <ossia/network/sockets/websocket_server_beast.hpp>
+#include <ossia/network/sockets/writers.hpp>
 
 #include <mutex>
 
@@ -30,8 +31,11 @@ struct websocket_simple_client_beast
   {
     m_client = make_websocket_client(
         m_context,
-        [handler = std::move(onMessage)](
+        [handler = std::move(onMessage), receiving = m_receiving.watch()](
             const ws_connection_handle&, ws_opcode, std::string& data) {
+      auto lock = receive_guard::hold(receiving);
+      if(!lock)
+        return;
       handler((const unsigned char*)data.data(), data.size());
     });
     m_client->on_open.connect<&websocket_simple_client_beast::forward_open>(*this);
@@ -39,6 +43,14 @@ struct websocket_simple_client_beast
     m_client->on_fail.connect<&websocket_simple_client_beast::forward_fail>(*this);
 
     m_client->connect(m_host);
+  }
+
+  void stop_receiving() { m_receiving.stop(); }
+
+  template <typename F>
+  void with_receive_lock(F&& f)
+  {
+    m_receiving.with_lock(std::forward<F>(f));
   }
 
   void write(const char* data, std::size_t sz)
@@ -66,6 +78,7 @@ struct websocket_simple_client_beast
   boost::asio::io_context& m_context;
   std::string m_host;
   std::unique_ptr<websocket_client_interface> m_client;
+  receive_guard m_receiving;
 };
 
 /// Duck-typed simple websocket server for use with osc_generic_server_protocol.
@@ -92,13 +105,23 @@ struct websocket_simple_server_beast
   void listen(F onMessage)
   {
     m_server.set_message_handler(
-        [handler = std::move(onMessage)](
+        [handler = std::move(onMessage), receiving = m_receiving.watch()](
             const ws_connection_handle&, ws_opcode, const std::string& data) {
-      handler((const unsigned char*)data.data(), data.size());
+      auto lock = receive_guard::hold(receiving);
+      if(lock)
+        handler((const unsigned char*)data.data(), data.size());
       return server_reply{};
     });
 
     m_server.listen(m_port);
+  }
+
+  void stop_receiving() { m_receiving.stop(); }
+
+  template <typename F>
+  void with_receive_lock(F&& f)
+  {
+    m_receiving.with_lock(std::forward<F>(f));
   }
 
   void write(const char* data, std::size_t sz)
@@ -119,6 +142,7 @@ struct websocket_simple_server_beast
   ossia::mutex_t m_listeners_mutex;
   std::vector<std::shared_ptr<void>> m_listeners TS_GUARDED_BY(m_listeners_mutex);
   int m_port{};
+  receive_guard m_receiving;
 };
 
 }
