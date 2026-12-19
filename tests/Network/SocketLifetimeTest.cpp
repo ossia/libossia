@@ -265,6 +265,41 @@ TEST_CASE("test_udp_receive_socket_destroyed_after_close", "test_socket_lifetime
   drain(ctx);
 }
 
+TEST_CASE("test_udp_receive_socket_stopped_hands_no_datagram", "test_socket_lifetime")
+{
+  // A datagram already read when stop_receiving() is called is not handed to
+  // the callback, and nothing is received afterwards.
+  boost::asio::io_context ctx;
+
+  ossia::net::inbound_socket_configuration conf;
+  conf.bind = "127.0.0.1";
+  conf.port = 23451;
+
+  auto sock = std::make_unique<ossia::net::udp_receive_socket>(conf, ctx);
+  sock->open();
+
+  int received = 0;
+  sock->receive([&](const char*, std::size_t) {
+    // The first datagram stops the socket; the second one is already queued
+    if(++received == 1)
+      sock->stop_receiving();
+  });
+
+  boost::asio::ip::udp::socket sender{ctx, boost::asio::ip::udp::v4()};
+  const boost::asio::ip::udp::endpoint to{
+      boost::asio::ip::make_address("127.0.0.1"), conf.port};
+  const char msg[] = "hello";
+  sender.send_to(boost::asio::buffer(msg), to);
+  sender.send_to(boost::asio::buffer(msg), to);
+
+  drain(ctx);
+  CHECK(received == 1);
+
+  sock.reset();
+  drain(ctx);
+  CHECK(received == 1);
+}
+
 TEST_CASE("test_tcp_client_destroyed_after_close", "test_socket_lifetime")
 {
   boost::asio::io_context ctx;
