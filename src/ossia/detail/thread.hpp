@@ -15,6 +15,7 @@
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__) && !defined(OSSIA_FREESTANDING)
 #define OSSIA_THREAD_PTHREAD 1
 #include <pthread.h>
+#include <sched.h>
 #endif
 
 namespace ossia
@@ -85,6 +86,18 @@ OSSIA_EXPORT
 bool set_thread_realtime(std::thread& t, int prio = 95, bool algo_fifo = true);
 OSSIA_EXPORT
 bool set_thread_realtime(ossia::thread& t, int prio = 95, bool algo_fifo = true);
+#if defined(OSSIA_THREAD_PTHREAD)
+//! SCHED_FIFO or SCHED_RR. Linux reports a policy set with
+//! SCHED_RESET_ON_FORK (rtkit, PipeWire, jack2's fallback) with that flag.
+constexpr bool is_realtime_policy(int policy) noexcept
+{
+#if defined(__linux__)
+  policy &= ~0x40000000; // SCHED_RESET_ON_FORK
+#endif
+  return policy == SCHED_FIFO || policy == SCHED_RR;
+}
+#endif
+
 //! For threads created by a library, e.g. an audio API's callback thread.
 //! A thread that already has a real-time policy keeps it. Audio callbacks
 //! pass log = false: logging allocates and locks.
