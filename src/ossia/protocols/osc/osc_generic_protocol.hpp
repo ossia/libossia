@@ -135,6 +135,18 @@ public:
 
   ~osc_generic_bidir_protocol() override = default;
 
+  //! No datagram is applied from now on; waits for one being applied on the
+  //! thread of the context. ~generic_device calls it before it clears its
+  //! tree, which may happen on another thread. Not to be called with a lock
+  //! that applying a message takes.
+  void stop() override
+  {
+    if constexpr(!std::is_same_v<RecvSocket, ossia::net::null_socket>)
+    {
+      from_client.stop_receiving();
+    }
+  }
+
   bool update(ossia::net::node_base& node_base) override { return false; }
 
   bool pull(ossia::net::parameter_base& parameter_base) override { return false; }
