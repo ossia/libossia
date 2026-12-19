@@ -135,6 +135,28 @@ using counted_set = ossia::hash_set<
     counting_allocator<std::uint64_t>>;
 }
 
+TEST_CASE("An empty hash_map or hash_set does not allocate")
+{
+  g_stats = {};
+  {
+    counted_map m;
+    counted_set s;
+    CHECK(m.empty());
+    CHECK(m.find("/a") == m.end());
+    CHECK_FALSE(m.contains(std::string_view{"/a"}));
+    CHECK(m.erase(std::string("/a")) == 0);
+    CHECK_FALSE(s.contains(42));
+    m.clear();
+    s.clear();
+
+    counted_map moved_to = std::move(m);
+    counted_map copy = moved_to;
+    CHECK(copy.empty());
+  }
+  CHECK(g_stats.allocations == 0);
+  CHECK(g_stats.live_bytes == 0);
+}
+
 TEST_CASE("A reserved hash_map does not allocate while it is filled up to its reservation")
 {
   g_stats = {};
