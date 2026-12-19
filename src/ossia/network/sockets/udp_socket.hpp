@@ -91,6 +91,15 @@ public:
     m_receiving->on = false;
   }
 
+  //! Runs f while no datagram is being handed to a callback, e.g. to change
+  //! what the callback reads. Not to be called with a lock that callback takes.
+  template <typename F>
+  void with_receive_lock(F&& f)
+  {
+    std::lock_guard lock{m_receiving->mutex};
+    f();
+  }
+
   void open()
   {
     {

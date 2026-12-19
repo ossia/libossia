@@ -370,3 +370,95 @@ TEST_CASE("osc_device_stopped_applies_nothing_unix", "[osc][unix][lifetime]")
       unix_transport{ossia_test::unix_socket_path("release_stopped")});
 }
 #endif
+
+namespace
+{
+template <typename Transport>
+void receives_once_it_has_its_device(const Transport& transport)
+{
+  // A datagram that arrives before the protocol has its device waits for it,
+  // rather than being read on the thread of the context while the device is
+  // constructed.
+  auto ctx = std::make_shared<ossia::net::network_context>();
+  auto proto = transport.make(ctx);
+
+  typename Transport::sender sender{transport};
+  sender.send();
+  pump(*ctx);
+
+  auto dev = std::make_unique<ossia::net::generic_device>(std::move(proto), "dev");
+  auto& foo = ossia::net::create_node(dev->get_root_node(), "/foo");
+  auto p = foo.create_parameter(ossia::val_type::INT);
+  int applied = 0;
+  p->add_callback([&](const ossia::value&) { applied++; });
+
+  pump(*ctx);
+  CHECK(applied == 1);
+}
+
+template <typename Transport>
+void given_another_device_under_traffic(const Transport& transport)
+{
+  // set_device() with another device, while the context applies datagrams on
+  // its own thread: the device is not changed under a datagram being applied.
+  auto ctx = std::make_shared<ossia::net::network_context>();
+  ossia::net::generic_device second{"second"};
+  auto first = device_maker<Transport>{transport, ctx}();
+  std::atomic_int applied{0};
+  for(ossia::net::generic_device* dev : {first.get(), &second})
+  {
+    auto& foo = ossia::net::create_node(dev->get_root_node(), "/foo");
+    auto p = foo.create_parameter(ossia::val_type::INT);
+    p->add_callback([&](const ossia::value&) { applied++; });
+  }
+
+  std::thread net_thread{[ctx] { ctx->run(); }};
+  std::atomic_bool sending{true};
+  std::thread sender_thread{[&] {
+    typename Transport::sender sender{transport};
+    while(sending.load(std::memory_order_relaxed))
+      sender.send();
+  }};
+
+  for(int i = 0; i < 200; i++)
+  {
+    auto& dev = i % 2 == 0 ? second : *first;
+    first->get_protocol().set_device(dev);
+    std::this_thread::sleep_for(std::chrono::microseconds(100 + 37 * (i % 20)));
+  }
+  first->get_protocol().set_device(*first);
+
+  sending = false;
+  sender_thread.join();
+  first.reset();
+  ctx->context.stop();
+  net_thread.join();
+
+  CHECK(applied > 0);
+}
+}
+
+TEST_CASE("osc_device_receives_once_it_has_its_device", "[osc][udp][lifetime]")
+{
+  receives_once_it_has_its_device(udp_transport{23501});
+}
+
+TEST_CASE("osc_protocol_given_another_device_under_traffic", "[osc][udp][lifetime]")
+{
+  given_another_device_under_traffic(udp_transport{23541});
+}
+
+#if defined(BOOST_ASIO_HAS_LOCAL_SOCKETS)
+TEST_CASE("osc_device_receives_once_it_has_its_device_unix", "[osc][unix][lifetime]")
+{
+  receives_once_it_has_its_device(
+      unix_transport{ossia_test::unix_socket_path("release_device")});
+}
+
+TEST_CASE(
+    "osc_protocol_given_another_device_under_traffic_unix", "[osc][unix][lifetime]")
+{
+  given_another_device_under_traffic(
+      unix_transport{ossia_test::unix_socket_path("release_other_device")});
+}
+#endif
