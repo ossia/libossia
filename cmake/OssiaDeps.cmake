@@ -1,3 +1,14 @@
+# Read by the dependencies we add_library() ourselves (re2), so it has to be
+# known before them: left empty, add_library() follows BUILD_SHARED_LIBS, and
+# a shared re2 exports nothing on Windows.
+if("${CMAKE_CXX_FLAGS}" MATCHES "sanitize=" AND BUILD_SHARED_LIBS)
+  # A static copy in each of several shared libraries is an ODR violation for
+  # the sanitizers: share one.
+  set(OSSIA_PREFERRED_3RDPARTY_LIBRARY_FORMAT SHARED)
+else()
+  set(OSSIA_PREFERRED_3RDPARTY_LIBRARY_FORMAT STATIC)
+endif()
+
 find_package(Git)
 
 if(Git_FOUND AND OSSIA_SUBMODULE_AUTOUPDATE)
