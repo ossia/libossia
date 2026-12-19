@@ -593,6 +593,17 @@ struct domain_minmax_creation_visitor
 
   OSSIA_INLINE domain operator()(bool min, bool max) { return domain_base<bool>{}; }
 
+  // A bound read from JSON is an int when written without a fraction: a
+  // range may have one bound of each type, and bounds a float
+  OSSIA_INLINE domain operator()(int min, float max)
+  {
+    return domain_base<float>(static_cast<float>(min), max);
+  }
+  OSSIA_INLINE domain operator()(float min, int max)
+  {
+    return domain_base<float>(min, static_cast<float>(max));
+  }
+
   template <std::size_t N>
   OSSIA_INLINE domain
   operator()(const std::array<float, N>& lhs, const std::array<float, N>& rhs)
