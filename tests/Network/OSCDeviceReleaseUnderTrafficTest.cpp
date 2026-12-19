@@ -1,6 +1,7 @@
 // This is an open source non-commercial project. Dear PVS-Studio, please check it.
 // PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 
+#include "UnixSocketTestUtils.hpp"
 #include "include_catch.hpp"
 
 #include <ossia/network/base/node_functions.hpp>
@@ -11,6 +12,7 @@
 
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/ip/udp.hpp>
+#include <boost/asio/local/datagram_protocol.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/use_future.hpp>
@@ -84,6 +86,49 @@ struct udp_transport
     boost::asio::ip::udp::endpoint endpoint;
   };
 };
+
+#if defined(BOOST_ASIO_HAS_LOCAL_SOCKETS)
+struct unix_transport
+{
+  std::string path;
+
+  std::unique_ptr<ossia::net::protocol_base>
+  make(const ossia::net::network_context_ptr& ctx) const
+  {
+    ossia::net::osc_protocol_configuration conf;
+    conf.mode = ossia::net::osc_protocol_configuration::HOST;
+    conf.version = ossia::net::osc_protocol_configuration::OSC1_0;
+    ossia::net::unix_dgram_configuration unix_conf;
+    unix_conf.local = ossia::net::receive_fd_configuration{{path}};
+    // Written to only when the device sends, which it does not here
+    unix_conf.remote = ossia::net::send_fd_configuration{{path + ".out"}};
+    conf.transport = unix_conf;
+    return ossia::net::make_osc_protocol(ctx, conf);
+  }
+
+  struct sender
+  {
+    explicit sender(const unix_transport& t)
+        : endpoint{t.path}
+    {
+      socket.open();
+      // A Unix datagram socket blocks while the queue of the receiver is full
+      socket.non_blocking(true);
+    }
+
+    void send()
+    {
+      boost::system::error_code ec;
+      socket.send_to(
+          boost::asio::buffer(osc_foo_int, sizeof(osc_foo_int)), endpoint, 0, ec);
+    }
+
+    boost::asio::io_context context;
+    boost::asio::local::datagram_protocol::socket socket{context};
+    boost::asio::local::datagram_protocol::endpoint endpoint;
+  };
+};
+#endif
 
 //! The release functions below are written for any transport
 template <typename Transport>
@@ -216,3 +261,18 @@ TEST_CASE("osc_device_released_by_score_under_traffic", "[osc][udp][lifetime]")
 {
   released_by_score_under_traffic(udp_transport{23471});
 }
+
+#if defined(BOOST_ASIO_HAS_LOCAL_SOCKETS)
+TEST_CASE(
+    "osc_device_released_while_a_datagram_is_handled_unix", "[osc][unix][lifetime]")
+{
+  released_while_a_datagram_is_handled(
+      unix_transport{ossia_test::unix_socket_path("release_handled")});
+}
+
+TEST_CASE("osc_device_released_by_score_under_traffic_unix", "[osc][unix][lifetime]")
+{
+  released_by_score_under_traffic(
+      unix_transport{ossia_test::unix_socket_path("release_score")});
+}
+#endif
