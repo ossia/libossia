@@ -1,0 +1,218 @@
+// This is an open source non-commercial project. Dear PVS-Studio, please check it.
+// PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
+
+#include "include_catch.hpp"
+
+#include <ossia/network/base/node_functions.hpp>
+#include <ossia/network/base/parameter.hpp>
+#include <ossia/network/context.hpp>
+#include <ossia/network/generic/generic_device.hpp>
+#include <ossia/protocols/osc/osc_factory.hpp>
+
+#include <boost/asio/dispatch.hpp>
+#include <boost/asio/ip/udp.hpp>
+#include <boost/asio/post.hpp>
+#include <boost/asio/strand.hpp>
+#include <boost/asio/use_future.hpp>
+
+#include <atomic>
+#include <chrono>
+#include <future>
+#include <memory>
+#include <string>
+#include <thread>
+
+/**
+ * An OSC device destroyed while datagrams arrive.
+ *
+ * score destroys a device on the thread of the network context
+ * (Device::releaseDevice: get_protocol().stop() then the last reference dropped,
+ * both dispatched to a strand of the context, the GUI thread waiting on futures).
+ * The C API, ossia-max or Python destroy it on their own thread while the
+ * context runs on another one.
+ *
+ * When the receive handler of a datagram socket re-arms async_receive_from and
+ * a datagram is already waiting, asio reads it at once and queues the completion
+ * as a successful one. A destruction queued before that completion runs first:
+ * closing the socket only aborts operations still pending in the reactor, not
+ * this one.
+ *
+ * Use-after-free: run under AddressSanitizer or ThreadSanitizer, a Release build
+ * usually survives it.
+ */
+
+namespace
+{
+//! "/foo" ,i 1
+constexpr unsigned char osc_foo_int[]
+    = {'/', 'f', 'o', 'o', 0, 0, 0, 0, ',', 'i', 0, 0, 0, 0, 0, 1};
+
+struct udp_transport
+{
+  uint16_t port{};
+
+  std::unique_ptr<ossia::net::protocol_base>
+  make(const ossia::net::network_context_ptr& ctx) const
+  {
+    ossia::net::osc_protocol_configuration conf;
+    conf.mode = ossia::net::osc_protocol_configuration::HOST;
+    conf.version = ossia::net::osc_protocol_configuration::OSC1_0;
+    ossia::net::udp_configuration udp;
+    udp.local = ossia::net::inbound_socket_configuration{"127.0.0.1", port};
+    udp.remote
+        = ossia::net::outbound_socket_configuration{"127.0.0.1", uint16_t(port + 1)};
+    conf.transport = udp;
+    return ossia::net::make_osc_protocol(ctx, conf);
+  }
+
+  struct sender
+  {
+    explicit sender(const udp_transport& t)
+        : endpoint{boost::asio::ip::make_address("127.0.0.1"), t.port}
+    {
+    }
+
+    void send()
+    {
+      boost::system::error_code ec;
+      socket.send_to(
+          boost::asio::buffer(osc_foo_int, sizeof(osc_foo_int)), endpoint, 0, ec);
+    }
+
+    boost::asio::io_context context;
+    boost::asio::ip::udp::socket socket{context, boost::asio::ip::udp::v4()};
+    boost::asio::ip::udp::endpoint endpoint;
+  };
+};
+
+//! The release functions below are written for any transport
+template <typename Transport>
+struct device_maker
+{
+  const Transport& transport;
+  const ossia::net::network_context_ptr& ctx;
+  auto operator()() const
+  {
+    return std::make_shared<ossia::net::generic_device>(transport.make(ctx), "dev");
+  }
+};
+
+//! What score's Device::releaseDevice does, called from a thread that is not
+//! the one of the context.
+void score_release_device(
+    ossia::net::network_context& ctx, std::shared_ptr<ossia::net::device_base> dev)
+{
+  auto strand = boost::asio::make_strand(ctx.context);
+  boost::asio::dispatch(strand, [d = dev] { d->get_protocol().stop(); });
+  auto wait1 = boost::asio::dispatch(strand, boost::asio::use_future);
+  wait1.wait_for(std::chrono::seconds(1));
+
+  boost::asio::dispatch(strand, [d = std::move(dev)]() mutable { d.reset(); });
+  auto wait2 = boost::asio::dispatch(strand, boost::asio::use_future);
+  wait2.wait_for(std::chrono::seconds(1));
+}
+
+//! Pumps a context run by no other thread
+void pump(ossia::net::network_context& ctx)
+{
+  for(int i = 0; i < 8; i++)
+  {
+    ctx.context.run_for(std::chrono::milliseconds(20));
+    ctx.context.restart();
+  }
+}
+
+template <typename Transport>
+void released_while_a_datagram_is_handled(const Transport& transport)
+{
+  // The exact interleaving, on one thread: the release is posted while a
+  // datagram is being handled (as score's GUI thread does while the network
+  // thread is in on_input_message), and a second datagram is already waiting.
+  auto ctx = std::make_shared<ossia::net::network_context>();
+
+  auto dev = device_maker<Transport>{transport, ctx}();
+  auto& foo = ossia::net::create_node(dev->get_root_node(), "/foo");
+  auto param = foo.create_parameter(ossia::val_type::INT);
+  REQUIRE(param);
+
+  // 'c': a datagram reached the parameter, 'R': the device was destroyed
+  std::string trace;
+  auto strand = boost::asio::make_strand(ctx->context);
+  param->add_callback([&](const ossia::value&) {
+    trace += 'c';
+    if(trace.size() > 1)
+      return;
+    // score: dispatch(strand, stop), then dispatch(strand, reset), both posted
+    // from the GUI thread while this handler runs.
+    boost::asio::post(strand, [d = dev] { d->get_protocol().stop(); });
+    boost::asio::post(strand, [&trace, d = std::move(dev)]() mutable {
+      d.reset();
+      trace += 'R';
+    });
+  });
+
+  typename Transport::sender sender{transport};
+  sender.send();
+  sender.send();
+  sender.send();
+
+  pump(*ctx);
+
+  // The device is gone, and nothing was applied to it once destroyed.
+  CAPTURE(trace);
+  CHECK(!dev);
+  CHECK(trace.starts_with('c'));
+  CHECK(trace.ends_with('R'));
+}
+
+template <typename Transport>
+void released_by_score_under_traffic(const Transport& transport)
+{
+  // As in score: the context runs on its own thread, another one sends without
+  // pause, and the GUI thread creates and releases OSC devices.
+  auto ctx = std::make_shared<ossia::net::network_context>();
+  std::thread net_thread{[ctx] { ctx->run(); }};
+
+  std::atomic_bool sending{true};
+  std::thread sender_thread{[&] {
+    typename Transport::sender sender{transport};
+    while(sending.load(std::memory_order_relaxed))
+      sender.send();
+  }};
+
+  std::atomic_int applied{0};
+  for(int i = 0; i < 200; i++)
+  {
+    auto dev = device_maker<Transport>{transport, ctx}();
+    // Nodes are created on the thread of the context, as score's explorer
+    // learns them; then the GUI thread waits a little and releases.
+    auto created = boost::asio::dispatch(
+        ctx->context, boost::asio::use_future([&] {
+      auto& foo = ossia::net::create_node(dev->get_root_node(), "/foo");
+      auto p = foo.create_parameter(ossia::val_type::INT);
+      p->add_callback([&](const ossia::value&) { applied++; });
+    }));
+    created.wait();
+    std::this_thread::sleep_for(std::chrono::microseconds(200 + 37 * (i % 50)));
+
+    score_release_device(*ctx, std::move(dev));
+  }
+
+  sending = false;
+  sender_thread.join();
+  ctx->context.stop();
+  net_thread.join();
+
+  CHECK(applied > 0);
+}
+}
+
+TEST_CASE("osc_device_released_while_a_datagram_is_handled", "[osc][udp][lifetime]")
+{
+  released_while_a_datagram_is_handled(udp_transport{23461});
+}
+
+TEST_CASE("osc_device_released_by_score_under_traffic", "[osc][udp][lifetime]")
+{
+  released_by_score_under_traffic(udp_transport{23471});
+}
