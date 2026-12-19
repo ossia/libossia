@@ -1,8 +1,11 @@
 #include <ossia/audio/audio_parameter.hpp>
 #include <ossia/audio/audio_protocol.hpp>
+#include <ossia/dataflow/telemetry.hpp>
 #include <ossia/network/base/device.hpp>
 #include <ossia/network/base/node_functions.hpp>
 
+#include <algorithm>
+#include <array>
 #include <utility>
 
 namespace ossia
@@ -208,6 +211,17 @@ void audio_protocol::advance_tick(std::size_t count)
       }
     }
   }
+
+  for(auto virt : m_live.virtaudio)
+  {
+    for(auto& chan : virt->audio)
+    {
+      if(!chan.empty())
+      {
+        chan = chan.subspan(count);
+      }
+    }
+  }
 }
 
 bool audio_protocol::pull(ossia::net::parameter_base&)
@@ -326,9 +340,30 @@ void audio_protocol::setup_buffers(ossia::audio_tick_state state)
   const std::span<float>::size_type fc = state.frames;
 
   // Prepare virtual audio inputs
+  const float main_in = main_audio_in ? main_audio_in->gain() : 1.f;
   for(auto virt : m_live.virtaudio)
   {
     virt->set_buffer_size(state.frames);
+    if(virt->input_mapping.empty())
+      continue;
+
+    // Scaled as the mapped inputs are when read: by the bus, /in/main and /in/N.
+    const float bus = virt->gain() * main_in;
+    const auto& map = virt->input_mapping;
+    for(std::size_t i = 0; i < virt->m_audio_data.size(); i++)
+    {
+      auto& dst = virt->m_audio_data[i];
+      const int c = i < map.size() ? map[i] : -1;
+      if(c < 0 || c >= state.n_in)
+      {
+        std::fill(dst.begin(), dst.end(), 0.f);
+        continue;
+      }
+      const float g = c < n_in ? bus * audio_ins[c]->gain() : bus;
+      const float* src = state.inputs[c];
+      for(std::size_t f = 0; f < dst.size(); f++)
+        dst[f] = src[f] * g;
+    }
   }
 
   // Prepare audio inputs
@@ -376,6 +411,41 @@ void audio_protocol::setup_buffers(ossia::audio_tick_state state)
         mapped->audio[i] = {state.outputs[map_channel], fc};
       else
         mapped->audio[i] = {};
+    }
+  }
+}
+
+void audio_protocol::finish_tick(const audio_tick_state& state) noexcept
+{
+  for(auto virt : m_live.virtaudio)
+  {
+    auto& data = virt->m_audio_data;
+    if(!virt->m_written && virt->input_mapping.empty())
+      for(auto& chan : data)
+        std::fill(chan.begin(), chan.end(), 0.f);
+    virt->m_written = false;
+
+    const auto& map = virt->output_mapping;
+    const std::size_t routed = std::min(map.size(), data.size());
+    for(std::size_t i = 0; i < routed; i++)
+    {
+      const int c = map[i];
+      if(c < 0 || c >= state.n_out)
+        continue;
+      float* out = state.outputs[c];
+      const auto& src = data[i];
+      const std::size_t frames = std::min(src.size(), std::size_t(state.frames));
+      for(std::size_t f = 0; f < frames; f++)
+        out[f] += src[f];
+    }
+
+    if(auto m = virt->meter.load(std::memory_order_acquire))
+    {
+      std::array<const float*, ossia::telemetry::max_meter_channels> chans;
+      const auto n = std::min(data.size(), chans.size());
+      for(std::size_t c = 0; c < n; c++)
+        chans[c] = data[c].data();
+      m->pending.accumulate(chans.data(), int(n), n > 0 ? data[0].size() : 0);
     }
   }
 }

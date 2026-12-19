@@ -72,13 +72,28 @@ protected:
   std::atomic<float> m_gain{1.f};
 };
 
+class audio_protocol;
+using audio_mapping = ossia::int_vector;
+
+//! A bus: what the graph writes to it is summed, and what reads it gets the
+//! sum. It may also start each tick from channels of the sound card, and be
+//! added to some of the card's outputs once the tick is done.
 class OSSIA_EXPORT virtual_audio_parameter final : public audio_parameter
 {
   // todo use a flat vector instead for perf
   std::vector<ossia::float_vector> m_audio_data;
+  //! Whether the graph wrote to the bus during the current tick.
+  bool m_written{};
+  friend class audio_protocol;
 
 public:
   virtual_audio_parameter(int num_channels, ossia::net::node_base& n);
+
+  //! The card input each channel starts from, and the card output it is
+  //! added to: empty for none, an entry past the card's channels for none on
+  //! that channel. Changed between two ticks only.
+  audio_mapping input_mapping;
+  audio_mapping output_mapping;
 
   //! Buffers for another channel count, made off the audio thread.
   struct channels
@@ -116,7 +131,7 @@ public:
 
   void push_value(const audio_port& port) override;
 
-  //! Meters what the graph writes here. Set by the interface thread; the
+  //! Meters the bus once each tick is done. Set by the interface thread; the
   //! telemetry arena owns the tap and keeps it alive until the audio thread
   //! can no longer be writing to it.
   std::atomic<ossia::telemetry::meter_tap*> meter{};
@@ -124,7 +139,6 @@ public:
   virtual ~virtual_audio_parameter();
 };
 
-using audio_mapping = ossia::int_vector;
 class OSSIA_EXPORT mapped_audio_parameter final : public audio_parameter
 {
 public:
