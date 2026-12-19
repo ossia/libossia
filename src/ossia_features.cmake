@@ -53,6 +53,7 @@ endif()
 
 if(NOT OSSIA_DATAFLOW)
   set(OSSIA_EDITOR OFF)
+  set(OSSIA_ENABLE_LINK FALSE)
 endif()
 
 # This one is put first because it is *long* to build
@@ -184,6 +185,10 @@ endif()
 if (OSSIA_PROTOCOL_ARTNET)
   target_sources(ossia PRIVATE ${OSSIA_ARTNET_SRCS} ${OSSIA_ARTNET_HEADERS})
   set(OSSIA_PROTOCOLS ${OSSIA_PROTOCOLS} artnet)
+endif()
+
+if(OSSIA_DATAFLOW OR OSSIA_PROTOCOL_MIDI OR OSSIA_ENABLE_LINK OR OSSIA_PROTOCOL_ARTNET)
+  target_sources(ossia PRIVATE ${OSSIA_SYNC_CORE_SRCS})
 endif()
 
 if (OSSIA_PROTOCOL_LIBMAPPER)

@@ -942,6 +942,14 @@ set(OSSIA_DATAFLOW_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/dataflow/value_vector.hpp"
 )
 
+set(OSSIA_SYNC_CORE_SRCS
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/smpte.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/mtc.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/midi_clock.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/sysex.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/endpoint.cpp"
+)
+
 set(OSSIA_DATAFLOW_SRCS
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_parameter.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_ring.cpp"
@@ -949,15 +957,10 @@ set(OSSIA_DATAFLOW_SRCS
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/audio_tap.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/bridged_audio_parameter.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/audio/bridged_audio_protocol.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/smpte.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/mtc.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/midi_clock.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/osc_commands.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/nodes.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/sysex.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/artnet_sync.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/follower.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/endpoint.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/hub.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/osc_endpoint.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/timecode_synchronizer.cpp"
