@@ -291,7 +291,7 @@ public:
   bool m_connected{false};
 
   // Guards the handler posted by close(); the pending reads of a framed client
-  // are guarded by the decoder's own token. See lifetime_token.
+  // are guarded by the decoder's receive_guard. See lifetime_token.
   lifetime_token m_lifetime;
 };
 #endif

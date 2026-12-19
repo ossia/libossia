@@ -16,7 +16,7 @@ struct cobs_decoder
   alignas(64) uint8_t m_readbuf[4096];
   ossia::pod_vector<uint8_t> m_encoded;
   ossia::pod_vector<char> m_decoded;
-  lifetime_token m_lifetime;
+  receive_guard m_receiving;
 
   explicit cobs_decoder(Socket& socket)
       : socket{socket}
@@ -30,10 +30,11 @@ struct cobs_decoder
   {
     socket.async_read_some(
         boost::asio::buffer(m_readbuf),
-        [this, alive = m_lifetime.watch(),
+        [this, receiving = m_receiving.watch(),
          f = std::move(f)](boost::system::error_code ec, std::size_t sz) mutable {
-      // The socket may be gone since this read was armed; see lifetime_token.
-      if(alive.expired())
+      // Nothing of a decoder that is gone or stopped is touched; see receive_guard.
+      auto lock = receive_guard::hold(receiving);
+      if(!lock)
         return;
 
       if(!f.validate_stream(ec))
