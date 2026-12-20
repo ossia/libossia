@@ -149,6 +149,18 @@
 #define OSSIA_TEST_EXPORT
 #endif
 
+// OSSIA_TEST_EXPORT for a class template whose members are defined in the
+// header. On ELF and Mach-O, it gives the type info and vtables of its
+// instantiations default visibility, so that they are the same across shared
+// objects. On Windows each module instantiates it on its own, and the users of
+// a DLL would import it: a dllimport class template cannot define its members
+// out of the class (MSVC C2491).
+#if defined(_WIN32) || defined(__CYGWIN__)
+#define OSSIA_TEST_TEMPLATE_EXPORT
+#else
+#define OSSIA_TEST_TEMPLATE_EXPORT OSSIA_TEST_EXPORT
+#endif
+
 #if defined(__clang__) && defined(__has_attribute)
 #if __has_attribute(__no_sanitize__)
 #define OSSIA_DISABLE_UBSAN_UNSIGNED_INTEGER_CHECK \
