@@ -12,6 +12,13 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 get_target_property(OSSIA_PROTOCOLS ossia OSSIA_PROTOCOLS)
 
 ### Tests ###
+# The export / import macros of the generated export headers on Windows.
+add_test(NAME ossia_generate_static_export
+  COMMAND "${CMAKE_COMMAND}"
+    -S "${CMAKE_CURRENT_SOURCE_DIR}/CMake/GenerateStaticExport"
+    -B "${CMAKE_CURRENT_BINARY_DIR}/GenerateStaticExport"
+    "-DOSSIA_CMAKE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../cmake")
+
 ossia_add_test(SafeMathTest "${CMAKE_CURRENT_SOURCE_DIR}/Math/SafeMathTest.cpp")
 ossia_add_test(FiltersTest  "${CMAKE_CURRENT_SOURCE_DIR}/Math/FiltersTest.cpp")
 ossia_add_test(ParseNumberTest "${CMAKE_CURRENT_SOURCE_DIR}/Misc/ParseNumberTest.cpp")
