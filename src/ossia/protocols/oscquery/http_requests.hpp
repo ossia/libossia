@@ -22,7 +22,10 @@ struct http_async_answer
     {
       if(ptr->active)
       {
-        ptr->self.on_text_ws_message({}, str);
+        if constexpr(requires { ptr->self.on_text_message(*ptr, str); })
+          ptr->self.on_text_message(*ptr, str);
+        else
+          ptr->self.on_text_ws_message({}, str);
       }
     }
   }
