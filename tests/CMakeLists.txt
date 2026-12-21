@@ -139,7 +139,25 @@ if(OSSIA_EDITOR)
   ossia_add_test(DataspaceMergeTest          "${CMAKE_CURRENT_SOURCE_DIR}/Editor/DataspaceMergeTest.cpp")
 endif()
 
+add_executable(ChunkLayoutTest Audio/ChunkLayoutTest.c)
+target_include_directories(ChunkLayoutTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_compile_features(ChunkLayoutTest PRIVATE c_std_11)
+add_test(NAME ChunkLayoutTest COMMAND ChunkLayoutTest)
+
 if(OSSIA_DATAFLOW)
+  ossia_add_test(DrLibsConsumer "${CMAKE_CURRENT_SOURCE_DIR}/dr_libs/Consumer.cpp")
+  target_link_libraries(ossia_DrLibsConsumer PRIVATE dr_libs::dr_libs)
+  set(dr_libs_configure "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/dr_libs"
+      -B "${CMAKE_CURRENT_BINARY_DIR}/dr_libs" -G "${CMAKE_GENERATOR}"
+      "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}")
+  add_test(NAME DrLibsLegacy COMMAND ${dr_libs_configure} -DCOMPATIBLE=OFF -DPARTIAL=OFF)
+  add_test(NAME DrLibsCompatible COMMAND ${dr_libs_configure} -DCOMPATIBLE=ON -DPARTIAL=OFF)
+  add_test(NAME DrLibsPartial COMMAND ${dr_libs_configure} -DCOMPATIBLE=ON -DPARTIAL=ON)
+  set_tests_properties(DrLibsLegacy PROPERTIES FIXTURES_SETUP DrLibsOldHeader)
+  set_tests_properties(DrLibsCompatible PROPERTIES
+      FIXTURES_REQUIRED DrLibsOldHeader FIXTURES_SETUP DrLibsNewHeader)
+  set_tests_properties(DrLibsPartial PROPERTIES FIXTURES_REQUIRED DrLibsNewHeader)
+
   ossia_add_test(ExecPoolTest                "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/ExecPoolTest.cpp")
   ossia_add_test(ValuePortTest               "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/ValuePortTest.cpp")
   ossia_add_test(PortRegistrationTest        "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/PortRegistrationTest.cpp")
@@ -150,6 +168,7 @@ if(OSSIA_DATAFLOW)
   ossia_add_test(TickMethodTest              "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/TickMethodTest.cpp")
   ossia_add_test(TokenRequestTest            "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/TokenRequestTest.cpp")
   ossia_add_test(SoundTest                   "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/SoundTest.cpp")
+  ossia_add_test(WavMetadataTest             "${CMAKE_CURRENT_SOURCE_DIR}/Audio/WavMetadataTest.cpp")
   ossia_add_test(BackwardPlaybackTest        "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/BackwardPlaybackTest.cpp")
   ossia_add_test(BackwardAudioTest           "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/BackwardAudioTest.cpp")
   ossia_add_test(TimingInvariantsTest        "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/TimingInvariantsTest.cpp")

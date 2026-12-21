@@ -1,10 +1,15 @@
 #pragma once
+#include <ossia/math/safe_math.hpp>
+
 #include <dr_wav.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -17,13 +22,37 @@ struct wav_loop_info
 {
   //! Beats per minute of the material; zero writes no tempo.
   double tempo{};
-  //! Length in beats of the meter's denominator.
+  //! Whole quarter notes, independent of meter; zero for fractional lengths.
   int beats{};
   int meter_numerator{4};
   int meter_denominator{4};
   //! A one shot is played once; a loop repeats.
   bool loop{true};
 };
+
+//! ACID has no fractional beat field. A count inferred from the duration must
+//! reproduce the PCM length to the nearest frame, even when a caller has
+//! already rounded the musical length to a whole quarter.
+inline int wav_acid_beats(
+    int64_t frames, int rate, double tempo, std::optional<double> quarters = {}) noexcept
+{
+  if(frames <= 0 || rate <= 0 || !safe_isfinite(tempo) || tempo <= 0.)
+    return 0;
+  const double per_frame = tempo / (60. * rate);
+  const double length = frames * per_frame;
+  const double supplied = quarters.value_or(length);
+  const double count = std::round(supplied);
+  if(!safe_isfinite(count) || count < 1. || count > std::numeric_limits<int>::max()
+     || std::abs(supplied - count) > 0.5 * per_frame)
+    return 0;
+
+  // An explicit count outside the nearest-quarter window is independently
+  // authored, not the result of rounding the PCM duration.
+  const double error = std::abs(length - count);
+  if(error > 0.5 * per_frame && error <= 0.5 + 0.5 * per_frame)
+    return 0;
+  return int(count);
+}
 
 //! Writes `frames` frames of 32-bit float audio, one pointer per channel, to
 //! a WAV file with the loop metadata. Audio that does not fit the 4 GB of a
