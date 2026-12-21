@@ -83,7 +83,10 @@ public:
       boost::asio::io_context& ctx)
   {
     m_state = std::make_shared<state>();
-    m_state->url = "ws://" + conf.host + ":" + std::to_string(conf.port); // FIXME wss
+    const bool v6 = conf.host.find(':') != std::string::npos
+                    && !conf.host.starts_with('[');
+    m_state->url = "ws://" + (v6 ? "[" + conf.host + "]" : conf.host) + ":"
+                   + std::to_string(conf.port);
     m_state->self = this;
     auto st = m_state;
     m_state->client = std::make_unique<ossia::net::websocket_client_beast>(

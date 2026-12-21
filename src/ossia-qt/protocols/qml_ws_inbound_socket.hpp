@@ -26,6 +26,7 @@ struct websocket_server_state
   boost::asio::io_context& context;
   std::shared_ptr<ossia::net::websocket_server_beast> server;
   std::atomic_bool alive{true};
+  qt_handover<QObject> qt;
 
   explicit websocket_server_state(const ossia::net::network_context_ptr& ctx)
       : context{ctx->context}
@@ -34,7 +35,7 @@ struct websocket_server_state
   }
 };
 
-class qml_websocket_connection
+class OSSIA_EXPORT qml_websocket_connection
     : public QObject
     , public Nano::Observer
 {
@@ -145,7 +146,7 @@ private:
   handler m_hdl;
 };
 
-class qml_websocket_inbound_socket
+class OSSIA_EXPORT qml_websocket_inbound_socket
     : public QObject
     , public Nano::Observer
 {
@@ -164,33 +165,26 @@ public:
       const ossia::net::inbound_socket_configuration& conf,
       const ossia::net::network_context_ptr& ctx)
   {
+    shutdown();
     auto st = std::make_shared<state>(ctx);
     auto self = QPointer{this};
 
     st->server->set_open_handler([st, self](handler hdl) {
       if(!st->alive)
         return;
-      if(auto* ptr = self.get())
-        ossia::qt::run_async(
-            ptr,
-            [self, st, hdl] {
-          if(auto* ptr = self.get())
-            ptr->on_connection(st, hdl);
-        },
-            Qt::AutoConnection);
+      st->qt.post([self, st, hdl] {
+        if(auto* ptr = self.get())
+          ptr->on_connection(st, hdl);
+      });
     });
 
     st->server->set_close_handler([st, self](handler hdl) {
       if(!st->alive)
         return;
-      if(auto* ptr = self.get())
-        ossia::qt::run_async(
-            ptr,
-            [self, hdl] {
-          if(auto* ptr = self.get())
-            ptr->on_disconnection(hdl);
-        },
-            Qt::AutoConnection);
+      st->qt.post([self, hdl] {
+        if(auto* ptr = self.get())
+          ptr->on_disconnection(hdl);
+      });
     });
 
     st->server->set_message_handler(
@@ -199,20 +193,17 @@ public:
             const std::string& payload) -> ossia::net::server_reply {
       if(!st->alive)
         return {};
-      if(auto* ptr = self.get())
-        ossia::qt::run_async(
-            ptr,
-            [self, hdl, opcode, msg = payload] {
-          if(auto* ptr = self.get())
-          {
-            if(auto* conn = ptr->find_connection(hdl))
-              conn->on_message(opcode, msg);
-          }
-        },
-            Qt::AutoConnection);
+      st->qt.post([self, hdl, opcode, msg = payload] {
+        if(auto* ptr = self.get())
+        {
+          if(auto* conn = ptr->find_connection(hdl))
+            conn->on_message(opcode, msg);
+        }
+      });
       return {};
     });
 
+    st->qt.self = this;
     m_state = std::move(st);
     m_state->server->listen(conf.port);
 
@@ -244,6 +235,7 @@ private:
       return;
     auto st = std::move(m_state);
     st->alive = false;
+    st->qt.detach();
 
     std::vector<handler> handles;
     handles.reserve(m_connections.size());
