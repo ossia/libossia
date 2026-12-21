@@ -49,11 +49,13 @@ Checked against [WAVRef](https://wavref.til.cafe/chunk/), [ExifTool](https://exi
 [dr_wav](https://github.com/mackron/dr_libs/blob/master/dr_wav.h) and
 [libsndfile](https://github.com/libsndfile/libsndfile/tree/master/src).
 
+In the FourCCs below, `␠` denotes a literal ASCII space (0x20).
+
 | Chunk | Fixed prefix / repeated unit (bytes) | Notes |
 |---|---|---|
 | `RIFF`, `LIST`, `FORM` | 12 / 8 | Container header includes type; children have only FourCC and size. |
-| `fmt `, `fact`, `data` | 16/18/20/40, 4, none | The observed 20 is PCM with four extra zero bytes (4,573 files), not necessarily a meaningful extension. `data` need not be last. |
-| `cue `, `plst` | 4 / 24, 4 / 12 | Positions and sample offsets are distinct. |
+| `fmt␠`, `fact`, `data` | 16/18/20/40, 4, none | The observed 20 is PCM with four extra zero bytes (4,573 files), not necessarily a meaningful extension. `data` need not be last. |
+| `cue␠`, `plst` | 4 / 24, 4 / 12 | Positions and sample offsets are distinct. |
 | `LIST/adtl` | `labl`/`note` 4, `ltxt` 20, `file` 8 | Cue IDs correlate records. Some authors include two terminal NULs. |
 | `inst`, `smpl` | 7 or 8, 36 / 24 | 8 counts a pad. `smpl` last frame **inclusive**. Only 84-byte 1-loop records with declared 48, available 24 tail bytes get the observed recovery. |
 | `bext`, `DISP` | 602 (v0, v1, v2), 4 | Optional coding history; clipboard payload after its format. |
@@ -97,7 +99,7 @@ fields are recorded. No unstated meaning for a float or word; a position pair
 is **not** a verified warp map.
 
 **Generic payload views:** `LIST/INFO` (all IDs, including nonstandard names),
-`NAME`, `AUTH`, `ANNO`, `(c) `, `iXML`, audio, `JUNK`, `junk`, `PAD ` and `FLLR`
+`NAME`, `AUTH`, `ANNO`, `(c)␠`, `iXML`, audio, `JUNK`, `junk`, `PAD␠` and `FLLR`
 need no extra fixed struct. Isolated anomalous IDs (`ytme`, `LIPP`, `dtbp`,
 `bmRk`, `stb#`, `dtB\x04`, `@\0\0\0`, `\0\0\0\0`) remain opaque. FourCCs are
 case-sensitive. Never silently reinterpret these as their nearest known name.
