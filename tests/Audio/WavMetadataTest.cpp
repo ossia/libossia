@@ -3,6 +3,7 @@
 
 #include <ossia/audio/drwav_handle.hpp>
 
+#include <cstring>
 #include <string>
 
 // A WAV cursor is embedded in the public media handle and mmap node.
@@ -66,4 +67,22 @@ TEST_CASE("Large padding does not evict trailing ACID or alter PCM", "[wav]")
   int16_t sample{};
   REQUIRE(copy.read_pcm_frames_s16(1, &sample) == 1);
   CHECK(sample == 0x3412);
+}
+
+TEST_CASE("Large padding preserves trailing BWBM in the bounded metadata pass", "[wav]")
+{
+  using namespace std::string_literals;
+  const auto bytes
+      = "RIFF\x5e\0\x40\0WAVEfmt \x10\0\0\0\1\0\1\0\x44\xac\0\0\x88\x58\1\0\2\0\x10\0"
+        "JUNK\0\0\x40\0"s + std::string(4 * 1024 * 1024, '\0')
+        + "data\2\0\0\0\x12\x34" "BWBM\x28\0\0\0\1\0\0\0\2\0\0\0"s + std::string(32, '\0');
+  const ossia::drwav_handle h{bytes.data(), bytes.size()};
+  REQUIRE(h);
+  const auto chunks = h.metadata();
+  REQUIRE(chunks.size() == 1);
+  REQUIRE(chunks.front().type == drwav_metadata_type_unknown);
+  const auto& map = chunks.front().data.unknown;
+  CHECK(std::memcmp(map.id, "BWBM", 4) == 0);
+  REQUIRE(map.dataSizeInBytes == 40);
+  CHECK(map.pData[4] == 2);
 }

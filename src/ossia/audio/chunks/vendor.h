@@ -5,6 +5,19 @@
 /* Evidence-based prefixes only. No default byte swapping of private chunks.
  * These are NOT contracts that every version will have the same size. */
 
+/* Bitwig BWBM v1: header followed by count pairs of IEEE binary64.
+ * Observed with two (40 bytes) and three (56 bytes) anchor points. */
+typedef struct
+{
+  ossia_le32 version, count;
+} ossia_wav_bwbm;
+typedef struct
+{
+  ossia_le64 beat_f64, seconds_f64;
+} ossia_wav_bwbm_point;
+OSSIA_WIRE_SIZE(ossia_wav_bwbm, 8);
+OSSIA_WIRE_SIZE(ossia_wav_bwbm_point, 16);
+
 /* Logic LGWV overview. The file's frame count and payload size must agree
  * with the header before using any bins. The final bin may be partial. */
 typedef struct
