@@ -628,8 +628,23 @@ static QString http_target(const QUrl& url)
 // Legacy overload: Protocols.http(url, callback, verb). It shares the client
 // implementation with the fetch overload below; only the callback shape
 // differs, the response framing must not.
+static bool http_needs_tls(const QUrl& url)
+{
+  return url.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) == 0
+         || url.scheme().compare(QLatin1String("wss"), Qt::CaseInsensitive) == 0;
+}
+
+static constexpr std::string_view http_no_tls_error
+    = "TLS is not supported: refusing to send an https:// request in clear text";
+
 void qml_protocols::http(QUrl qurl, QJSValue val, QString verb)
 {
+  if(http_needs_tls(qurl))
+  {
+    qml_protocols_http_error{}(*this, http_no_tls_error);
+    return;
+  }
+
   const auto target = http_target(qurl);
   const auto authority = http_authority(qurl);
 
@@ -678,6 +693,11 @@ void qml_protocols::http(QVariant config)
 
   qml_protocols_fetch_answer a{this, conf["onResponse"].value<QJSValue>()};
   qml_protocols_fetch_error e{this, conf["onError"].value<QJSValue>()};
+  if(http_needs_tls(qurl))
+  {
+    e(*this, http_no_tls_error);
+    return;
+  }
 
   // Parse custom headers from QVariantMap
   std::vector<std::pair<std::string, std::string>> headers;

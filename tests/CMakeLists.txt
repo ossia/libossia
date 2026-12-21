@@ -238,6 +238,7 @@ if(OSSIA_QML)
     ossia_add_test(JSTest                  "${CMAKE_CURRENT_SOURCE_DIR}/Qt/JSTest.cpp")
   endif()
 
+  ossia_add_test(QmlWebSocketTest        "${CMAKE_CURRENT_SOURCE_DIR}/Qt/QmlWebSocketTest.cpp")
   ossia_add_test(QmlHttpTest             "${CMAKE_CURRENT_SOURCE_DIR}/Qt/QmlHttpTest.cpp")
 
   if(UNIX AND NOT APPLE)
@@ -255,6 +256,7 @@ if(OSSIA_QML)
   if(NOT WIN32)
     ossia_add_test(QmlUnixInboundTest    "${CMAKE_CURRENT_SOURCE_DIR}/Qt/QmlUnixInboundTest.cpp")
   endif()
+  ossia_add_test(QmlWsInboundTest        "${CMAKE_CURRENT_SOURCE_DIR}/Qt/QmlWsInboundTest.cpp")
 
   if(OSSIA_PROTOCOL_HTTP)
     ossia_add_test(HttpTest              "${CMAKE_CURRENT_SOURCE_DIR}/Network/HttpTest.cpp")
