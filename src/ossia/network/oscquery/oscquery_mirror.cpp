@@ -83,6 +83,12 @@ oscquery_mirror_protocol::oscquery_mirror_protocol(
     , m_http{std::make_unique<http_client_context>()}
     , m_id{*this, {}}
 {
+  if(boost::istarts_with(m_queryHost, "https://")
+     || boost::istarts_with(m_queryHost, "wss://"))
+    throw ossia::connection_error{
+        "oscquery_mirror_protocol: " + m_queryHost
+        + " needs TLS, which this client does not implement"};
+
   const auto [host_name, port] = ossia::url_to_host_and_port(m_queryHost);
   m_httpHost = host_name;
   m_queryPort = port;
@@ -97,7 +103,8 @@ void oscquery_mirror_protocol::cleanup_connections()
 {
   try
   {
-    m_oscServer->stop();
+    if(m_oscServer)
+      m_oscServer->stop();
   }
   catch(...)
   {

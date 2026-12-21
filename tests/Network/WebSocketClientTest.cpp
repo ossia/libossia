@@ -682,6 +682,33 @@ TEST_CASE("header-only client: a send that cannot be written is reported", "[ws]
   CHECK_FALSE(client.send_binary_message("not connected"));
 }
 
+TEST_CASE("OSCQuery mirror: connected() once the WebSocket is open", "[ws][mirror]")
+{
+  SECTION("not before")
+  {
+    ws_test_peer peer{ws_test_peer::mode::silent};
+    auto ctx = std::make_shared<network_context>();
+    auto proto = std::make_unique<ossia::oscquery_asio::oscquery_mirror_asio_protocol>(
+        ctx, url(peer.port()));
+    auto& p = *proto;
+    ossia::net::generic_device dev{std::move(proto), "mirror"};
+    REQUIRE(pump_until(ctx->context, [&] { return peer.accepted >= 1; }));
+    pump_for(ctx->context, 50ms);
+    CHECK_FALSE(p.connected());
+  }
+  SECTION("after")
+  {
+    ws_test_peer peer;
+    auto ctx = std::make_shared<network_context>();
+    auto proto = std::make_unique<ossia::oscquery_asio::oscquery_mirror_asio_protocol>(
+        ctx, url(peer.port()));
+    auto& p = *proto;
+    ossia::net::generic_device dev{std::move(proto), "mirror"};
+    CHECK(pump_until(ctx->context, [&] { return p.connected(); }));
+    CHECK(peer.handshakes == 1);
+  }
+}
+
 TEST_CASE("parse_websocket_uri", "[ws][uri]")
 {
   auto a = parse_websocket_uri("ws://[::1]:5678/foo");

@@ -1,6 +1,9 @@
 #pragma once
 
+#include <ossia/detail/mutex.hpp>
 #include <ossia/protocols/oscquery/oscquery_fwd.hpp>
+
+#include <vector>
 
 namespace ossia::oscquery_asio
 {
@@ -8,7 +11,10 @@ class oscquery_mirror_asio_protocol;
 struct oscquery_shared_async_state
 {
   oscquery_mirror_asio_protocol& self;
-  bool active = true;
+  std::atomic_bool active{true};
+  bool host_info_received{};
+  std::atomic_bool osc_streaming_wanted{};
+  std::atomic_bool osc_streaming_requested{};
 };
 
 class OSSIA_EXPORT oscquery_mirror_asio_protocol final : public ossia::net::protocol_base
@@ -44,8 +50,8 @@ public:
   ossia::net::device_base& get_device() const { return *m_device; }
 
   bool ws_connected() const noexcept { return m_hasWS; }
-  bool osc_connected() const noexcept { return bool(m_oscSender); }
-  osc_sender_impl& osc_sender() const noexcept { return *m_oscSender; }
+  bool osc_connected() const noexcept { return m_oscSender.load() != nullptr; }
+  osc_sender_impl& osc_sender() const noexcept { return *m_oscSender.load(); }
   ossia::net::websocket_client_interface& ws_client() const noexcept { return *m_websocketClient; }
 
   /**
@@ -100,7 +106,9 @@ private:
       = ossia::oscquery_asio::http_async_value_answer<async_state>;
   using connection_handler = std::weak_ptr<void>;
 
-  void on_ws_disconnected() { m_hasWS = false; }
+  void on_ws_connected();
+  void on_ws_closed();
+  void on_ws_failed();
 
   void init();
 
@@ -111,7 +119,9 @@ private:
   void cleanup_connections();
 
   // Input
-  bool on_text_ws_message(connection_handler hdl, const std::string& message);
+  bool on_text_message(async_state& run, const std::string& message);
+  void on_host_info(async_state& run, ossia::oscquery::host_info info);
+  void request_osc_streaming(async_state& run);
   bool on_binary_ws_message(connection_handler hdl, const std::string& message);
   bool on_value_http_message(const std::string& address, const std::string& message);
   void on_osc_message(const oscpack::ReceivedMessage& m);
@@ -132,7 +142,8 @@ private:
 
   ossia::net::network_context_ptr m_ctx;
 
-  std::unique_ptr<osc_sender_impl> m_oscSender;
+  std::vector<std::unique_ptr<osc_sender_impl>> m_oscSenders;
+  std::atomic<osc_sender_impl*> m_oscSender{};
   std::unique_ptr<osc_receiver_impl> m_oscServer;
 
   std::unique_ptr<ossia::net::websocket_client_interface> m_websocketClient;
@@ -152,7 +163,8 @@ private:
   int m_osc_port{};
 
   std::unique_ptr<http_async_client_context> m_http;
-  ossia::oscquery::host_info m_host_info;
+  mutable ossia::mutex_t m_hostInfoMutex;
+  ossia::oscquery::host_info m_host_info TS_GUARDED_BY(m_hostInfoMutex);
 
   ossia::net::message_origin_identifier m_id;
   std::atomic<bool> m_feedback{true};
@@ -161,7 +173,8 @@ private:
   {
     any_protocol,
     http,
-    websockets
+    websockets,
+    unsupported
   } m_protocol_to_use{any_protocol};
 };
 }
