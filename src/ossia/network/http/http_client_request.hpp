@@ -7,6 +7,11 @@
 
 #include <boost/asio.hpp>
 
+#include <algorithm>
+#include <charconv>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -14,18 +19,69 @@ namespace ossia::net
 {
 using tcp = boost::asio::ip::tcp;
 
-// Verbs are case-sensitive on the wire, but a script may well send "head":
-// comparing ASCII-case-insensitively keeps a bodiless reply from being taken
-// for a truncated one. `upper` is expected to be made of letters only.
-inline bool http_verb_is(std::string_view verb, std::string_view upper) noexcept
+inline bool http_iequals(std::string_view a, std::string_view b) noexcept
 {
-  if(verb.size() != upper.size())
+  if(a.size() != b.size())
     return false;
-  for(std::size_t i = 0; i < verb.size(); ++i)
-    if((verb[i] | 0x20) != (upper[i] | 0x20))
+  for(std::size_t i = 0; i < a.size(); ++i)
+  {
+    const char x = (a[i] >= 'A' && a[i] <= 'Z') ? a[i] + ('a' - 'A') : a[i];
+    const char y = (b[i] >= 'A' && b[i] <= 'Z') ? b[i] + ('a' - 'A') : b[i];
+    if(x != y)
       return false;
+  }
   return true;
 }
+
+// Verbs are case-sensitive on the wire, but a script may well send "head":
+// comparing ASCII-case-insensitively keeps a bodiless reply from being taken
+// for a truncated one.
+inline bool http_verb_is(std::string_view verb, std::string_view upper) noexcept
+{
+  return http_iequals(verb, upper);
+}
+
+//! The value of a header line if its field name is `name`, whatever its case
+inline std::optional<std::string_view>
+http_header_value(std::string_view line, std::string_view name) noexcept
+{
+  if(line.size() <= name.size() || line[name.size()] != ':'
+     || !http_iequals(line.substr(0, name.size()), name))
+    return std::nullopt;
+  auto value = line.substr(name.size() + 1);
+  while(!value.empty() && (value.front() == ' ' || value.front() == '\t'))
+    value.remove_prefix(1);
+  while(!value.empty()
+        && (value.back() == ' ' || value.back() == '\t' || value.back() == '\r'))
+    value.remove_suffix(1);
+  return value;
+}
+
+//! A bare IPv6 address goes between brackets in a Host header and an URL;
+//! anything else is kept as given, port included
+inline std::string http_host(std::string_view host)
+{
+  const auto colon = host.find(':');
+  if(colon != std::string_view::npos && host.find(':', colon + 1) != std::string_view::npos
+     && !host.starts_with('['))
+    return "[" + std::string(host) + "]";
+  return std::string(host);
+}
+
+//! Whether the last transfer coding of a Transfer-Encoding field is chunked
+inline bool http_last_coding_is_chunked(std::string_view codings) noexcept
+{
+  if(auto comma = codings.rfind(','); comma != std::string_view::npos)
+    codings.remove_prefix(comma + 1);
+  while(!codings.empty() && (codings.front() == ' ' || codings.front() == '\t'))
+    codings.remove_prefix(1);
+  while(!codings.empty() && (codings.back() == ' ' || codings.back() == '\t'))
+    codings.remove_suffix(1);
+  return http_iequals(codings, "chunked");
+}
+
+//! Largest body a chunked response may carry
+inline constexpr std::size_t http_max_chunked_body = 256 * 1024 * 1024;
 
 // Full HTTP client supporting all methods, custom headers, request body.
 // Success callback receives (request, status_code, response_body).
@@ -50,7 +106,7 @@ public:
       , m_connectRequest{http_verb_is(verb, "CONNECT")}
       , m_fun{std::move(f)}
       , m_err{std::move(err)}
-      , m_target{std::string(host) + std::string(path)}
+      , m_target{http_host(host) + std::string(path)}
   {
     m_request.reserve(256 + host.size() + path.size() + body.size());
     m_response.prepare(Fun::reserve_expect);
@@ -67,7 +123,7 @@ public:
     fmt::format_to(fmt::appender(m_request), " HTTP/1.1\r\n");
 
     // Host header (always required)
-    fmt::format_to(fmt::appender(m_request), "Host: {}\r\n", host);
+    fmt::format_to(fmt::appender(m_request), "Host: {}\r\n", http_host(host));
 
     // Track which default headers the user already provided
     bool hasAccept = false;
@@ -79,13 +135,13 @@ public:
     for(const auto& [key, value] : headers)
     {
       fmt::format_to(fmt::appender(m_request), "{}: {}\r\n", key, value);
-      if(key == "Accept")
+      if(http_iequals(key, "Accept"))
         hasAccept = true;
-      else if(key == "Connection")
+      else if(http_iequals(key, "Connection"))
         hasConnection = true;
-      else if(key == "Content-Length")
+      else if(http_iequals(key, "Content-Length"))
         hasContentLength = true;
-      else if(key == "Content-Type")
+      else if(http_iequals(key, "Content-Type"))
         hasContentType = true;
     }
 
@@ -118,9 +174,12 @@ public:
   {
     // What an error names: the host as it is resolved, and the request
     const auto path = m_target.substr(std::min(m_target.find('/'), m_target.size()));
-    m_target = server + ":" + port + path;
+    m_target = http_host(server) + ":" + port + path;
+    std::string_view name = server;
+    if(name.size() > 2 && name.starts_with('[') && name.ends_with(']'))
+      name = name.substr(1, name.size() - 2);
     m_resolver.async_resolve(
-        server, port,
+        name, port,
         [self = this->shared_from_this()](
             const boost::system::error_code& err,
             const tcp::resolver::results_type& endpoints) {
@@ -206,6 +265,11 @@ private:
         return;
       }
 
+      if(err)
+      {
+        fail("HTTP response ended inside its headers");
+        return;
+      }
       read_header_line();
     }
     else
@@ -239,7 +303,7 @@ private:
 
     std::istream response_stream(&m_response);
     std::string header;
-    if(!std::getline(response_stream, header))
+    if(err || !std::getline(response_stream, header))
     {
       ossia::logger().error(
           "HTTP Error: {}: response ended inside its headers", m_target);
@@ -249,11 +313,14 @@ private:
 
     if(!(header.empty() || header == "\r"))
     {
-      if(header.starts_with("Content-Length: "))
+      if(auto sz = http_header_value(header, "Content-Length"))
       {
-        std::string_view sz(header.begin() + strlen("Content-Length: "), header.end());
-        if(auto num = ossia::parse_relax<int>(sz))
+        if(auto num = ossia::parse_relax<int>(*sz))
           m_contentLength = *num;
+      }
+      else if(auto te = http_header_value(header, "Transfer-Encoding"))
+      {
+        m_chunked = http_last_coding_is_chunked(*te);
       }
       read_header_line();
       return;
@@ -270,6 +337,7 @@ private:
     {
       m_statusCode = 0;
       m_contentLength = -1;
+      m_chunked = false;
       boost::asio::async_read_until(
           m_socket, m_response, "\r\n",
           [self = this->shared_from_this()](
@@ -290,6 +358,11 @@ private:
       m_response.consume(m_response.size());
       m_contentLength = 0;
       finish_read(boost::asio::error::eof, 0);
+    }
+    else if(m_chunked)
+    {
+      m_contentLength = -1;
+      read_chunk_size();
     }
     else if(m_contentLength == 0)
     {
@@ -350,6 +423,157 @@ private:
     }
   }
 
+  void fail(const std::string& message)
+  {
+    ossia::logger().error("HTTP Error: {}: {}", m_target, message);
+    m_err(*this, message);
+  }
+
+  void read_chunk_size()
+  {
+    boost::asio::async_read_until(
+        m_socket, m_response, "\r\n",
+        [self = this->shared_from_this()](
+            const boost::system::error_code& err, std::size_t) {
+      self->handle_chunk_size(err);
+    });
+  }
+
+  void handle_chunk_size(const boost::system::error_code& err)
+  {
+    if(err)
+    {
+      fail(
+          err == boost::asio::error::eof ? "HTTP response ended inside its chunked body"
+                                         : err.message());
+      return;
+    }
+
+    std::istream response_stream(&m_response);
+    std::string line;
+    std::getline(response_stream, line);
+    if(line.empty() || line.back() != '\r')
+    {
+      fail("invalid HTTP chunk size");
+      return;
+    }
+    line.pop_back();
+
+    const auto end = std::min(line.find_first_of("; \t"), line.size());
+    std::size_t chunk = 0;
+    const char* first = line.data();
+    const char* last = line.data() + end;
+    auto [ptr, ec] = std::from_chars(first, last, chunk, 16);
+    if(ec != std::errc{} || ptr != last || first == last)
+    {
+      fail("invalid HTTP chunk size");
+      return;
+    }
+    if(chunk > http_max_chunked_body - m_body.size())
+    {
+      fail("HTTP chunked body too large");
+      return;
+    }
+
+    if(chunk == 0)
+    {
+      read_trailer();
+      return;
+    }
+    m_chunkRemaining = chunk;
+    read_chunk_data();
+  }
+
+  void read_chunk_data()
+  {
+    if(const auto n = std::min(m_chunkRemaining, m_response.size()); n > 0)
+    {
+      const auto begin = boost::asio::buffers_begin(m_response.data());
+      m_body.append(begin, begin + n);
+      m_response.consume(n);
+      m_chunkRemaining -= n;
+    }
+
+    if(m_chunkRemaining == 0)
+    {
+      read_chunk_end();
+      return;
+    }
+
+    boost::asio::async_read(
+        m_socket, m_response, boost::asio::transfer_at_least(1),
+        [self = this->shared_from_this()](
+            const boost::system::error_code& err, std::size_t) {
+      if(err)
+        self->fail(
+            err == boost::asio::error::eof ? "HTTP response ended inside its chunked body"
+                                           : err.message());
+      else
+        self->read_chunk_data();
+    });
+  }
+
+  void read_chunk_end()
+  {
+    if(m_response.size() >= 2)
+    {
+      const auto begin = boost::asio::buffers_begin(m_response.data());
+      if(begin[0] != '\r' || begin[1] != '\n')
+      {
+        fail("invalid HTTP chunk: no CRLF after its data");
+        return;
+      }
+      m_response.consume(2);
+      read_chunk_size();
+      return;
+    }
+
+    boost::asio::async_read(
+        m_socket, m_response, boost::asio::transfer_at_least(2 - m_response.size()),
+        [self = this->shared_from_this()](
+            const boost::system::error_code& err, std::size_t) {
+      if(err)
+        self->fail(
+            err == boost::asio::error::eof ? "HTTP response ended inside its chunked body"
+                                           : err.message());
+      else
+        self->read_chunk_end();
+    });
+  }
+
+  void read_trailer()
+  {
+    boost::asio::async_read_until(
+        m_socket, m_response, "\r\n",
+        [self = this->shared_from_this()](
+            const boost::system::error_code& err, std::size_t) {
+      self->handle_trailer(err);
+    });
+  }
+
+  void handle_trailer(const boost::system::error_code& err)
+  {
+    if(err)
+    {
+      fail(
+          err == boost::asio::error::eof ? "HTTP response ended inside its chunked trailer"
+                                         : err.message());
+      return;
+    }
+
+    std::istream response_stream(&m_response);
+    std::string line;
+    std::getline(response_stream, line);
+    if(line != "\r")
+    {
+      read_trailer();
+      return;
+    }
+
+    m_fun(*this, m_statusCode, m_body);
+    close();
+  }
+
   void finish_read(const boost::system::error_code& err, std::size_t size)
   {
     const auto& dat = m_response.data();
@@ -376,6 +600,9 @@ private:
   tcp::socket m_socket;
   boost::asio::streambuf m_response;
   int m_contentLength{-1};
+  std::size_t m_chunkRemaining{};
+  std::string m_body;
+  bool m_chunked{};
   bool m_headRequest{};
   bool m_connectRequest{};
   int m_statusCode{0};
