@@ -39,5 +39,10 @@ int main(void)
   CHECK(offsetof(ossia_aiff_cate, descriptor_count) == 220);
   CHECK(offsetof(ossia_wav_bmrk, position2) == 32);
   CHECK(offsetof(ossia_wav_acid, tempo_f32) == 20);
+  CHECK(offsetof(ossia_wav_bwbm, count) == 4);
+  const ossia_wav_bwbm_point anchor
+      = {{0, 0, 0, 0, 0, 0, 32, 64}, {0, 0, 0, 0, 0, 0, 16, 64}};
+  CHECK(ossia_read_le64(anchor.beat_f64) == UINT64_C(0x4020000000000000));
+  CHECK(ossia_read_le64(anchor.seconds_f64) == UINT64_C(0x4010000000000000));
   return 0;
 }

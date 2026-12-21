@@ -308,7 +308,7 @@ private:
       else if(id == "inst" && !instrument && n == 16)
         instrument = true;
       else if(id == "iXML" || id == "strc" || id == "bmrk" || id == "dtbt"
-              || id == "AFmd" || id == "LIST")
+              || id == "AFmd" || id == "BWBM" || id == "LIST")
       {
         // A LIST can expand into many separate metadata records.
         if(n > 128 * 1024 - optional)
