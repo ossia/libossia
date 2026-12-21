@@ -13,20 +13,28 @@ namespace ossia::net
 
 /// Backend selection for the websocket client factory.
 ///
-/// Boost.Beast (plaintext TCP only).
+/// auto: pick the best implementation for the current build:
+///   - Emscripten target: native browser WebSocket via emscripten_websocket_*
+///   - Otherwise: Boost.Beast (plaintext TCP only)
 /// TLS (wss://) is not yet implemented in the Beast backend: a wss:// URI is
 /// rejected with a failure rather than being silently downgraded to plaintext.
+/// Other values force a specific implementation when available; if the
+/// requested backend is not available, the factory falls back to `auto`.
 enum class websocket_backend
 {
   automatic,
   beast,
+  emscripten,
+  socketio,
 };
 
 /// Construct a websocket client implementing websocket_client_interface.
 ///
-/// The returned object can be `connect()`-ed to a `ws://` or `http://` URI.
-/// Secure schemes (`wss://`, `https://`) are not yet supported and the
-/// connection fails rather than falling back to plaintext.
+/// The implementation is chosen based on the active build (Emscripten vs
+/// native), the requested backend, and the URL scheme. The returned object
+/// can be `connect()`-ed to a `ws://` or `http://` URI. Secure schemes
+/// (`wss://`, `https://`) are not yet supported by the Beast backend and the
+/// connection will fail rather than fall back to plaintext.
 OSSIA_EXPORT
 std::unique_ptr<websocket_client_interface> make_websocket_client(
     boost::asio::io_context& ctx, ws_client_message_handler handler,
