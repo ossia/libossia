@@ -1,0 +1,646 @@
+#include <ossia/detail/config.hpp>
+
+#include <ossia/network/context.hpp>
+#include <ossia/network/exceptions.hpp>
+#include <ossia/network/sockets/websocket_server_beast.hpp>
+#include <ossia/network/sockets/websocket_simple_beast.hpp>
+
+#include "BeastServerTestUtils.hpp"
+#include "include_catch.hpp"
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace beast_test;
+using namespace ossia::net;
+namespace websocket = boost::beast::websocket;
+
+namespace
+{
+//! What the handlers of a server saw; shared so that a handler running after
+//! the server is gone writes here and not into freed memory
+struct server_log
+{
+  std::atomic_int opened{};
+  std::atomic_int closed{};
+  std::atomic_int messages{};
+  std::atomic_int after_stop{};
+  std::atomic_bool stopped{};
+  std::mutex mutex;
+  std::vector<std::string> open_endpoints, close_endpoints, local_ips;
+  std::vector<std::size_t> sizes;
+};
+
+std::unique_ptr<websocket_server_beast> make_server(
+    const network_context_ptr& ctx, const std::shared_ptr<server_log>& log,
+    std::function<server_reply(const std::string&)> reply = {})
+{
+  auto server = std::make_unique<websocket_server_beast>(ctx);
+  auto* srv = server.get();
+  server->set_open_handler([log, srv](ws_connection_handle h) {
+    if(log->stopped)
+    {
+      log->after_stop++;
+      return;
+    }
+    std::lock_guard l{log->mutex};
+    log->open_endpoints.push_back(srv->get_remote_endpoint(h));
+    log->opened++;
+  });
+  server->set_close_handler([log, srv](ws_connection_handle h) {
+    if(log->stopped)
+    {
+      log->after_stop++;
+      return;
+    }
+    std::lock_guard l{log->mutex};
+    log->close_endpoints.push_back(srv->get_remote_endpoint(h));
+    log->closed++;
+  });
+  server->set_message_handler(
+      [log, srv, reply](const ws_connection_handle& h, ws_opcode, const std::string& s)
+          -> server_reply {
+    if(log->stopped)
+    {
+      log->after_stop++;
+      return {};
+    }
+    {
+      std::lock_guard l{log->mutex};
+      log->local_ips.push_back(srv->get_local_ip(h));
+      log->sizes.push_back(s.size());
+    }
+    log->messages++;
+    if(reply)
+      return reply(s);
+    return {};
+  });
+  return server;
+}
+}
+
+TEST_CASE("ws_server_stop_with_ws_client", "[ws_server][lifetime]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto log = std::make_shared<server_log>();
+  auto server = make_server(ctx, log);
+  const auto port = free_port();
+  server->listen(port);
+
+  ws_peer peer;
+  REQUIRE(peer.connect(port));
+  REQUIRE(wait_until([&] { return log->opened == 1; }));
+
+  server.reset();
+  log->stopped = true;
+
+  // Stopping closes every connection, the shared context keeps running
+  CHECK(peer.read_until_closed(5s));
+  CHECK(runner.responsive());
+  CHECK(log->after_stop == 0);
+  CHECK(runner.escaped == 0);
+}
+
+TEST_CASE("ws_server_stop_with_pending_http", "[ws_server][lifetime]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto log = std::make_shared<server_log>();
+  auto server = make_server(ctx, log, [](const std::string&) {
+    return server_reply{std::string{"ok"}};
+  });
+  const auto port = free_port();
+  server->listen(port);
+
+  // A browser's speculative connection: accepted, nothing sent yet
+  boost::asio::io_context io;
+  tcp::socket idle{io};
+  idle.connect({boost::asio::ip::make_address("127.0.0.1"), port});
+  // Connections are accepted in order: once a later one is served, the idle
+  // one has been accepted
+  REQUIRE(http_exchange(port, get_request("/")).status() == 200);
+  const int served = log->messages;
+
+  server.reset();
+  log->stopped = true;
+
+  // The server closed it
+  boost::system::error_code ec;
+  std::array<char, 16> buf;
+  bool closed = false;
+  idle.async_read_some(
+      boost::asio::buffer(buf), [&](boost::system::error_code e, std::size_t) {
+    closed = true;
+    ec = e;
+  });
+  io.run_for(3s);
+  CHECK(closed);
+
+  boost::asio::write(idle, boost::asio::buffer(get_request("/")), ec);
+  CHECK(runner.responsive());
+  CHECK(log->messages == served);
+  CHECK(log->after_stop == 0);
+}
+
+TEST_CASE("ws_server_port_in_use_is_reported", "[ws_server][listen]")
+{
+  auto ctx = std::make_shared<network_context>();
+  boost::asio::io_context io;
+  tcp::acceptor busy{io, {tcp::v4(), 0}};
+  const auto port = busy.local_endpoint().port();
+
+  websocket_server_beast server{ctx};
+  CHECK_THROWS(server.listen(port));
+
+  // Two servers of ours on one port
+  websocket_server_beast first{ctx};
+  const auto p2 = free_port();
+  first.listen(p2);
+  websocket_server_beast second{ctx};
+  CHECK_THROWS(second.listen(p2));
+}
+
+TEST_CASE("ws_server_http_slow_reader", "[ws_server][http]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto log = std::make_shared<server_log>();
+  auto server = make_server(ctx, log, [](const std::string&) {
+    server_reply r;
+    r.type = server_reply::data_type::json;
+    r.data.assign(64 * 1024 * 1024, 'x');
+    return r;
+  });
+  const auto port = free_port();
+  server->listen(port);
+
+  // Asks for a large reply and never reads it
+  boost::asio::io_context io;
+  tcp::socket s{io};
+  s.connect({boost::asio::ip::make_address("127.0.0.1"), port});
+  boost::asio::write(s, boost::asio::buffer(get_request("/")));
+  REQUIRE(wait_until([&] { return log->messages == 1; }));
+
+  CHECK(runner.responsive(1s));
+  CHECK(http_exchange(port, get_request("/small"), 3s).status() == 200);
+
+  s.close();
+  server.reset();
+}
+
+TEST_CASE("ws_server_http_idle_connection_times_out", "[ws_server][http]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto log = std::make_shared<server_log>();
+  auto server = make_server(ctx, log);
+  const auto port = free_port();
+  server->listen(port);
+
+  // Connects and never sends a request: dropped like websocketpp's 5 s open
+  // handshake timeout did
+  auto r = http_exchange(port, "", 8s);
+  CHECK(r.closed);
+  CHECK(r.data.empty());
+}
+
+TEST_CASE("ws_server_http_head_and_errors", "[ws_server][http]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto log = std::make_shared<server_log>();
+  auto server = make_server(ctx, log, [](const std::string& s) -> server_reply {
+    if(s == "/nope")
+      throw ossia::node_not_found_error{"/nope"};
+    if(s == "/bad")
+      throw ossia::bad_request_error{"bad"};
+    if(s == "/err")
+      throw std::runtime_error{"err"};
+    if(s == "/int")
+      throw 42;
+    rapidjson::StringBuffer b;
+    b.Put('{');
+    b.Put('}');
+    return server_reply{b};
+  });
+  const auto port = free_port();
+  server->listen(port);
+
+  auto get = http_exchange(port, get_request("/ok"));
+  CHECK(get.status() == 200);
+  CHECK(get.body() == "{}");
+  CHECK(get.headers().find("Access-Control-Allow-Origin: *") != std::string::npos);
+  CHECK(get.headers().find("application/json") != std::string::npos);
+
+  auto head = http_exchange(port, get_request("/ok", "HEAD"));
+  INFO(head.data);
+  CHECK(head.status() == 200);
+  CHECK(head.body().empty());
+  CHECK(head.headers().find("Content-Length: 2") != std::string::npos);
+
+  auto nope = http_exchange(port, get_request("/nope"));
+  CHECK(nope.status() == 404);
+  CHECK(nope.headers().find("Access-Control-Allow-Origin: *") != std::string::npos);
+  CHECK(http_exchange(port, get_request("/bad")).status() == 400);
+  CHECK(http_exchange(port, get_request("/err")).status() == 500);
+  CHECK(http_exchange(port, get_request("/int")).status() == 500);
+
+  CHECK(runner.escaped == 0);
+  CHECK(http_exchange(port, get_request("/ok")).status() == 200);
+}
+
+TEST_CASE("ws_server_endpoints", "[ws_server][endpoints]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto log = std::make_shared<server_log>();
+  auto server = make_server(ctx, log);
+  const auto port = free_port();
+  server->listen(port);
+
+  SECTION("HTTP request")
+  {
+    http_exchange(port, get_request("/"));
+    std::lock_guard l{log->mutex};
+    REQUIRE(log->local_ips.size() == 1);
+    CHECK(log->local_ips[0] == "127.0.0.1");
+  }
+
+  SECTION("IPv4 WebSocket client")
+  {
+    std::string client;
+    {
+      ws_peer peer;
+      REQUIRE(peer.connect(port));
+      client = "127.0.0.1:" + std::to_string(peer.local_port());
+      REQUIRE(peer.write("hello"));
+      REQUIRE(wait_until([&] { return log->messages == 1; }));
+      peer.ws.close(websocket::close_code::normal);
+    }
+    REQUIRE(wait_until([&] { return log->closed >= 1; }));
+    std::lock_guard l{log->mutex};
+    CHECK(log->local_ips[0] == "127.0.0.1");
+    REQUIRE(log->open_endpoints.size() == 1);
+    CHECK(log->open_endpoints[0] == client);
+    REQUIRE(log->close_endpoints.size() == 1);
+    CHECK(log->close_endpoints[0] == client);
+  }
+
+  SECTION("IPv6 WebSocket client")
+  {
+    ws_peer peer;
+    if(!peer.connect(port, "::1"))
+    {
+      SKIP("no IPv6 loopback");
+    }
+    REQUIRE(peer.write("hello"));
+    REQUIRE(wait_until([&] { return log->messages == 1; }));
+    std::lock_guard l{log->mutex};
+    CHECK(log->local_ips[0] == "::1");
+    CHECK(log->open_endpoints[0] == "[::1]:" + std::to_string(peer.local_port()));
+  }
+}
+
+TEST_CASE("ws_server_close_handler_runs_once", "[ws_server][endpoints]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto log = std::make_shared<server_log>();
+  std::optional<ws_connection_handle> hdl;
+  std::atomic_int closed{};
+  auto server = make_server(ctx, log);
+  const auto port = free_port();
+  server->listen(port);
+
+  server->set_open_handler([&](ws_connection_handle h) {
+    hdl = h;
+    log->opened++;
+  });
+
+  {
+    ws_peer peer;
+    REQUIRE(peer.connect(port));
+    REQUIRE(wait_until([&] { return log->opened == 1; }));
+    // A write in flight and a read pending when the peer resets the connection
+    std::string big(1024 * 1024, 'x');
+    for(int i = 0; i < 16; i++)
+      server->send_binary_message(*hdl, big);
+    peer.ws.next_layer().set_option(boost::asio::socket_base::linger{true, 0});
+    peer.ws.next_layer().close();
+  }
+  REQUIRE(wait_until([&] { return log->closed >= 1; }));
+  CHECK(runner.responsive());
+  CHECK(log->closed == 1);
+}
+
+TEST_CASE("ws_server_stop_sends_close_frame", "[ws_server][close]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto log = std::make_shared<server_log>();
+  auto server = make_server(ctx, log);
+  const auto port = free_port();
+  server->listen(port);
+
+  ws_peer peer;
+  REQUIRE(peer.connect(port));
+  REQUIRE(wait_until([&] { return log->opened == 1; }));
+  server->stop();
+  log->stopped = true;
+
+  CHECK(!peer.read(5s));
+  CHECK(peer.error == websocket::error::closed);
+  CHECK(peer.ws.reason().code == websocket::close_code::going_away);
+}
+
+TEST_CASE("ws_server_large_message", "[ws_server][limits]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto log = std::make_shared<server_log>();
+  auto server = make_server(ctx, log);
+  const auto port = free_port();
+  server->listen(port);
+
+  // websocketpp accepted messages up to 32 000 000 bytes
+  ws_peer peer;
+  REQUIRE(peer.connect(port));
+  REQUIRE(peer.write(std::string(20 * 1024 * 1024, 'x'), false));
+  REQUIRE(wait_until([&] { return log->messages == 1; }));
+  std::lock_guard l{log->mutex};
+  CHECK(log->sizes[0] == 20 * 1024 * 1024);
+}
+
+TEST_CASE("ws_server_outbound_queue_is_bounded", "[ws_server][limits]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto log = std::make_shared<server_log>();
+  std::optional<ws_connection_handle> hdl;
+  std::atomic_int closed{};
+  auto server = make_server(ctx, log);
+  const auto port = free_port();
+  server->listen(port);
+
+  server->set_open_handler([&](ws_connection_handle h) {
+    hdl = h;
+    log->opened++;
+  });
+  server->set_close_handler([&](ws_connection_handle) { closed++; });
+
+  // A client that never reads
+  ws_peer peer;
+  REQUIRE(peer.connect(port));
+  REQUIRE(wait_until([&] { return log->opened == 1; }));
+
+  const std::string chunk(64 * 1024, 'x');
+  for(int i = 0; i < 2048 && closed == 0; i++)
+    server->send_binary_message(*hdl, chunk);
+
+  // It is dropped instead of queueing 128 MB
+  CHECK(wait_until([&] { return closed == 1; }, 10s));
+}
+
+TEST_CASE("ws_server_stop_races_clients", "[ws_server][lifetime]")
+{
+  for(int round = 0; round < 10; round++)
+  {
+    auto ctx = std::make_shared<network_context>();
+    auto log = std::make_shared<server_log>();
+    auto server = make_server(ctx, log, [](const std::string& s) {
+      return server_reply{std::string{s}};
+    });
+    const auto port = free_port();
+    server->listen(port);
+
+    std::atomic_bool done{};
+    std::vector<std::thread> threads;
+    for(int i = 0; i < 2; i++)
+      threads.emplace_back([&] {
+        try
+        {
+          ctx->context.run();
+        }
+        catch(...)
+        {
+        }
+      });
+    for(int i = 0; i < 4; i++)
+      threads.emplace_back([&, port] {
+        while(!done)
+        {
+          ws_peer peer;
+          if(!peer.connect(port, "127.0.0.1", 1s))
+            continue;
+          peer.write("x", true, 1s);
+          peer.read(100ms);
+        }
+      });
+
+    REQUIRE(wait_until([&] { return log->messages > 4; }));
+    server.reset();
+    log->stopped = true;
+    std::this_thread::sleep_for(50ms);
+    done = true;
+    for(std::size_t i = 2; i < threads.size(); i++)
+      threads[i].join();
+    ctx->context.stop();
+    threads[0].join();
+    threads[1].join();
+    CHECK(log->after_stop == 0);
+  }
+}
+
+namespace
+{
+std::string masked_text_frame(std::string_view payload)
+{
+  std::string f;
+  f.push_back(char(0x81));
+  f.push_back(char(0x80 | payload.size()));
+  const char mask[4] = {1, 2, 3, 4};
+  f.append(mask, 4);
+  for(std::size_t i = 0; i < payload.size(); i++)
+    f.push_back(payload[i] ^ mask[i % 4]);
+  return f;
+}
+
+const std::string upgrade_request
+    = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+
+//! Reads from a raw socket until `needle` was received or the deadline
+bool read_until_contains(
+    boost::asio::io_context& io, tcp::socket& s, std::string& data,
+    const std::string& needle, ms timeout = 5s)
+{
+  std::array<char, 4096> buf;
+  bool failed = false;
+  std::function<void()> next = [&] {
+    s.async_read_some(
+        boost::asio::buffer(buf), [&](boost::system::error_code ec, std::size_t n) {
+      data.append(buf.data(), n);
+      if(ec)
+        failed = true;
+      else if(data.find(needle) == std::string::npos)
+        next();
+    });
+  };
+  next();
+  io.restart();
+  const auto end = std::chrono::steady_clock::now() + timeout;
+  while(!failed && data.find(needle) == std::string::npos
+        && io.run_one_until(end) > 0)
+    ;
+  if(data.find(needle) != std::string::npos)
+    return true;
+  boost::system::error_code ec;
+  s.cancel(ec);
+  io.restart();
+  io.run_for(100ms);
+  return false;
+}
+}
+
+TEST_CASE("ws_server_frames_sent_with_the_upgrade", "[ws_server][wire]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto log = std::make_shared<server_log>();
+  auto server = make_server(ctx, log, [](const std::string& s) {
+    return server_reply{"echo:" + s};
+  });
+  server->listen(0);
+
+  boost::asio::io_context io;
+  tcp::socket s{io};
+  s.connect({boost::asio::ip::make_address("127.0.0.1"), server->local_port()});
+
+  // Two whole frames and the start of a third in the segment of the request
+  const auto third = masked_text_frame("third");
+  boost::asio::write(
+      s, boost::asio::buffer(
+             upgrade_request + masked_text_frame("hello") + masked_text_frame("world")
+             + third.substr(0, 4)));
+
+  std::string received;
+  REQUIRE(read_until_contains(io, s, received, "echo:world"));
+  CHECK(received.find("101") != std::string::npos);
+  CHECK(received.find("echo:hello") < received.find("echo:world"));
+
+  boost::asio::write(s, boost::asio::buffer(third.substr(4)));
+  CHECK(read_until_contains(io, s, received, "echo:third"));
+  CHECK(log->messages == 3);
+}
+
+TEST_CASE("ws_server_reply_queue_is_bounded", "[ws_server][limits]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto log = std::make_shared<server_log>();
+  auto server = make_server(ctx, log, [](const std::string&) {
+    return server_reply{std::string(1024 * 1024, 'x')};
+  });
+  websocket_server_limits lim;
+  lim.write_queue_max = 1024 * 1024;
+  lim.close_timeout = 100ms;
+  server->set_limits(lim);
+  server->listen(0);
+
+  // Asks for 64 MiB of replies and never reads them
+  ws_peer peer;
+  REQUIRE(peer.connect(server->local_port()));
+  for(int i = 0; i < 64 && log->closed == 0; ++i)
+    if(!peer.write("x"))
+      break;
+
+  CHECK(wait_until([&] { return log->closed == 1; }, 5s));
+  CAPTURE(log->messages.load());
+  CHECK(log->messages < 64);
+}
+
+TEST_CASE("ws_server_reply_within_the_bound_is_sent", "[ws_server][limits]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto log = std::make_shared<server_log>();
+  auto server = make_server(ctx, log, [](const std::string&) {
+    return server_reply{std::string(2 * 1024 * 1024, 'x')};
+  });
+  websocket_server_limits lim;
+  lim.write_queue_max = 1024 * 1024;
+  server->set_limits(lim);
+  server->listen(0);
+
+  // A reply larger than the bound is sent when nothing else is queued
+  ws_peer peer;
+  REQUIRE(peer.connect(server->local_port()));
+  for(int i = 0; i < 3; ++i)
+  {
+    REQUIRE(peer.write("x"));
+    auto r = peer.read();
+    REQUIRE(r);
+    CHECK(r->size() == 2 * 1024 * 1024);
+  }
+  CHECK(log->closed == 0);
+}
+
+TEST_CASE("ws_server_handler_exceptions_stay_inside", "[ws_server][handlers]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  std::atomic_int opened{}, closed{}, messages{};
+  websocket_server_beast server{ctx};
+  server.set_open_handler([&](ws_connection_handle) {
+    opened++;
+    throw std::runtime_error("open handler");
+  });
+  server.set_close_handler([&](ws_connection_handle) {
+    closed++;
+    throw std::runtime_error("close handler");
+  });
+  server.set_message_handler(
+      [&](const ws_connection_handle&, ws_opcode, const std::string&) {
+    messages++;
+    return server_reply{};
+  });
+  server.listen(0);
+
+  ws_peer peer;
+  REQUIRE(peer.connect(server.local_port()));
+  REQUIRE(wait_until([&] { return opened == 1; }));
+  CHECK(peer.write("hello"));
+  CHECK(wait_until([&] { return messages == 1; }));
+
+  boost::system::error_code ec;
+  boost::beast::get_lowest_layer(peer.ws).close(ec);
+  CHECK(wait_until([&] { return closed == 1; }));
+  CHECK(runner.responsive());
+  CHECK(runner.escaped == 0);
+  server.stop();
+}
+
+TEST_CASE("ws_simple_server_serves_websocket_only", "[ws_server][simple]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  std::atomic_int frames{};
+  websocket_simple_server_beast srv{{.port = 0}, ctx};
+  srv.listen([&](const unsigned char*, std::size_t) { ++frames; });
+
+  auto r = http_exchange(srv.m_server.local_port(), get_request("/hello"));
+  CHECK(r.status() == 426);
+  CHECK(frames == 0);
+
+  ws_peer peer;
+  REQUIRE(peer.connect(srv.m_server.local_port()));
+  REQUIRE(peer.write("/hello", false));
+  CHECK(wait_until([&] { return frames == 1; }));
+  srv.close();
+}

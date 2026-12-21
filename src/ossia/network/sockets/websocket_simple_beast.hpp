@@ -78,6 +78,7 @@ struct websocket_simple_server_beast
       : m_server{std::move(ctx)}
       , m_port{conf.port}
   {
+    m_server.set_serve_http(false);
     m_server.set_open_handler([this](ws_connection_handle hdl) {
       std::lock_guard lock{m_listeners_mutex};
       m_listeners.push_back(hdl.lock());
@@ -110,6 +111,8 @@ struct websocket_simple_server_beast
     for(auto& listener : m_listeners)
       m_server.send_binary_message(listener, dat);
   }
+
+  ~websocket_simple_server_beast() { m_server.stop(); }
 
   void close() { m_server.stop(); }
 
