@@ -31,9 +31,9 @@ struct websocket_threaded_connection
           socket.connect_and_run(ip);
           if(running)
           {
-            // Try to reconnect
             log->critical("Logger could not connect to {}.", ip);
-            std::this_thread::sleep_for(std::chrono::seconds(1));
+            for(int i = 0; i < 100 && running; i++)
+              std::this_thread::sleep_for(std::chrono::milliseconds(10));
           }
         }
         log->critical("Logger stopping.");
@@ -52,7 +52,6 @@ struct websocket_threaded_connection
   ~websocket_threaded_connection()
   {
     running = false;
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
     socket.stop();
     if(thread.joinable())
       thread.join();

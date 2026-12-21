@@ -8,19 +8,27 @@
 #include <boost/beast/core.hpp>
 #include <boost/beast/websocket.hpp>
 
-#include <atomic>
-#include <deque>
-#include <mutex>
+#include <chrono>
+#include <cstddef>
+#include <memory>
 #include <string>
-#include <utility>
 
 namespace ossia::net
 {
 
 /// Beast-based WebSocket client implementing websocket_client_interface.
+///
+/// The connection lives in a session shared with its pending asio operations,
+/// which all run on one strand. on_open, on_close, on_fail and the message
+/// handler are not called once stop() or the destructor has returned.
+/// stop() is final: a stopped client does not connect again.
 class OSSIA_EXPORT websocket_client_beast final : public websocket_client_interface
 {
 public:
+  static constexpr std::size_t default_read_message_max = 32'000'000;
+  static constexpr std::chrono::milliseconds default_connect_timeout{30'000};
+  static constexpr std::chrono::milliseconds default_close_timeout{1'000};
+
   websocket_client_beast(boost::asio::io_context& ctx);
 
   /// Construct with a message handler callback.
@@ -42,39 +50,18 @@ public:
   void send_message(const rapidjson::StringBuffer& request) override;
   void send_binary_message(std::string_view request) override;
 
+  /// Bound on resolving, connecting and the opening handshake. Before connect().
+  void set_connect_timeout(std::chrono::milliseconds t) noexcept;
+
+  /// Largest message accepted from the server. Before connect().
+  void set_read_message_max(std::size_t bytes) noexcept;
+
+  struct session;
+
 private:
-  void do_resolve(const std::string& host, const std::string& port, const std::string& path);
-  void on_resolve(
-      boost::beast::error_code ec,
-      boost::asio::ip::tcp::resolver::results_type results,
-      std::string path);
-  void on_connect(
-      boost::beast::error_code ec,
-      boost::asio::ip::tcp::resolver::results_type::endpoint_type ep,
-      std::string path);
-  void on_handshake(boost::beast::error_code ec);
-  void do_read();
-  void on_read(boost::beast::error_code ec, std::size_t bytes);
-
-  // Marshal a send onto the stream strand and serialize writes.
-  void enqueue_write(bool text, std::string data);
-  void do_write();
-  void on_write(boost::beast::error_code ec, std::size_t bytes);
-
   std::unique_ptr<boost::asio::io_context> m_owned_context;
   boost::asio::io_context& m_context;
-  boost::asio::ip::tcp::resolver m_resolver;
-  std::unique_ptr<boost::beast::websocket::stream<boost::beast::tcp_stream>> m_ws;
-  boost::beast::flat_buffer m_buffer;
-
-  ws_client_message_handler m_on_message;
-  std::string m_host;
-  std::mutex m_mutex;
-  std::atomic_bool m_open{false};
-  std::atomic_bool m_connected{false};
-
-  // Outbound queue, only touched on the stream strand. {is_text, payload}.
-  std::deque<std::pair<bool, std::string>> m_write_queue;
+  std::shared_ptr<session> m_session;
 };
 
 }

@@ -28,13 +28,15 @@ using tcp = boost::asio::ip::tcp;
 
 //! A scripted peer, independent of libossia's server, on its own thread.
 //! mode::websocket answers the handshake and records what it receives;
-//! mode::silent accepts TCP and never answers.
+//! mode::silent accepts TCP and never answers;
+//! mode::deaf answers the handshake and never reads.
 struct ws_test_peer
 {
   enum class mode
   {
     websocket,
     silent,
+    deaf,
   };
 
   explicit ws_test_peer(mode m = mode::websocket, bool v6 = false)
@@ -163,6 +165,8 @@ private:
     if(ec2)
       co_return;
     handshakes++;
+    if(m_mode == mode::deaf)
+      co_return;
     for(;;)
     {
       beast::flat_buffer msg;
