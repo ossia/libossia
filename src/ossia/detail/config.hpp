@@ -57,8 +57,6 @@
 #define OSSIA_INLINE inline
 #endif
 
-#define _WEBSOCKETPP_CPP11_STRICT_ 1
-
 #if defined(__SANITIZE_ADDRESS__)
 #define OSSIA_ASAN 1
 #elif defined(__has_feature)
