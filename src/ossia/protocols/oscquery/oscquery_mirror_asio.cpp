@@ -448,7 +448,8 @@ void oscquery_mirror_asio_protocol::start_osc()
       ossia::net::inbound_socket_configuration{v6 ? "::" : "0.0.0.0", (uint16_t)m_osc_port},
       this->m_ctx->context);
   m_oscServer->open();
-  m_osc_port = m_oscServer->m_socket.local_endpoint().port();
+  if(auto port = m_oscServer->m_socket.local_endpoint(ec).port(); !ec)
+    m_osc_port = port;
   m_oscServer->receive(
       [this](const char* data, std::size_t sz) { process_raw_osc_data(data, sz); });
 }

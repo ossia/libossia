@@ -1,4 +1,3 @@
-#if !defined(__EMSCRIPTEN__)
 #include <ossia/detail/hash_map.hpp>
 #include <ossia/detail/json.hpp>
 #include <ossia/detail/mutex.hpp>
@@ -873,4 +872,3 @@ void websocket_server_beast::send_binary_message(
 }
 
 }
-#endif

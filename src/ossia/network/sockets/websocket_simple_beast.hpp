@@ -4,9 +4,7 @@
 #include <ossia/network/sockets/configuration.hpp>
 #include <ossia/network/sockets/websocket_client_interface.hpp>
 #include <ossia/network/sockets/websocket_factory.hpp>
-#if !defined(__EMSCRIPTEN__)
 #include <ossia/network/sockets/websocket_server_beast.hpp>
-#endif
 
 #include <mutex>
 
