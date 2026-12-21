@@ -110,6 +110,9 @@ public:
   void connect()
   {
     boost::system::error_code ec;
+    m_connected = false;
+    if(m_socket.is_open())
+      m_socket.close(ec);
     m_socket.open(m_endpoint.protocol(), ec);
     if(ec)
     {
@@ -124,7 +127,7 @@ public:
                         const boost::system::error_code& ec, auto&&...) {
       // The client may have been destroyed while the connect was in flight;
       // see lifetime_token.
-      if(alive.expired())
+      if(alive.expired() || ec == boost::asio::error::operation_aborted)
         return;
 
       if(m_socket.is_open() && !ec)
@@ -136,6 +139,8 @@ public:
       {
         m_connected = false;
         puts(ec.message().c_str());
+        boost::system::error_code close_ec;
+        m_socket.close(close_ec);
         on_fail();
       }
     });
@@ -157,6 +162,7 @@ public:
       {
       }
       m_socket.close();
+      m_connected = false;
       on_close();
     });
   }

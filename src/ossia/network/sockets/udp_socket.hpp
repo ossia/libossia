@@ -21,6 +21,28 @@
 namespace ossia::net
 {
 
+inline boost::asio::ip::address unmapped(const boost::asio::ip::address& addr)
+{
+  if(addr.is_v6() && addr.to_v6().is_v4_mapped())
+    return boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped, addr.to_v6());
+  return addr;
+}
+
+//! An IPv6 interface is designated by its index: given as a number, a name, or the
+//! scope of an address
+inline unsigned int ipv6_interface_index(const std::string& iface)
+{
+  if(iface.empty())
+    return 0;
+  boost::system::error_code ec;
+  auto addr = boost::asio::ip::make_address(iface, ec);
+  if(!ec)
+    return addr.is_v6() ? addr.to_v6().scope_id() : 0;
+  if(iface.find_first_not_of("0123456789") == std::string::npos)
+    return std::stoul(iface);
+  return boost::asio::ip::make_address_v6("fe80::%" + iface).scope_id();
+}
+
 class udp_receive_socket
 {
   using proto = boost::asio::ip::udp;
@@ -50,12 +72,18 @@ public:
     // A browser has no way to bind a port.
     return;
 #else
-    m_socket.open(m_endpoint.protocol());
-    if(m_endpoint.address().is_v6())
+    boost::system::error_code ec;
+    m_socket.open(m_endpoint.protocol(), ec);
+    if(ec && m_endpoint.address().is_v6() && m_endpoint.address().is_unspecified())
     {
-      boost::system::error_code ec;
-      m_socket.set_option(boost::asio::ip::v6_only(false), ec);
+      m_endpoint = proto::endpoint{boost::asio::ip::address_v4::any(), m_endpoint.port()};
+      ec = {};
+      m_socket.open(m_endpoint.protocol(), ec);
     }
+    if(ec)
+      throw boost::system::system_error{ec};
+    if(m_endpoint.address().is_v6())
+      m_socket.set_option(boost::asio::ip::v6_only(false), ec);
     if(!m_multicast_group.empty())
     {
       m_socket.set_option(boost::asio::ip::udp::socket::reuse_address(true));
@@ -72,9 +100,18 @@ public:
     m_socket.bind(m_endpoint);
     if(!m_multicast_group.empty())
     {
-      const auto group = boost::asio::ip::make_address_v4(m_multicast_group);
-      const auto iface = boost::asio::ip::make_address_v4(m_multicast_interface);
-      m_socket.set_option(boost::asio::ip::multicast::join_group(group, iface));
+      const auto group = boost::asio::ip::make_address(m_multicast_group);
+      if(group.is_v6())
+      {
+        m_socket.set_option(boost::asio::ip::multicast::join_group(
+            group.to_v6(), ipv6_interface_index(m_multicast_interface)));
+      }
+      else
+      {
+        const auto iface = boost::asio::ip::make_address_v4(m_multicast_interface);
+        m_socket.set_option(
+            boost::asio::ip::multicast::join_group(group.to_v4(), iface));
+      }
     }
 #endif
   }
@@ -201,8 +238,12 @@ public:
         m_socket.set_option(boost::asio::ip::multicast::hops(*m_multicast_ttl));
       if(!m_multicast_interface.empty())
       {
-        m_socket.set_option(boost::asio::ip::multicast::outbound_interface(
-            boost::asio::ip::make_address_v4(m_multicast_interface)));
+        if(m_endpoint.address().is_v6())
+          m_socket.set_option(boost::asio::ip::multicast::outbound_interface(
+              ipv6_interface_index(m_multicast_interface)));
+        else
+          m_socket.set_option(boost::asio::ip::multicast::outbound_interface(
+              boost::asio::ip::make_address_v4(m_multicast_interface)));
       }
       if(m_multicast_loopback)
       {

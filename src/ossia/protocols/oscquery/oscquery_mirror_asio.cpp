@@ -46,29 +46,15 @@ oscquery_mirror_asio_protocol::oscquery_mirror_asio_protocol(
 {
   m_async_state = std::shared_ptr<oscquery_shared_async_state>(
       new oscquery_shared_async_state{*this, true});
-  auto port_idx = m_queryHost.find_last_of(':');
-  if(port_idx != std::string::npos)
-    m_queryPort = m_queryHost.substr(port_idx + 1);
-  else
-    m_queryPort = "80";
-
-  // for http, host should be only the name, e.g. example.com instead of
-  // http://example.com:1234
-
-  if(port_idx != std::string::npos)
-    m_httpHost.erase(m_httpHost.begin() + port_idx, m_httpHost.end());
+  const auto [host_name, port] = ossia::url_to_host_and_port(m_queryHost);
+  m_httpHost = host_name;
+  m_queryPort = port;
 
   m_protocol_to_use = any_protocol;
-  if(boost::starts_with(m_httpHost, "http://"))
-  {
-    m_httpHost.erase(m_httpHost.begin(), m_httpHost.begin() + 7);
+  if(boost::starts_with(m_queryHost, "http://"))
     m_protocol_to_use = http;
-  }
-  else if(boost::starts_with(m_httpHost, "ws://"))
-  {
-    m_httpHost.erase(m_httpHost.begin(), m_httpHost.begin() + 5);
+  else if(boost::starts_with(m_queryHost, "ws://"))
     m_protocol_to_use = websockets;
-  }
 }
 
 void oscquery_mirror_asio_protocol::stop()
@@ -430,8 +416,10 @@ void oscquery_mirror_asio_protocol::start_websockets()
 
 void oscquery_mirror_asio_protocol::start_osc()
 {
+  boost::system::error_code ec;
+  const bool v6 = boost::asio::ip::make_address(m_httpHost, ec).is_v6() && !ec;
   m_oscServer = std::make_unique<osc_receiver_impl>(
-      ossia::net::inbound_socket_configuration{"0.0.0.0", (uint16_t)m_osc_port},
+      ossia::net::inbound_socket_configuration{v6 ? "::" : "0.0.0.0", (uint16_t)m_osc_port},
       this->m_ctx->context);
   m_oscServer->open();
   m_osc_port = m_oscServer->m_socket.local_endpoint().port();
