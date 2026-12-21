@@ -1,4 +1,3 @@
-#if !defined(__EMSCRIPTEN__)
 #include <ossia/network/sockets/websocket_client_beast.hpp>
 
 #include <ossia/detail/json.hpp>
@@ -519,4 +518,3 @@ void websocket_client_beast::set_read_message_max(std::size_t bytes) noexcept
 }
 
 }
-#endif
