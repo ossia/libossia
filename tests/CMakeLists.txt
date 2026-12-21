@@ -237,6 +237,8 @@ if(OSSIA_QML)
     ossia_add_test(JSTest                  "${CMAKE_CURRENT_SOURCE_DIR}/Qt/JSTest.cpp")
   endif()
 
+  ossia_add_test(QmlHttpTest             "${CMAKE_CURRENT_SOURCE_DIR}/Qt/QmlHttpTest.cpp")
+
   if(UNIX AND NOT APPLE)
     # Uses a pseudo-terminal as a stand-in for a serial port
     ossia_add_test(QmlSerialTest           "${CMAKE_CURRENT_SOURCE_DIR}/Qt/QmlSerialTest.cpp")

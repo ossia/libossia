@@ -697,6 +697,7 @@ struct framing_server
 {
   std::string response;
   bool hold_open{};
+  bool byte_by_byte{};
   std::string received_request;
   asio::io_context ctx;
   tcp::acceptor acceptor{ctx, tcp::endpoint{asio::ip::address_v4::loopback(), 0}};
@@ -715,7 +716,19 @@ struct framing_server
       asio::read_until(socket, buf, "\r\n\r\n", ec);
       received_request.assign(
           asio::buffers_begin(buf.data()), asio::buffers_end(buf.data()));
-      asio::write(socket, asio::buffer(response), ec);
+      if(byte_by_byte)
+      {
+        socket.set_option(tcp::no_delay(true), ec);
+        for(std::size_t i = 0; i < response.size() && !ec; i++)
+        {
+          asio::write(socket, asio::buffer(response.data() + i, 1), ec);
+          std::this_thread::sleep_for(std::chrono::microseconds(50));
+        }
+      }
+      else
+      {
+        asio::write(socket, asio::buffer(response), ec);
+      }
       if(hold_open)
       {
         char c;
@@ -998,4 +1011,235 @@ TEST_CASE("http_client_header_names_any_case", "http_client_header_names_any_cas
     REQUIRE(srv.received_request.find("content-type: text/plain") != std::string::npos);
     REQUIRE(srv.received_request.find("application/octet-stream") == std::string::npos);
   }
+}
+
+TEST_CASE("http_host_brackets_only_ipv6_literals", "http_host_brackets_only_ipv6_literals")
+{
+  using ossia::net::http_host;
+  CHECK(http_host("127.0.0.1") == "127.0.0.1");
+  CHECK(http_host("127.0.0.1:8080") == "127.0.0.1:8080");
+  CHECK(http_host("example.org") == "example.org");
+  CHECK(http_host("example.org:8080") == "example.org:8080");
+  CHECK(http_host("::1") == "[::1]");
+  CHECK(http_host("fe80::1%25eth0") == "[fe80::1%25eth0]");
+  CHECK(http_host("2001:db8::8:800:200c:417a") == "[2001:db8::8:800:200c:417a]");
+  CHECK(http_host("[::1]") == "[::1]");
+  CHECK(http_host("[::1]:8080") == "[::1]:8080");
+}
+
+TEST_CASE("http_client_host_header_is_the_callers_authority", "http_client_host_header_is_the_callers_authority")
+{
+  // "{}" stands for the port of the server
+  auto check = [](std::string host, std::string expected) {
+    framing_server srv;
+    srv.response = make_response(200, "OK", "ok");
+    framing_result res;
+    std::atomic_bool finished{false};
+    asio::io_context ctx;
+    using request = ossia::net::http_client_request<test_answer, target_error>;
+    const auto port = std::to_string(srv.port);
+    for(auto* s : {&host, &expected})
+      if(auto i = s->find("{}"); i != std::string::npos)
+        s->replace(i, 2, port);
+    auto req = std::make_shared<request>(
+        test_answer{&res, &finished}, target_error{&res, &finished, &res.target}, ctx,
+        "GET", host, "/x");
+    srv.start();
+    req->resolve("127.0.0.1", port);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while(!finished && std::chrono::steady_clock::now() < deadline)
+      ctx.run_one_for(std::chrono::milliseconds(50));
+    req->close();
+    srv.join();
+    INFO(host << " -> " << srv.received_request);
+    REQUIRE(res.got_response);
+    CHECK(
+        srv.received_request.find("\r\nHost: " + expected + "\r\n") != std::string::npos);
+  };
+
+  // The QML overloads: the authority, with a non-default port
+  check("127.0.0.1:{}", "127.0.0.1:{}");
+  check("localhost:{}", "localhost:{}");
+  check("[::1]:{}", "[::1]:{}");
+  // The OSCQuery mirrors: a bare host
+  check("127.0.0.1", "127.0.0.1");
+  check("localhost", "localhost");
+  check("::1", "[::1]");
+}
+
+TEST_CASE("http_get_request_host_header", "http_get_request_host_header")
+{
+  for(auto [host, expected] :
+      {std::pair<std::string, std::string>{"127.0.0.1", "127.0.0.1"},
+       {"::1", "[::1]"},
+       {"localhost", "localhost"}})
+  {
+    framing_server srv;
+    srv.response = make_response(200, "OK", "ok");
+    framing_result res;
+    std::atomic_bool finished{false};
+    asio::io_context ctx;
+    using request = ossia::net::http_get_request<get_answer, get_error>;
+    request req{get_answer{&res, &finished}, get_error{&res, &finished}, ctx, host, "/"};
+    srv.start();
+    req.resolve("127.0.0.1", std::to_string(srv.port));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while(!finished && std::chrono::steady_clock::now() < deadline)
+      ctx.run_one_for(std::chrono::milliseconds(50));
+    req.close();
+    srv.join();
+    INFO(srv.received_request);
+    REQUIRE(res.got_response);
+    CHECK(
+        srv.received_request.find("\r\nHost: " + expected + "\r\n") != std::string::npos);
+  }
+}
+
+TEST_CASE("http_client_chunk_size_is_bounded", "http_client_chunk_size_is_bounded")
+{
+  for(std::string size :
+      {"FFFFFFFFFFFFFFFF", "FFFFFFFFFFFFFFFE", "FFFFFFFFFFFFFFFD", "10000000000000000",
+       "40000000"})
+  {
+    framing_server srv;
+    srv.hold_open = true;
+    srv.response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + size
+                   + "\r\nabcdefgh\r\n0\r\n\r\n";
+    auto res = request_with_deadline(srv, "GET", "/");
+    INFO(size << ": " << res.body);
+    REQUIRE(res.finished);
+    CHECK(res.got_error);
+    CHECK(!res.got_response);
+
+    framing_server srv2;
+    srv2.hold_open = true;
+    srv2.response = srv.response;
+    auto get = get_with_deadline(srv2);
+    REQUIRE(get.finished);
+    CHECK(get.got_error);
+    CHECK(!get.got_response);
+  }
+}
+
+TEST_CASE("http_client_chunked_framing_errors", "http_client_chunked_framing_errors")
+{
+  for(std::string body :
+      {"3\r\nabcXX0\r\n\r\n", "3\r\nabc0\r\n\r\n", "3\r\nabc\nX0\r\n\r\n",
+       "3\r\nabc\r\n0\r\n", "3\r\nabc\r\n0\r\nX-Test: cut", "3\r\nabc\r\n0\r\nX-Test: y\r\n",
+       "3\r\nabc\r\n0", "3\r\nabc", "3\r\nabc\r\n", "-3\r\nabc\r\n0\r\n\r\n",
+       "+3\r\nabc\r\n0\r\n\r\n", "0x3\r\nabc\r\n0\r\n\r\n", "\r\n", "3x\r\nabc\r\n0\r\n\r\n"})
+  {
+    for(bool split : {false, true})
+    {
+      framing_server srv;
+      srv.byte_by_byte = split;
+      srv.response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + body;
+      auto res = request_with_deadline(srv, "GET", "/");
+      INFO(body << (split ? " (byte by byte)" : "") << ": " << res.body);
+      REQUIRE(res.finished);
+      CHECK(res.got_error);
+      CHECK(!res.got_response);
+    }
+
+    framing_server srv;
+    srv.response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + body;
+    auto get = get_with_deadline(srv);
+    INFO(body);
+    REQUIRE(get.finished);
+    CHECK(get.got_error);
+    CHECK(!get.got_response);
+  }
+}
+
+TEST_CASE("http_client_chunked_split_anywhere", "http_client_chunked_split_anywhere")
+{
+  const std::string body
+      = "3;name=value\r\nabc\r\n"
+        "A \t; x=\"y\"\r\n0123456789\r\n"
+        "1\r\n\r\r\n"
+        "0\r\n"
+        "X-Trailer: yes\r\n"
+        "X-Other: also\r\n"
+        "\r\n";
+  for(bool hold_open : {false, true})
+  {
+    framing_server srv;
+    srv.byte_by_byte = true;
+    srv.hold_open = hold_open;
+    srv.response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + body;
+    auto res = request_with_deadline(srv, "GET", "/");
+    REQUIRE(res.finished);
+    REQUIRE(res.got_response);
+    CHECK(res.body == "abc0123456789\r");
+  }
+
+  framing_server srv;
+  srv.byte_by_byte = true;
+  srv.response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + body;
+  auto get = get_with_deadline(srv);
+  REQUIRE(get.got_response);
+  CHECK(get.body == "abc0123456789\r");
+}
+
+TEST_CASE("http_client_transfer_coding_is_the_last_token", "http_client_transfer_coding_is_the_last_token")
+{
+  SECTION("chunked last")
+  {
+    for(std::string te : {"chunked", "Chunked", "gzip, chunked", "gzip,chunked", "gzip ,  CHUNKED "})
+    {
+      framing_server srv;
+      srv.response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: " + te
+                     + "\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
+      auto res = request_with_deadline(srv, "GET", "/");
+      INFO(te);
+      REQUIRE(res.got_response);
+      CHECK(res.body == "abc");
+    }
+  }
+  SECTION("chunked not last: the body ends with the connection")
+  {
+    for(std::string te : {"notchunked", "chunked, gzip", "x-chunked"})
+    {
+      framing_server srv;
+      srv.response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: " + te + "\r\n\r\nraw body";
+      auto res = request_with_deadline(srv, "GET", "/");
+      INFO(te);
+      REQUIRE(res.got_response);
+      CHECK(res.body == "raw body");
+    }
+  }
+}
+
+struct string_error
+{
+  client_result* result;
+  std::atomic_bool* finished;
+  void operator()(auto& req, const std::string& msg)
+  {
+    result->error = msg;
+    result->got_error = true;
+    *finished = true;
+  }
+};
+
+TEST_CASE("http_client_error_callback_takes_a_string", "http_client_error_callback_takes_a_string")
+{
+  framing_server srv;
+  srv.response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n";
+  client_result res;
+  std::atomic_bool finished{false};
+  asio::io_context ctx;
+  using request = ossia::net::http_client_request<test_answer, string_error>;
+  auto req = std::make_shared<request>(
+      test_answer{&res, &finished}, string_error{&res, &finished}, ctx, "GET",
+      "127.0.0.1", "/");
+  srv.start();
+  req->resolve("127.0.0.1", std::to_string(srv.port));
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while(!finished && std::chrono::steady_clock::now() < deadline)
+    ctx.run_one_for(std::chrono::milliseconds(50));
+  req->close();
+  srv.join();
+  REQUIRE(res.got_error);
+  CHECK(res.error == "invalid HTTP chunk size");
 }
