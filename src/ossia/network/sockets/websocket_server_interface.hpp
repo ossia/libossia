@@ -33,8 +33,12 @@ public:
 
   virtual ~websocket_server_interface();
 
+  //! Throws if the port cannot be listened on
   virtual void listen(uint16_t port) = 0;
+  //! The port listened on, once listen() returned; 0 if unknown
+  virtual uint16_t local_port() const noexcept;
   virtual void run() = 0;
+  //! Once it returns no handler runs and every connection is being closed
   virtual void stop() = 0;
   virtual void close(ws_connection_handle hdl) = 0;
 
@@ -46,10 +50,12 @@ public:
   /// The returned server_reply is sent back to the client.
   virtual void set_message_handler(ws_server_message_handler) = 0;
 
-  /// Get the remote IP address of a connected client (e.g. "192.168.1.10").
+  /// Get the remote IP address of a client (e.g. "192.168.1.10"), IPv4
+  /// clients of a dual-stack socket included.
   virtual std::string get_remote_ip(const ws_connection_handle& hdl) = 0;
 
-  /// Get the remote endpoint string (e.g. "192.168.1.10:54321").
+  /// Get the remote endpoint string (e.g. "192.168.1.10:54321", "[::1]:54321").
+  /// Also valid in the close handler.
   virtual std::string get_remote_endpoint(const ws_connection_handle& hdl) = 0;
 
   /// Get the local IP address as seen by a connected client.
