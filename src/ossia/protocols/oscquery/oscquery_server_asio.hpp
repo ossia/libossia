@@ -194,8 +194,13 @@ public:
   int get_osc_port() const noexcept { return m_oscPort; }
 
 private:
+  struct osc_receive_guard;
   uint16_t m_oscPort{};
-  std::unique_ptr<osc_receiver_impl> m_oscServer;
+  std::shared_ptr<osc_receiver_impl> m_oscServer;
+  std::shared_ptr<osc_receive_guard> m_oscGuard;
+  bool m_oscOpen{};
+  bool m_oscReceiving{};
+  bool m_oscStopped{};
 
   net::zeroconf_server m_zeroconfServerOSC;
 };
