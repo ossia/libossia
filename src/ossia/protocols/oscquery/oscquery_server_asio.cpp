@@ -29,12 +29,56 @@
 #include <ossia/network/sockets/udp_socket.hpp>
 #include <ossia/network/sockets/websocket_server_beast.hpp>
 #include <ossia/protocols/oscquery/oscquery_client_asio.hpp>
+
+#include <condition_variable>
+#include <mutex>
+#include <optional>
+#include <thread>
 namespace ossia::oscquery_asio
 {
 
 struct oscquery_server_protocol::osc_receiver_impl : ossia::net::udp_receive_socket
 {
   using udp_receive_socket::udp_receive_socket;
+};
+
+struct oscquery_server_protocol::osc_receive_guard
+{
+  std::mutex mutex;
+  std::condition_variable idle;
+  bool alive TS_GUARDED_BY(mutex){true};
+  int running TS_GUARDED_BY(mutex){};
+  std::thread::id runner TS_GUARDED_BY(mutex){};
+
+  bool enter()
+  {
+    std::lock_guard lock{mutex};
+    if(!alive)
+      return false;
+    ++running;
+    runner = std::this_thread::get_id();
+    return true;
+  }
+
+  void leave()
+  {
+    {
+      std::lock_guard lock{mutex};
+      --running;
+    }
+    idle.notify_all();
+  }
+
+  //! Waits for a receive running on another thread; one running on this
+  //! thread is the caller
+  void stop()
+  {
+    std::unique_lock lock{mutex};
+    alive = false;
+    idle.wait(lock, [this] {
+      return running == 0 || runner == std::this_thread::get_id();
+    });
+  }
 };
 
 static uintptr_t
@@ -132,17 +176,6 @@ void oscquery_server_protocol_base::request(net::parameter_base&)
   // Do nothing
 }
 
-struct ws_client_socket
-{
-  ossia::net::websocket_server_interface& server;
-  ossia::net::ws_connection_handle& connection;
-
-  void send_binary_message(std::string_view s)
-  {
-    server.send_binary_message(connection, s);
-  }
-};
-
 bool oscquery_server_protocol_base::write_impl(std::string_view data, bool critical)
 {
   // Push to all clients
@@ -182,11 +215,24 @@ bool oscquery_server_protocol_base::push_impl(const T& addr, const ossia::value&
   using namespace ossia::oscquery;
   using proto = oscquery_protocol_common<osc_extended_policy>;
 
-  // TODO if we have multiple clients, likely better to generate the message
-  // once....
   auto val = bound_value(addr, v);
   if(val.valid())
   {
+    // The WebSocket message is the same for every client
+    auto& pool = buffer_pool::instance();
+    std::optional<buffer_pool::buffer> ws_message;
+    auto ws_send = [&](oscquery_client& client) {
+      if(!ws_message)
+      {
+        ws_message = pool.acquire();
+        osc_value_write_visitor<T, osc_extended_policy> vis{
+            addr, ossia::net::osc_address(addr), *ws_message};
+        val.apply(vis);
+      }
+      m_websocketServer->send_binary_message(
+          client.connection, {ws_message->data(), ws_message->size()});
+    };
+
     // Push to all clients
     auto critical = m_forceWS || addr.get_critical();
     if(!critical)
@@ -213,8 +259,7 @@ bool oscquery_server_protocol_base::push_impl(const T& addr, const ossia::value&
                 "Out: {} {}", ossia::net::osc_address(addr), val);
           }
 
-          proto::ws_send_binary_message(
-              *this, ws_client_socket{*m_websocketServer, client.connection}, addr, val);
+          ws_send(client);
         }
       }
     }
@@ -229,11 +274,12 @@ bool oscquery_server_protocol_base::push_impl(const T& addr, const ossia::value&
           m_logger.outbound_logger->info(
               "Out: {} {}", ossia::net::osc_address(addr), val);
         }
-        proto::ws_send_binary_message(
-            *this, ws_client_socket{*m_websocketServer, client.connection}, addr, val);
+        ws_send(client);
       }
     }
 
+    if(ws_message)
+      pool.release(std::move(*ws_message));
     return true;
   }
   return false;
@@ -409,8 +455,6 @@ void oscquery_server_protocol_base::set_device(net::device_base& dev)
       this);
   dev.on_node_renamed.connect<&oscquery_server_protocol_base::on_nodeRenamed>(this);
 
-  update_zeroconf();
-
   ossia::net::visit_parameters(
       dev.get_root_node(), [&](ossia::net::node_base& n, ossia::net::parameter_base& p) {
         if(p.callback_count() > 0)
@@ -422,7 +466,11 @@ void oscquery_server_protocol_base::set_device(net::device_base& dev)
   {
     m_websocketServer->listen(m_wsPort);
     m_wsListens = true;
+    if(auto port = m_websocketServer->local_port())
+      m_wsPort = port;
   }
+
+  update_zeroconf();
 }
 
 void oscquery_server_protocol_base::stop()
@@ -431,31 +479,21 @@ void oscquery_server_protocol_base::stop()
   {
     try
     {
-      lock_t lock(m_clientsMutex);
-      // close client-connections before stopping
-      auto it = m_clients.begin();
-      while(it != m_clients.end())
-      {
-        m_websocketServer->close((*it)->connection);
-        it = m_clients.erase(it);
-      }
-      m_clientCount = 0;
-    }
-    catch(...)
-    {
-      logger().error("Error when freeing connections");
-    }
-
-    try
-    {
+      // Closes every connection; no callback of ours runs afterwards
       m_websocketServer->stop();
-      m_websocketServer.reset();
     }
-
     catch(...)
     {
       logger().error("Error when stopping WS server");
     }
+
+    {
+      lock_t lock(m_clientsMutex);
+      m_clients.clear();
+      m_clientCount = 0;
+    }
+
+    m_websocketServer.reset();
   }
 }
 
@@ -560,8 +598,11 @@ void oscquery_server_protocol_base::on_osc_message(const oscpack::ReceivedMessag
 try
 {
   // TODO
-  auto id
-      = ossia::net::message_origin_identifier{*this, client_identifier(m_clients, {})};
+  auto ident = [&] {
+    lock_t lock(m_clientsMutex);
+    return client_identifier(m_clients, {});
+  }();
+  auto id = ossia::net::message_origin_identifier{*this, ident};
   ossia::net::on_input_message<true>(
       m.AddressPattern(), ossia::net::osc_client_message_applier{{id, m}, m_applyAccess},
       m_listening, *m_device, m_logger);
@@ -790,24 +831,49 @@ oscquery_server_protocol::oscquery_server_protocol(
     bool forceWS)
     : oscquery_server_protocol_base{ctx, {ossia::net::udp_server_configuration{{{"0.0.0.0"}, osc_port}}}, ws_port, forceWS}
     , m_oscPort{osc_port}
-    , m_oscServer{std::make_unique<osc_receiver_impl>(
+    , m_oscServer{std::make_shared<osc_receiver_impl>(
           ossia::net::inbound_socket_configuration{"::", osc_port},
           m_context->context)}
+    , m_oscGuard{std::make_shared<osc_receive_guard>()}
 
 {
 }
 
 void oscquery_server_protocol::set_device(ossia::net::device_base& dev)
 {
-  const bool receives = m_device != nullptr;
+  if(!m_oscOpen && !m_oscStopped)
+  {
+    m_oscServer->open();
+    m_oscOpen = true;
+    boost::system::error_code ec;
+    if(auto port = m_oscServer->m_socket.local_endpoint(ec).port(); !ec && port != 0)
+    {
+      m_oscPort = port;
+      ossia::get<ossia::net::udp_server_configuration>(m_oscConf[0]).port = port;
+    }
+  }
+
   oscquery_server_protocol_base::set_device(dev);
 
-  // A server given another device receives already
-  if(receives)
-    return;
-  m_oscServer->open();
-  m_oscServer->receive(
-      [this](const char* data, std::size_t sz) { process_raw_osc_data(data, sz); });
+  // The pending receive owns the socket, so that it outlives its handlers when
+  // this protocol is destroyed while the context runs
+  if(!m_oscReceiving && !m_oscStopped)
+  {
+    m_oscServer->receive([this, socket = m_oscServer, guard = m_oscGuard](
+                             const char* data, std::size_t sz) {
+      if(!guard->enter())
+        return;
+      struct leave_guard
+      {
+        osc_receive_guard& g;
+        ~leave_guard() { g.leave(); }
+      } leave{*guard};
+      process_raw_osc_data(data, sz);
+    });
+    m_oscReceiving = true;
+  }
+
+  update_zeroconf();
 }
 
 void oscquery_server_protocol::update_zeroconf()
@@ -830,9 +896,13 @@ void oscquery_server_protocol::update_zeroconf()
 
 void oscquery_server_protocol::stop()
 {
+  m_oscGuard->stop();
+
   try
   {
-    m_oscServer->close();
+    if(m_oscOpen && !m_oscStopped)
+      m_oscServer->close();
+    m_oscStopped = true;
   }
   catch(...)
   {
