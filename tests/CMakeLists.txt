@@ -78,6 +78,7 @@ if(NOT WIN32)
   ossia_add_test(SocketLifetimeTest  "${CMAKE_CURRENT_SOURCE_DIR}/Network/SocketLifetimeTest.cpp")
   ossia_add_test(EncodingTest        "${CMAKE_CURRENT_SOURCE_DIR}/Network/EncodingTest.cpp")
   ossia_add_test(HttpClientRequestTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/HttpClientRequestTest.cpp")
+  ossia_add_test(AddressFamilyTest   "${CMAKE_CURRENT_SOURCE_DIR}/Network/AddressFamilyTest.cpp")
 endif()
 
 if(OSSIA_PROTOCOL_HID)

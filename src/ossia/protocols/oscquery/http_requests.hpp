@@ -1,6 +1,7 @@
 #pragma once
 #include <ossia/network/context.hpp>
 #include <ossia/network/http/http_client.hpp>
+#include <ossia/network/resolve.hpp>
 
 #include <boost/algorithm/string.hpp>
 #include <boost/algorithm/string/erase.hpp>
@@ -105,17 +106,8 @@ struct http_async_client_context
   std::shared_ptr<work> worker;
 };
 
-inline std::string asio_to_ip(std::string uri)
+inline std::string asio_to_ip(std::string_view uri)
 {
-  uri = boost::algorithm::ierase_first_copy(uri, "http://");
-  uri = boost::algorithm::ierase_first_copy(uri, "https://");
-  uri = boost::algorithm::ierase_first_copy(uri, "ws://");
-  uri = boost::algorithm::ierase_first_copy(uri, "wss://");
-
-  auto pos = uri.find_last_of(':');
-  if(pos != std::string::npos)
-    uri.erase(pos, uri.size());
-
-  return uri;
+  return std::string(ossia::url_to_host_and_port(uri).host);
 }
 }
