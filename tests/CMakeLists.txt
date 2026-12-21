@@ -300,6 +300,22 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.27)
   add_test(NAME ossia_target_WSHeaderOnlyClientTest COMMAND ossia_WSHeaderOnlyClientTest)
 endif()
 
+if(OSSIA_PROTOCOL_OSCQUERY AND NOT OSSIA_STATIC AND NOT CMAKE_CROSSCOMPILING
+   AND NOT OSSIA_CPP_ONLY AND NOT OSSIA_QML_ONLY)
+  add_test(NAME ossia_target_InstallNetworkHeadersTest
+    COMMAND "${CMAKE_COMMAND}"
+      "-DOSSIA_BINARY_DIR=${ossia_BINARY_DIR}"
+      "-DCONSUMER_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/Install"
+      "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/install-consumer"
+      "-DGENERATOR=${CMAKE_GENERATOR}"
+      "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+      "-DCXX_FLAGS=${CMAKE_CXX_FLAGS}"
+      "-DEXE_LINKER_FLAGS=${CMAKE_EXE_LINKER_FLAGS}"
+      "-DCONFIG=$<CONFIG>"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/Install/run.cmake")
+  set_tests_properties(ossia_target_InstallNetworkHeadersTest PROPERTIES TIMEOUT 900)
+endif()
+
 if(OSSIA_PROTOCOL_MIDI)
   ossia_add_test(MIDITest             "${CMAKE_CURRENT_SOURCE_DIR}/Network/MIDITest.cpp")
 endif()
