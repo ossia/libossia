@@ -391,6 +391,115 @@ void print_result(const sync_result& r)
 }
 }
 
+TEST_CASE("Model seeks round once in source frames", "[region]")
+{
+  sound_processing_info sound;
+  // Two source frames at 90 BPM consume 1.5 model frames. Rounding that
+  // intermediate to 2 before dividing by .75 used to seek to frame 3.
+  const time_value date{flicks_per_second<int64_t> / 32000};
+  CHECK(sound.file_sample_for_model_time(date, 90., 48000) == 2);
+  CHECK(sound.file_sample_for_model_time(-date, 90., 48000) == -2);
+  CHECK(sound.file_sample_for_model_time(date, 0., 48000) == 2);
+#if defined(OSSIA_ENABLE_LIBSAMPLERATE)
+  sound.set_native_tempo(90.);
+  sound.m_resampler.reset(0, audio_stretch_mode::Repitch, 1, 48000, 48000);
+  CHECK(sound.file_sample_for_model_time(date, 180., 48000) == 2);
+#endif
+}
+
+namespace
+{
+// Map a 48 kHz source region to integer model flicks as on import. A zero
+// length plays an already tiled reference without any loop processing.
+std::vector<float> render_region(
+    const audio_array& data, audio_stretch_mode mode, double native, double timeline,
+    int graph_rate, int blocks, int start = 0, int length = 0)
+{
+  constexpr int rate = 48000;
+  constexpr int block = 512;
+  execution_state e;
+  e.bufferSize = block;
+  e.sampleRate = graph_rate;
+  e.modelToSamplesRatio = double(graph_rate) / fps;
+  e.samplesToModelRatio = double(fps) / graph_rate;
+
+  auto node = make_click_node(data, mode, rate, native);
+  node->m_resampler.reset(0, mode, 1, rate, graph_rate);
+  if(length)
+  {
+    // Raw authored boundaries are material time, never transport time.
+    const double bpm = mode == audio_stretch_mode::None ? root_tempo : native;
+    const auto model = [=](int frames) {
+      return time_value{int64_t(frames * double(fps) / rate * bpm / root_tempo)};
+    };
+    node->set_loop_info(model(length), model(start), true);
+  }
+  production_ticker ticker{graph_rate, block, timeline, 1.};
+  std::vector<token_request> tokens;
+  tokens.reserve(blocks);
+  for(int i = 0; i < blocks; ++i)
+    tokens.push_back(ticker.next());
+  return run_node(*node, e, tokens, 0, tokens.size(), block);
+}
+}
+
+TEST_CASE("sound_region_raw_frames", "[sound][region]")
+{
+  audio_array ramp;
+  ramp.resize(1);
+  ramp[0].resize(48000);
+  for(int i = 0; i < 48000; ++i)
+    ramp[0][i] = float(i) / 65536.f;
+
+  for(double timeline : {90., 120., 180.})
+  {
+    for(double native : {0., 127.5})
+    {
+      CAPTURE(timeline, native);
+      const auto out = render_region(
+          ramp, audio_stretch_mode::None, native, timeline, 48000, 94, 12000, 24000);
+      for(int i : {0, 23999, 24000, 47999, 48000})
+        CHECK(out[i] == ramp[0][12000 + i % 24000]);
+    }
+  }
+}
+
+#if defined(OSSIA_ENABLE_LIBSAMPLERATE)
+TEST_CASE("sound_region_converted_frames", "[sound][region]")
+{
+  // Pre-tile the exact region so both signals pass through the same filter,
+  // but only one depends on model-time mapping. Include wraps within a block.
+  audio_array ramp, tiled;
+  ramp.resize(1);
+  tiled.resize(1);
+  ramp[0].resize(16384);
+  tiled[0].resize(16384);
+  for(int i = 0; i < 16384; ++i)
+    ramp[0][i] = float(i) / 16384.f;
+
+  for(int start : {1, 101})
+  {
+    for(int length : {7, 1001})
+    {
+      for(int i = 0; i < 16384; ++i)
+        tiled[0][i] = ramp[0][start + i % length];
+      for(auto mode : {audio_stretch_mode::None, audio_stretch_mode::Repitch})
+      {
+        for(double timeline : {90., 180.})
+        {
+          CAPTURE(mode_name(mode), timeline, start, length);
+          const auto expected = render_region(tiled, mode, 127.5, timeline, 44100, 8);
+          REQUIRE(*std::max_element(expected.begin(), expected.end()) > 0.f);
+          const auto actual
+              = render_region(ramp, mode, 127.5, timeline, 44100, 8, start, length);
+          CHECK(std::equal(actual.begin(), actual.end(), expected.begin(), expected.end()));
+        }
+      }
+    }
+  }
+}
+#endif
+
 #if defined(OSSIA_ENABLE_RUBBERBAND) && defined(OSSIA_ENABLE_LIBSAMPLERATE)
 
 TEST_CASE("sound_sync_sweep", "[sound][sync]")
@@ -923,3 +1032,45 @@ TEST_CASE("sound_sync_drop_tempo_curve_raw", "[sound][sync][!mayfail]")
 }
 
 #endif
+
+TEST_CASE("A growing sampler exposes only published frames and retires the old handle", "[region]")
+{
+  auto audio = std::make_shared<audio_data>();
+  std::weak_ptr<audio_data> lifetime = audio;
+  audio->data.resize(1);
+  for(int i = 1; i <= 32; ++i)
+    audio->data.front().push_back(float(i));
+  auto ready = std::make_shared<std::atomic<std::size_t>>(0);
+  nodes::sound_ref n;
+  auto& s = n.m_sampler;
+  auto next = nodes::sound_sampler::prepare_sound(audio, 48000, ready);
+  s.swap_sound(next);
+  audio.reset();
+  REQUIRE_FALSE(lifetime.expired());
+  float samples[6]{};
+  float* out = samples;
+  s.fetch_audio(0, 6, &out);
+  CHECK(samples[0] == 0.f);
+  ready->store(4, std::memory_order_release);
+  s.refresh();
+  s.fetch_audio(0, 6, &out);
+  CHECK(samples[3] == 4.f);
+  CHECK(samples[4] == 0.f);
+  ready->store(32, std::memory_order_release);
+  // Hold a consistent prefix through the end of this block, including wraps.
+  n.m_loops = true;
+  n.m_loop_duration_samples = 6;
+  s.fetch_audio_backward(4, 6, &out);
+  CHECK(samples[0] == 0.f);
+  CHECK(samples[1] == 4.f);
+  CHECK(samples[5] == 0.f);
+  s.refresh();
+  s.fetch_audio(4, 6, &out);
+  CHECK(samples[0] == 5.f);
+  CHECK(samples[1] == 6.f);
+  CHECK(samples[2] == 1.f);
+  s.swap_sound(next);
+  REQUIRE_FALSE(lifetime.expired());
+  next.reset();
+  CHECK(lifetime.expired());
+}

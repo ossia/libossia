@@ -191,6 +191,7 @@ if(OSSIA_DATAFLOW)
 endif()
 
 if(OSSIA_DATAFLOW)
+  ossia_add_test(AudioStretchModeTest        "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/AudioStretchModeTest.cpp")
   ossia_add_test(SoundSyncTest               "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/SoundSyncTest.cpp")
   if(TARGET rubberband AND TARGET samplerate)
     target_link_libraries(ossia_SoundSyncTest PRIVATE rubberband samplerate)
