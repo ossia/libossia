@@ -14,6 +14,7 @@
 #include <ossia/detail/variant.hpp>
 
 #include <algorithm>
+#include <cmath>
 
 namespace ossia
 {
@@ -161,6 +162,7 @@ struct resampler
         = materialSampleRate != graphSampleRate && materialSampleRate > 0
           && graphSampleRate > 0;
     // TODO use the date parameter to buffer ! else transport won't work
+    mode = effective_stretch_mode(mode);
     switch(mode)
     {
       default:
@@ -301,6 +303,14 @@ struct sound_processing_info
     m_loops = loops;
   }
 
+  // The host keeps the outgoing processor in its command until non-RT GC.
+  void swap_resampler(ossia::resampler& next)
+  {
+    const auto date = m_resampler.next_sample_to_read();
+    std::swap(m_resampler, next);
+    m_resampler.transport(date);
+  }
+
   void set_resampler(ossia::resampler&& r)
   {
     auto date = m_resampler.next_sample_to_read();
@@ -331,14 +341,12 @@ struct sound_processing_info
       time_value date, double timeline_tempo,
       int file_sample_rate) const noexcept
   {
-    const int64_t base = to_sample(date, file_sample_rate);
-    if(m_resampler.stretch() && tempo > 0.0)
-      return int64_t(std::llround(double(base) * ossia::root_tempo / tempo));
-
-    const double abs_tempo = std::abs(timeline_tempo);
-    if(abs_tempo > 0.0)
-      return int64_t(std::llround(double(base) * ossia::root_tempo / abs_tempo));
-    return base;
+    const double bpm = m_resampler.stretch() && tempo > 0.0
+                           ? tempo : std::abs(timeline_tempo);
+    if(!(bpm > 0.))
+      return to_sample(date, file_sample_rate);
+    const double frames = double(date.impl) * file_sample_rate / flicks_per_second<double>;
+    return std::llround(frames * ossia::root_tempo / bpm);
   }
 
   //! Loop and start-offset counts index the material, so model time goes
@@ -354,13 +362,17 @@ struct sound_processing_info
       model_ratio = ossia::root_tempo / this->tempo;
       stretch_ratio = this->tempo / t.tempo;
     }
-
+    // Raw offsets and loop lengths are material times. Only the playhead
+    // (file_sample_for_model_time) follows the transport clock. Re-scaling
+    // the window on every tick would move it under tempo automation.
     if(!(rate_ratio > 0.))
       rate_ratio = 1.;
     const double to_material = e.modelToSamples() * model_ratio / rate_ratio;
 
-    m_loop_duration_samples = m_loop_duration.impl * to_material;
-    m_start_offset_samples = m_start_offset.impl * to_material;
+    // Round only after both tempo and sample-rate conversion: integer model
+    // flicks can represent a source frame boundary just below the exact frame.
+    m_loop_duration_samples = std::llround(m_loop_duration.impl * to_material);
+    m_start_offset_samples = std::llround(m_start_offset.impl * to_material);
     return stretch_ratio;
   }
 };
@@ -377,6 +389,14 @@ public:
   std::function<void(const std::string&)> on_file;
 
   sound_node() { m_inlets.push_back(&file_in); }
+
+  // The host can preallocate the path and request retry on a full UI queue.
+  void reserve_file_path(std::size_t bytes)
+  {
+    m_last_file.reserve(bytes);
+    m_path_limit = bytes;
+  }
+  void retry_file_request() noexcept { m_retry_file = true; }
 
   virtual void transport(time_value date) = 0;
 
@@ -396,16 +416,26 @@ protected:
   {
     if(!on_file)
       return;
-    // An address gives its value every tick: only a new path is handed over
+    // A File inlet is a selection, not an event stream: the last value wins.
+    const std::string* latest{};
     for(const auto& v : file_in->get_data())
-      if(auto* path = v.value.target<std::string>(); path && *path != m_last_file)
-      {
-        m_last_file = *path;
-        on_file(*path);
-      }
+      if(auto* path = v.value.target<std::string>())
+        latest = path;
+    if(latest && latest->size() <= m_path_limit && *latest != m_last_file)
+    {
+      m_last_file = *latest;
+      m_retry_file = true;
+    }
+    if(m_retry_file)
+    {
+      m_retry_file = false;
+      on_file(m_last_file);
+    }
   }
 
 private:
+  std::size_t m_path_limit{std::string::npos};
+  bool m_retry_file{};
   std::string m_last_file;
 };
 

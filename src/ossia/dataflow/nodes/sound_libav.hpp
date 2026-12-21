@@ -11,6 +11,7 @@
 #include <ossia/detail/pod_vector.hpp>
 
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <type_traits>
 
@@ -24,63 +25,55 @@ extern "C" {
 
 namespace ossia::nodes
 {
-class sound_libav final : public ossia::sound_node
+class libav_sound_state final
 {
+  friend class sound_libav;
+  // History for stretchers re-reading behind what they consumed. Split larger
+  // requests rather than reallocating the window on the audio thread.
+  static constexpr int64_t chunk_size = 16384;
+  static constexpr int64_t window_size = 32768 + 2 * chunk_size;
+
+  libav_handle m_handle;
+  ossia::pod_vector<float> m_tmp{};
+
+  //! A window rather than a queue: the stretchers do not read strictly
+  //! forwards. m_window_start is its first frame, in the handle's output rate.
+  boost::circular_buffer<float> m_channel_q;
+  int64_t m_window_start{};
+  //! Frames before this one are not content, or not yet decoded right.
+  int64_t m_discard_before{};
+
+  //! The last seek: where it aimed, where the decoder landed, and how far
+  //! before a frame the decoder must start for that frame to be right.
+  int64_t m_seek_target{};
+  int64_t m_landed_at{};
+  int64_t m_preroll{};
+
+  bool m_positioned{};
+  bool m_drained{};
+  //! The next decoded frame anchors the window.
+  bool m_placing{};
   AVPacket* packet{};
   AVFrame* frame{};
 
-public:
-  sound_libav()
-      : packet{av_packet_alloc()}
-      , frame{av_frame_alloc()}
+  explicit libav_sound_state(libav_handle hdl)
+      : m_handle{std::move(hdl)}
+      , m_channel_q(std::size_t(window_size) * channels())
   {
-    m_outlets.push_back(&audio_out);
+    m_tmp.reserve(std::size_t(chunk_size) * channels());
+    packet = av_packet_alloc();
+    frame = av_frame_alloc();
   }
 
-  ~sound_libav()
+public:
+  ~libav_sound_state()
   {
-    m_handle.cleanup();
-
     av_frame_free(&frame);
     av_packet_free(&packet);
   }
 
-  std::string label() const noexcept override { return "sound_libav"; }
-
-  void set_start(std::size_t v) { start = v; }
-
-  void set_upmix(std::size_t v) { upmix = v; }
-
-  void set_sound(libav_handle hdl)
-  {
-    using namespace snd;
-    m_handle.cleanup();
-    m_handle = std::move(hdl);
-
-    m_tmp.clear();
-    m_channel_q = boost::circular_buffer<float>(
-        m_handle ? 8192 * m_handle.channels() : 0);
-    m_window_start = 0;
-    m_discard_before = 0;
-    m_positioned = false;
-    m_placing = false;
-  }
-
-  void transport(time_value flicks) override { transport_scaled(flicks, 0.); }
-
-  void transport(time_value flicks, const ossia::tick_transport_info& tinfo) override
-  {
-    transport_scaled(flicks, tinfo.current_tempo);
-  }
-
-  //! Only moves the stretcher's position; fetch_audio() does the seeking.
-  void transport_scaled(time_value flicks, double timeline_tempo)
-  {
-    if(!m_handle)
-      return;
-    m_resampler.transport(
-        file_sample_for_model_time(flicks, timeline_tempo, m_handle.out_rate()));
-  }
+private:
+  std::size_t channels() const noexcept { return m_handle.channels(); }
 
   //! False at end of stream. `pts` is in the stream's time base, unset if the
   //! frame carried none.
@@ -279,11 +272,6 @@ public:
     if(channels == 0 || count <= 0)
       return;
 
-    // History, so a stretcher re-reading behind what it consumed does not seek.
-    const std::size_t want = std::size_t((2 * count + 32768) * channels);
-    if(m_channel_q.capacity() < want)
-      m_channel_q.set_capacity(want);
-
     const int64_t held = int64_t(m_channel_q.size()) / channels;
     const bool in_reach = m_positioned && frame >= m_window_start
                           && frame >= m_discard_before
@@ -330,6 +318,53 @@ public:
       }
     }
   }
+};
+
+class sound_libav final : public ossia::sound_node
+{
+public:
+  using prepared_sound = libav_sound_state;
+
+  sound_libav() { m_outlets.push_back(&audio_out); }
+
+  std::string label() const noexcept override { return "sound_libav"; }
+
+  void set_start(std::size_t v) { start = v; }
+
+  void set_upmix(std::size_t v) { upmix = v; }
+
+  //! Open and allocate off audio. A failed open returns no state.
+  static std::unique_ptr<prepared_sound>
+  prepare_sound(std::string path, int stream, int sampleRate)
+  {
+    libav_handle hdl;
+    hdl.open(path, stream, sampleRate);
+    return prepare_sound(std::move(hdl));
+  }
+
+  //! Return the entire old decoder to the caller for off-thread retirement.
+  void swap_sound(std::unique_ptr<prepared_sound>& state) noexcept
+  {
+    m_sound.swap(state);
+  }
+
+  void set_sound(libav_handle hdl) { m_sound = prepare_sound(std::move(hdl)); }
+
+  void transport(time_value flicks) override { transport_scaled(flicks, 0.); }
+
+  void transport(time_value flicks, const ossia::tick_transport_info& tinfo) override
+  {
+    transport_scaled(flicks, tinfo.current_tempo);
+  }
+
+  //! Only moves the stretcher's position; fetch_audio() does the seeking.
+  void transport_scaled(time_value flicks, double timeline_tempo)
+  {
+    if(!m_sound)
+      return;
+    m_resampler.transport(
+        file_sample_for_model_time(flicks, timeline_tempo, m_sound->m_handle.out_rate()));
+  }
 
   //! Copies file frames [frame, frame + count) into out; before the file's
   //! first frame (a negative start offset) is silence.
@@ -337,6 +372,8 @@ public:
   void fetch_file_range(int64_t frame, int64_t count, T** out) noexcept
   {
     const int64_t channels = int64_t(this->channels());
+    if(channels == 0 || count <= 0)
+      return;
     T** dst = (T**)alloca(sizeof(T*) * channels);
     for(int64_t chan = 0; chan < channels; chan++)
       dst[chan] = out[chan];
@@ -351,10 +388,16 @@ public:
       frame += silent;
       count -= silent;
     }
-    if(count <= 0)
-      return;
-    ensure_window(frame, count);
-    read_window(frame, count, dst);
+    while(count > 0)
+    {
+      const auto n = std::min(count, prepared_sound::chunk_size);
+      m_sound->ensure_window(frame, n);
+      m_sound->read_window(frame, n, dst);
+      frame += n;
+      count -= n;
+      for(int64_t chan = 0; chan < channels; chan++)
+        dst[chan] += n;
+    }
   }
 
   template <typename T>
@@ -396,14 +439,13 @@ public:
     if(channels == 0 || samples_to_write <= 0)
       return;
 
-    // `start` is the newest sample; read_window() zeroes what precedes the
+    // `start` is the newest sample; fetch_file_range() zeroes what precedes the
     // file, so `first` is left negative. Not looping, the start offset moves
     // the content as in fetch_audio().
     const int64_t first
         = start - samples_to_write + 1 + (m_loops ? 0 : m_start_offset_samples);
 
-    ensure_window(std::max<int64_t>(0, first), samples_to_write);
-    read_window(first, samples_to_write, audio_array_base);
+    fetch_file_range(first, samples_to_write, audio_array_base);
 
     for(int64_t chan = 0; chan < channels; chan++)
       std::reverse(audio_array_base[chan], audio_array_base[chan] + samples_to_write);
@@ -412,10 +454,10 @@ public:
   void run(const ossia::token_request& t, ossia::exec_state_facade e) noexcept override
   {
     read_file_inlet();
-    if(!m_handle)
+    if(!m_sound)
       return;
 
-    const auto channels = m_handle.channels();
+    const auto channels = m_sound->m_handle.channels();
     const auto len = int64_t(this->duration());
 
     ossia::audio_port& ap = *audio_out;
@@ -500,48 +542,37 @@ public:
 
   [[nodiscard]] std::size_t channels() const
   {
-    return m_handle ? m_handle.channels() : 0;
+    return m_sound ? m_sound->m_handle.channels() : 0;
   }
   //! In this node's output rate, not the file's.
   [[nodiscard]] std::size_t duration() const
   {
-    if(!m_handle)
+    if(!m_sound)
       return 0;
-    const int64_t frames = m_handle.totalPCMFrameCount();
-    const int64_t in_rate = m_handle.rate();
-    const int64_t out_rate = m_handle.out_rate();
+    const int64_t frames = m_sound->m_handle.totalPCMFrameCount();
+    const int64_t in_rate = m_sound->m_handle.rate();
+    const int64_t out_rate = m_sound->m_handle.out_rate();
     if(in_rate <= 0 || out_rate <= 0 || in_rate == out_rate)
       return std::size_t(frames);
     return std::size_t(av_rescale_rnd(frames, out_rate, in_rate, AV_ROUND_DOWN));
   }
 
 private:
-  libav_handle m_handle{};
+  static std::unique_ptr<prepared_sound> prepare_sound(libav_handle hdl)
+  {
+    if(!hdl || hdl.channels() <= 0)
+      return {};
+    std::unique_ptr<prepared_sound> state{new prepared_sound{std::move(hdl)}};
+    if(!state->packet || !state->frame)
+      return {};
+    return state;
+  }
 
+  std::unique_ptr<prepared_sound> m_sound;
   ossia::audio_outlet audio_out;
 
   std::size_t start{};
   std::size_t upmix{};
-
-  ossia::pod_vector<float> m_tmp{};
-
-  //! A window rather than a queue: the stretchers do not read strictly
-  //! forwards. m_window_start is its first frame, in the handle's output rate.
-  boost::circular_buffer<float> m_channel_q;
-  int64_t m_window_start{};
-  //! Frames before this one are not content, or not yet decoded right.
-  int64_t m_discard_before{};
-
-  //! The last seek: where it aimed, where the decoder landed, and how far
-  //! before a frame the decoder must start for that frame to be right.
-  int64_t m_seek_target{};
-  int64_t m_landed_at{};
-  int64_t m_preroll{};
-
-  bool m_positioned{};
-  bool m_drained{};
-  //! The next decoded frame anchors the window.
-  bool m_placing{};
 };
 
 }
