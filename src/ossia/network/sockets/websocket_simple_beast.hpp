@@ -35,6 +35,9 @@ struct websocket_simple_client_beast
             const ws_connection_handle&, ws_opcode, std::string& data) {
       handler((const unsigned char*)data.data(), data.size());
     });
+    m_client->on_open.connect<&websocket_simple_client_beast::forward_open>(*this);
+    m_client->on_close.connect<&websocket_simple_client_beast::forward_close>(*this);
+    m_client->on_fail.connect<&websocket_simple_client_beast::forward_fail>(*this);
 
     m_client->connect(m_host);
   }
@@ -47,7 +50,7 @@ struct websocket_simple_client_beast
 
   void close()
   {
-    if(m_client && m_client->connected())
+    if(m_client)
       m_client->stop();
   }
 
@@ -56,6 +59,10 @@ struct websocket_simple_client_beast
   Nano::Signal<void()> on_open;
   Nano::Signal<void()> on_close;
   Nano::Signal<void()> on_fail;
+
+  void forward_open() { on_open(); }
+  void forward_close() { on_close(); }
+  void forward_fail() { on_fail(); }
 
   boost::asio::io_context& m_context;
   std::string m_host;
