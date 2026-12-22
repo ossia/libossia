@@ -128,7 +128,7 @@ private:
   std::shared_ptr<state> m_state;
 };
 
-class qml_unix_stream_connection
+class OSSIA_EXPORT qml_unix_stream_connection
     : public QObject
     , public Nano::Observer
 {
@@ -375,7 +375,7 @@ private:
   std::shared_ptr<state> m_state;
 };
 
-class qml_unix_stream_inbound_socket
+class OSSIA_EXPORT qml_unix_stream_inbound_socket
     : public QObject
     , public Nano::Observer
 {
