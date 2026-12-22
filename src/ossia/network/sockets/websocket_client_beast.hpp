@@ -56,6 +56,9 @@ public:
   /// Largest message accepted from the server. Before connect().
   void set_read_message_max(std::size_t bytes) noexcept;
 
+  /// Try the host's IPv4 addresses first. Before connect().
+  void set_prefer_ipv4(bool) noexcept;
+
   struct session;
 
 private:

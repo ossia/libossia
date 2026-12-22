@@ -57,9 +57,11 @@ public:
   void
   open_osc_sender(ossia::oscquery_asio::oscquery_server_protocol_base& proto, uint16_t port)
   {
+    auto addr = ossia::net::unmapped(boost::asio::ip::make_address(client_ip));
+    if(addr.is_v6() && addr.to_v6().is_loopback())
+      addr = boost::asio::ip::address_v4::loopback();
     osc_socket = std::make_unique<ossia::net::udp_send_socket>(
-        ossia::net::outbound_socket_configuration{.host = client_ip, .port = port},
-        proto.m_context->context);
+        addr, port, proto.m_context->context);
     osc_socket->connect();
   }
 };

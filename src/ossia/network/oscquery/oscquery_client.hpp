@@ -8,6 +8,8 @@
 #include <ossia/network/sockets/websocket_common.hpp>
 #include <ossia/network/sockets/websocket_server_interface.hpp>
 
+#include <boost/asio/ip/address.hpp>
+
 namespace osc
 {
 template <typename T>
@@ -66,8 +68,16 @@ public:
   void
   open_osc_sender(const ossia::oscquery::oscquery_server_protocol& proto, uint16_t port)
   {
+    std::string host = client_ip;
+    boost::system::error_code ec;
+    if(auto addr = boost::asio::ip::make_address(client_ip, ec); !ec && addr.is_v6())
+    {
+      if(!addr.to_v6().is_loopback())
+        return;
+      host = "127.0.0.1";
+    }
     sender = std::make_unique<osc::sender<oscquery::osc_outbound_visitor>>(
-        proto.get_logger(), client_ip, port);
+        proto.get_logger(), host, port);
   }
 };
 }
