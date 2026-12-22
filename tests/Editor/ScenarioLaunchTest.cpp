@@ -125,3 +125,39 @@ TEST_CASE("a latched start trigger stops a playing interval once", "[scenario][l
     f.sc->stop();
   }
 }
+
+TEST_CASE("a fade out asked during a fade in starts from its level", "[scenario][launch]")
+{
+  launch_fixture f;
+  auto a = f.add_clip(100000);
+  f.root->start();
+  f.sc->request_start_interval(*a.itv, 0.);
+  f.sc->set_request_fade(*a.itv, time_value{4000});
+
+  // The gain is advanced by the graph, which does not run here.
+  std::size_t played = 0;
+  double level = 0.;
+  auto play_to = [&](int64_t date) {
+    while(f.root->get_date().impl < date)
+    {
+      f.tick_to(f.root->get_date().impl + 300);
+      for(; played < a.p->tokens.size(); played++)
+      {
+        const auto [from, to] = a.node().fade_span(a.p->tokens[played]);
+        CHECK(std::abs(from - level) < 0.01);
+        CHECK(std::abs(to - from) < 0.35);
+        level = to;
+      }
+    }
+  };
+  play_to(1200);
+  CHECK(std::abs(level - 0.3) < 0.01);
+
+  f.sc->request_stop_interval(*a.itv, 0.);
+  f.sc->set_request_fade(*a.itv, time_value{900});
+  play_to(1500);
+  CHECK(level < 0.3);
+  f.tick_to(2700);
+  CHECK_FALSE(a.itv->running());
+  f.sc->stop();
+}

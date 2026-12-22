@@ -874,9 +874,8 @@ void scenario::state_impl(const ossia::token_request& tk)
         const auto from = itv->get_date() + time_value{int64_t(into->impl * s)};
         if(auto n = static_cast<ossia::nodes::interval*>(itv->node.get()))
         {
-          // From where a fade out it replaces has brought the interval.
-          const double g0
-              = it->fading_out ? n->fade_gain(int64_t(into->impl * s)) : 1.;
+          // From where the fade in progress, if any, has brought the interval.
+          const double g0 = n->fade_gain(int64_t(into->impl * s));
           n->set_fade(from, from + time_value{int64_t(it->fade.impl * s)}, g0, 0.);
         }
         it->date = tick_start + *into + it->fade;
