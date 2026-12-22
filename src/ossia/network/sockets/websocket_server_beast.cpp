@@ -143,10 +143,34 @@ teardown(beast::role_type role, prefixed_tcp_stream& s, beast::error_code& ec)
 }
 
 template <typename Handler>
-void async_teardown(beast::role_type role, prefixed_tcp_stream& s, Handler&& h)
+auto async_teardown(beast::role_type role, prefixed_tcp_stream& s, Handler&& h)
 {
-  using websocket::async_teardown;
-  async_teardown(role, s.next_layer(), std::forward<Handler>(h));
+  auto& sock = s.next_layer().socket();
+  return boost::asio::async_compose<Handler, void(beast::error_code)>(
+      [&sock, role, buf = std::unique_ptr<char[]>{}](
+          auto& self, beast::error_code ec = {}, std::size_t = 0) mutable {
+    constexpr std::size_t size = 4096;
+    if(!buf)
+    {
+      buf = std::make_unique_for_overwrite<char[]>(size);
+      if(role == beast::role_type::server)
+        sock.shutdown(tcp::socket::shutdown_send, ec);
+    }
+    else if(ec)
+    {
+      if(ec == boost::asio::error::eof)
+      {
+        ec = {};
+        if(role == beast::role_type::client)
+          sock.shutdown(tcp::socket::shutdown_send, ec);
+      }
+      beast::error_code ignored;
+      sock.close(ignored);
+      self.complete(ec);
+      return;
+    }
+    sock.async_read_some(boost::asio::buffer(buf.get(), size), std::move(self));
+  }, h, sock);
 }
 
 class beast_ws_connection final
@@ -415,6 +439,7 @@ private:
     }
 
     m_phase = phase::open;
+    m_beast_read = std::chrono::steady_clock::now();
     auto self = shared_from_this();
     m_notified_open = notify("open", [&] {
       if(m_state->on_open)
@@ -436,6 +461,9 @@ private:
     {
       if(n == max_inline_batch)
       {
+        if(std::chrono::steady_clock::now() - m_beast_read
+           >= m_state->limits.ws_idle_timeout / 4)
+          break;
         boost::asio::post(m_executor, [self = shared_from_this()] { self->do_read_ws(); });
         return;
       }
@@ -460,6 +488,7 @@ private:
       return;
     }
 
+    m_beast_read = std::chrono::steady_clock::now();
     if(m_phase == phase::open)
     {
       const auto data = m_buffer.data();
@@ -790,6 +819,7 @@ private:
   std::atomic_size_t m_queued{};
   std::atomic_bool m_stopped{};
   std::atomic_bool m_overflowed{};
+  std::chrono::steady_clock::time_point m_beast_read;
   phase m_phase{phase::http};
   bool m_writing{};
   bool m_notified_open{};
