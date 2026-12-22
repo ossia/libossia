@@ -135,9 +135,10 @@ public:
 
   void run(const token_request& t, exec_state_facade f) noexcept override
   {
-    forward_node::run(t, f);
+    // On the input: each token of a tick copies the whole of it.
     if(m_fade.active)
       apply_fade(t, f);
+    forward_node::run(t, f);
     if(m_inlets.size() >= 4)
     {
       {
@@ -216,7 +217,7 @@ private:
     const auto [p0, p1] = advance_fade(t);
     if(n <= 0)
       return;
-    for(auto& chan : audio_out->get())
+    for(auto& chan : audio_in->get())
     {
       const int64_t end = std::min<int64_t>(start + n, int64_t(chan.size()));
       for(int64_t i = start; i < end; i++)
