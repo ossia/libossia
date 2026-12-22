@@ -1,14 +1,24 @@
 #include <ossia/network/sockets/websocket_client_beast.hpp>
+#include <ossia/network/sockets/websocket_frame_layer.hpp>
 
 #include <ossia/detail/json.hpp>
+#include <ossia/detail/mutex.hpp>
 
+#include <boost/asio/any_completion_handler.hpp>
+#include <boost/asio/append.hpp>
+#include <boost/asio/bind_immediate_executor.hpp>
+#include <boost/asio/connect.hpp>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/steady_timer.hpp>
+#include <boost/asio/write.hpp>
+#include <boost/beast/websocket/detail/prng.hpp>
 
 #include <atomic>
-#include <deque>
+#include <cstring>
 #include <exception>
+#include <functional>
+#include <limits>
 #include <mutex>
 
 namespace ossia::net
@@ -17,11 +27,59 @@ namespace beast = boost::beast;
 namespace websocket = boost::beast::websocket;
 using tcp = boost::asio::ip::tcp;
 
+namespace
+{
+using client_strand = boost::asio::strand<boost::asio::io_context::executor_type>;
+using client_socket = boost::asio::basic_stream_socket<tcp, client_strand>;
+using raw_write_handler
+    = boost::asio::any_completion_handler<void(beast::error_code, std::size_t)>;
+using raw_writer = std::function<void(std::string, raw_write_handler)>;
+
+class client_read_layer : public detail::websocket_frame_layer<client_socket>
+{
+public:
+  using websocket_frame_layer::websocket_frame_layer;
+
+  template <typename ConstBufferSequence, typename WriteHandler>
+  auto async_write_some(const ConstBufferSequence& buffers, WriteHandler&& handler)
+  {
+    return boost::asio::async_initiate<WriteHandler, void(beast::error_code, std::size_t)>(
+        [this](raw_write_handler h, const ConstBufferSequence& b) {
+      if(m_writer)
+        m_writer(beast::buffers_to_string(b), std::move(h));
+      else
+        next_layer().async_write_some(b, std::move(h));
+    }, handler, buffers);
+  }
+
+  //! After the handshake, what Beast writes goes to `w`
+  void set_writer(raw_writer w) { m_writer = std::move(w); }
+
+private:
+  raw_writer m_writer;
+};
+
+inline void
+teardown(beast::role_type role, client_read_layer& s, beast::error_code& ec)
+{
+  using websocket::teardown;
+  teardown(role, s.next_layer(), ec);
+}
+
+template <typename Handler>
+void async_teardown(beast::role_type role, client_read_layer& s, Handler&& h)
+{
+  using websocket::async_teardown;
+  async_teardown(role, s.next_layer(), std::forward<Handler>(h));
+}
+}
+
 struct websocket_client_beast::session : std::enable_shared_from_this<session>
 {
-  using strand_type = boost::asio::strand<boost::asio::io_context::executor_type>;
-  using stream_type = websocket::stream<beast::tcp_stream>;
+  using strand_type = client_strand;
+  using stream_type = websocket::stream<client_read_layer>;
   using signal_type = Nano::Signal<void()> websocket_client_interface::*;
+  static constexpr int max_inline_batch = 64;
 
   enum class phase : uint8_t
   {
@@ -54,8 +112,23 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
     boost::asio::steady_timer timer;
     stream_type ws;
     beast::flat_buffer buffer;
-    std::deque<std::pair<bool, std::string>> write_queue;
+    std::string message;
+
+    struct raw_write
+    {
+      raw_write_handler handler;
+      std::size_t size{};
+    };
+    std::string out;
+    std::vector<raw_write> raw;
+    std::string out_next;
+    std::vector<raw_write> raw_next;
+    beast::error_code write_error;
     bool writing{};
+    bool close_sent{};
+    bool starting_read{};
+    bool read_done_inline{};
+    int inline_batch{};
   };
   using attempt_ptr = std::shared_ptr<attempt>;
 
@@ -103,19 +176,49 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
     detach();
   }
 
-  void enqueue_write(bool text, std::string data)
+  //! Any thread; the frame is masked on the strand
+  void enqueue_write(bool text, std::string_view data)
   {
     if(!open)
       return;
-    boost::asio::dispatch(
-        strand, [self = shared_from_this(), text, data = std::move(data)]() mutable {
-      if(self->state != phase::open || !self->current)
-        return;
-      auto& a = *self->current;
-      a.write_queue.emplace_back(text, std::move(data));
-      if(!a.writing)
-        self->do_write(self->current);
-    });
+
+    const std::size_t n = data.size();
+    char header[14]{};
+    std::size_t header_size = 2;
+    header[0] = char(text ? 0x81 : 0x82);
+    if(n < 126)
+    {
+      header[1] = char(0x80 | n);
+    }
+    else if(n < 65536)
+    {
+      header[1] = char(0x80 | 126);
+      header[2] = char(n >> 8);
+      header[3] = char(n);
+      header_size = 4;
+    }
+    else
+    {
+      header[1] = char(0x80 | 127);
+      for(int i = 0; i < 8; i++)
+        header[2 + i] = char(uint64_t(n) >> (56 - 8 * i));
+      header_size = 10;
+    }
+
+    bool post_flush{};
+    {
+      ossia::lock_t lock{m_pending_mutex};
+      m_pending.append(header, header_size + 4);
+      m_pending.append(data);
+      post_flush = !std::exchange(m_flush_scheduled, true);
+    }
+    if(post_flush)
+      boost::asio::post(strand, [self = shared_from_this()] {
+        if(self->current)
+          self->flush(self->current);
+        else
+          self->drop_pending();
+      });
   }
 
   void detach() noexcept
@@ -134,6 +237,7 @@ private:
       abort_attempt(*current);
     current.reset();
     open = false;
+    drop_pending();
   }
 
   static void abort_attempt(attempt& a) noexcept
@@ -201,9 +305,10 @@ private:
     if(ec)
       return fail("resolve", ec);
 
-    beast::get_lowest_layer(a->ws).async_connect(
-        results, [self = shared_from_this(),
-                  a](beast::error_code ec, const tcp::resolver::endpoint_type&) {
+    boost::asio::async_connect(
+        beast::get_lowest_layer(a->ws), results,
+        [self = shared_from_this(),
+         a](beast::error_code ec, const tcp::resolver::endpoint_type&) {
       self->on_connect(a, ec);
     });
   }
@@ -215,9 +320,8 @@ private:
     if(ec)
       return fail("connect", ec);
 
-    beast::get_lowest_layer(a->ws).expires_never();
     beast::error_code ignored;
-    beast::get_lowest_layer(a->ws).socket().set_option(tcp::no_delay{true}, ignored);
+    beast::get_lowest_layer(a->ws).set_option(tcp::no_delay{true}, ignored);
 
     a->ws.async_handshake(
         host_header, path, [self = shared_from_this(), a](beast::error_code ec) {
@@ -233,6 +337,19 @@ private:
       return fail("handshake", ec);
 
     a->timer.cancel();
+    a->ws.next_layer().set_writer(
+        [w = weak_from_this(), wa = std::weak_ptr<attempt>{a}, ex = strand](
+            std::string bytes, raw_write_handler h) {
+      auto self = w.lock();
+      auto a = wa.lock();
+      if(!self || !a)
+      {
+        complete_raw(ex, std::move(h), boost::asio::error::operation_aborted, 0);
+        return;
+      }
+      self->write_raw(a, std::move(bytes), std::move(h));
+    });
+    a->ws.next_layer().start_frames();
     state = phase::open;
     if(!stopped)
     {
@@ -248,6 +365,7 @@ private:
   {
     state = phase::closed;
     open = false;
+    drop_pending();
     if(current)
       abort_attempt(*current);
     if(stopped)
@@ -258,10 +376,71 @@ private:
 
   void do_read(const attempt_ptr& a)
   {
-    a->ws.async_read(
-        a->buffer, [self = shared_from_this(), a](beast::error_code ec, std::size_t) {
-      self->on_read(a, ec);
+    do
+    {
+      if(!read_buffered(a))
+        return;
+      if(a->inline_batch >= max_inline_batch)
+      {
+        a->inline_batch = 0;
+        boost::asio::post(strand, [self = shared_from_this(), a] {
+          if(self->is_current(a)
+             && (self->state == phase::open || self->state == phase::closing))
+            self->do_read(a);
+        });
+        return;
+      }
+      a->read_done_inline = false;
+      a->starting_read = true;
+      a->ws.async_read(
+          a->buffer, boost::asio::bind_immediate_executor(
+                         strand, [self = shared_from_this(),
+                                  a](beast::error_code ec, std::size_t) {
+        self->on_read(a, ec);
+      }));
+      a->starting_read = false;
+      if(!a->read_done_inline)
+        a->inline_batch = 0;
+    } while(a->read_done_inline);
+  }
+
+  bool read_buffered(const attempt_ptr& a)
+  {
+    auto& layer = a->ws.next_layer();
+    client_read_layer::frame f;
+    while(state == phase::open && a->inline_batch < max_inline_batch
+          && layer.front_binary_frame(a->ws.read_message_max(), false, f))
+    {
+      if(!stopped)
+        a->message.assign(f.data, f.size);
+      layer.drop(f.total);
+      ++a->inline_batch;
+      deliver(*a, ws_opcode::binary);
+      if(!is_current(a))
+        return false;
+    }
+    return is_current(a) && (state == phase::open || state == phase::closing);
+  }
+
+  void deliver(attempt& a, ws_opcode opcode)
+  {
+    if(stopped)
+      return;
+    with_owner([&](websocket_client_beast&) {
+      if(m_on_message)
+      {
+        ws_connection_handle hdl;
+        m_on_message(hdl, opcode, a.message);
+      }
     });
+  }
+
+  void read_next(const attempt_ptr& a)
+  {
+    if(a->starting_read)
+      a->read_done_inline = true;
+    else
+      do_read(a);
   }
 
   void on_read(const attempt_ptr& a, beast::error_code ec)
@@ -275,8 +454,7 @@ private:
       state = phase::closed;
       open = false;
       abort_attempt(*a);
-      if(!a->writing)
-        a->write_queue.clear();
+      drop_pending();
       if(was_open && !stopped)
       {
         if(ec != websocket::error::closed)
@@ -288,50 +466,133 @@ private:
 
     if(!stopped)
     {
-      const auto opcode = a->ws.got_text() ? ws_opcode::text : ws_opcode::binary;
-      auto data = beast::buffers_to_string(a->buffer.data());
-      a->buffer.consume(a->buffer.size());
-      with_owner([&](websocket_client_beast&) {
-        if(m_on_message)
-        {
-          ws_connection_handle hdl;
-          m_on_message(hdl, opcode, data);
-        }
-      });
+      const auto data = a->buffer.data();
+      a->message.assign(static_cast<const char*>(data.data()), data.size());
     }
-    else
-    {
-      a->buffer.consume(a->buffer.size());
-    }
+    a->buffer.consume(a->buffer.size());
+    ++a->inline_batch;
+    deliver(*a, a->ws.got_text() ? ws_opcode::text : ws_opcode::binary);
 
     if(is_current(a) && (state == phase::open || state == phase::closing))
-      do_read(a);
+      read_next(a);
   }
 
-  void do_write(const attempt_ptr& a)
+  void write_raw(const attempt_ptr& a, std::string bytes, raw_write_handler h)
   {
-    a->writing = true;
-    a->ws.text(a->write_queue.front().first);
-    a->ws.async_write(
-        boost::asio::buffer(a->write_queue.front().second),
-        [self = shared_from_this(), a](beast::error_code ec, std::size_t) {
-      self->on_write(a, ec);
-    });
+    if(a->write_error)
+    {
+      complete_raw(strand, std::move(h), a->write_error, 0);
+      return;
+    }
+    a->out_next.append(bytes);
+    a->raw_next.push_back({std::move(h), bytes.size()});
+    flush(a);
   }
+
+  bool may_send(const attempt& a) const noexcept
+  {
+    return (state == phase::open || state == phase::closing) && !a.close_sent
+           && !a.write_error && a.ws.is_open();
+  }
+
+  void flush(const attempt_ptr& a)
+  {
+    if(a->writing)
+      return;
+
+    auto& out = a->out;
+    if(!a->out_next.empty())
+      out.swap(a->out_next);
+    a->raw.swap(a->raw_next);
+
+    std::size_t masked_from = out.size();
+    if(is_current(a))
+    {
+      ossia::lock_t lock{m_pending_mutex};
+      m_flush_scheduled = false;
+      if(may_send(*a))
+      {
+        if(out.empty())
+          out.swap(m_pending);
+        else
+          out.append(m_pending);
+      }
+      m_pending.clear();
+      if(m_pending.capacity() > max_kept_capacity)
+        std::string{}.swap(m_pending);
+    }
+    mask_frames(out, masked_from);
+
+    if(out.empty())
+    {
+      for(auto& op : a->raw)
+        complete_raw(strand, std::move(op.handler), {}, 0);
+      a->raw.clear();
+      if(is_current(a) && state == phase::closing && !a->close_sent)
+        do_close(a);
+      return;
+    }
+
+    a->writing = true;
+    boost::asio::async_write(
+        beast::get_lowest_layer(a->ws), boost::asio::buffer(out),
+        write_completion{shared_from_this(), a});
+  }
+
+  //! Destroyed without being invoked, it destroys the parked raw writes
+  struct write_completion
+  {
+    std::shared_ptr<session> self;
+    attempt_ptr a;
+
+    write_completion(std::shared_ptr<session> s, attempt_ptr at) noexcept
+        : self{std::move(s)}
+        , a{std::move(at)}
+    {
+    }
+    write_completion(write_completion&&) noexcept = default;
+    write_completion& operator=(write_completion&&) = delete;
+    ~write_completion()
+    {
+      if(a)
+      {
+        auto raw = std::move(a->raw);
+        auto next = std::move(a->raw_next);
+        a->raw.clear();
+        a->raw_next.clear();
+      }
+    }
+
+    void operator()(beast::error_code ec, std::size_t)
+    {
+      const auto s = std::move(self);
+      const auto at = std::move(a);
+      s->on_write(at, ec);
+    }
+  };
 
   void on_write(const attempt_ptr& a, beast::error_code ec)
   {
     a->writing = false;
-    if(!is_current(a))
-    {
-      a->write_queue.clear();
-      return;
-    }
+    a->out.clear();
+    if(a->out.capacity() > max_kept_capacity)
+      std::string{}.swap(a->out);
 
-    if(ec || !(state == phase::open || state == phase::closing))
+    for(auto& op : a->raw)
+      complete_raw(strand, std::move(op.handler), ec, ec ? 0 : op.size);
+    a->raw.clear();
+
+    if(ec)
     {
-      a->write_queue.clear();
-      if(ec && (state == phase::open || state == phase::closing))
+      a->write_error = ec;
+      for(auto& op : a->raw_next)
+        complete_raw(strand, std::move(op.handler), ec, 0);
+      a->raw_next.clear();
+      a->out_next.clear();
+      if(!is_current(a))
+        return;
+      drop_pending();
+      if(state == phase::open || state == phase::closing)
       {
         if(!stopped)
           ossia::logger().error("WebSocket: send to {} failed: {}", target, ec.message());
@@ -340,11 +601,52 @@ private:
       return;
     }
 
-    a->write_queue.pop_front();
-    if(!a->write_queue.empty())
-      do_write(a);
-    else if(state == phase::closing)
-      do_close(a);
+    flush(a);
+  }
+
+  static void complete_raw(
+      const strand_type& ex, raw_write_handler h, beast::error_code ec, std::size_t n)
+  {
+    boost::asio::post(ex, beast::bind_handler(std::move(h), ec, n));
+  }
+
+  void mask_frames(std::string& out, std::size_t pos)
+  {
+    auto* p = reinterpret_cast<unsigned char*>(out.data());
+    const std::size_t end = out.size();
+    while(pos < end)
+    {
+      std::size_t header = 2;
+      uint64_t len = p[pos + 1] & 0x7f;
+      if(len == 126)
+      {
+        len = (uint64_t(p[pos + 2]) << 8) | p[pos + 3];
+        header = 4;
+      }
+      else if(len == 127)
+      {
+        len = 0;
+        for(int i = 2; i < 10; i++)
+          len = (len << 8) | p[pos + i];
+        header = 10;
+      }
+      unsigned char* key = p + pos + header;
+      uint32_t k{};
+      while(k == 0)
+        k = m_mask_generator();
+      std::memcpy(key, &k, 4);
+      detail::mask_in_place(key + 4, std::size_t(len), key);
+      pos += header + 4 + len;
+    }
+  }
+
+  void drop_pending()
+  {
+    ossia::lock_t lock{m_pending_mutex};
+    m_pending.clear();
+    m_flush_scheduled = false;
+    if(m_pending.capacity() > max_kept_capacity)
+      std::string{}.swap(m_pending);
   }
 
   void begin_close()
@@ -365,8 +667,7 @@ private:
         arm_timer(current, default_close_timeout, [](session&, attempt& a) {
           abort_attempt(a);
         });
-        if(!current->writing)
-          do_close(current);
+        flush(current);
         break;
       case phase::closing:
         break;
@@ -375,6 +676,8 @@ private:
 
   void do_close(const attempt_ptr& a)
   {
+    a->close_sent = true;
+    drop_pending();
     websocket::stream_base::timeout opt;
     a->ws.get_option(opt);
     opt.handshake_timeout = default_close_timeout;
@@ -420,6 +723,15 @@ private:
     if(m_callback_depth == 0 && !m_owner)
       released = std::move(m_on_message);
   }
+
+  static constexpr std::size_t max_kept_capacity = 1024 * 1024;
+
+  ossia::mutex_t m_pending_mutex;
+  std::string m_pending TS_GUARDED_BY(m_pending_mutex);
+  bool m_flush_scheduled TS_GUARDED_BY(m_pending_mutex){};
+
+  // Strand only
+  websocket::detail::generator m_mask_generator{websocket::detail::make_prng(true)};
 
   std::recursive_mutex m_owner_mutex;
   websocket_client_beast* m_owner{};
@@ -499,12 +811,12 @@ void websocket_client_beast::send_message(const std::string& request)
 
 void websocket_client_beast::send_message(const rapidjson::StringBuffer& request)
 {
-  m_session->enqueue_write(true, std::string(request.GetString(), request.GetSize()));
+  m_session->enqueue_write(true, std::string_view{request.GetString(), request.GetSize()});
 }
 
 void websocket_client_beast::send_binary_message(std::string_view request)
 {
-  m_session->enqueue_write(false, std::string(request));
+  m_session->enqueue_write(false, request);
 }
 
 void websocket_client_beast::set_connect_timeout(std::chrono::milliseconds t) noexcept

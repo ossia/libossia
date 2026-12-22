@@ -15,6 +15,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -61,8 +62,10 @@ struct ws_test_peer
 
   uint16_t port() const { return acceptor.local_endpoint().port(); }
 
+  //! To every open session, once the handshakes in progress are over
   void send(bool text, std::string data)
   {
+    wait_for_handshakes();
     asio::post(ioc, [this, text, data = std::move(data)]() mutable {
       for(auto& s : sessions)
         if(s->ws.is_open())
@@ -72,6 +75,7 @@ struct ws_test_peer
 
   void close_all()
   {
+    wait_for_handshakes();
     asio::post(ioc, [this] {
       for(auto& s : sessions)
         if(s->ws.is_open())
@@ -117,6 +121,21 @@ struct ws_test_peer
   std::atomic_int closed_without_frame{0};
 
 private:
+  void wait_for_handshakes() const
+  {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while(handshaking > 0 && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+
+  struct handshake_done
+  {
+    std::atomic_int& n;
+    ~handshake_done() { n--; }
+  };
+
+  std::atomic_int handshaking{0};
+
   struct session
   {
     explicit session(tcp::socket s)
@@ -144,12 +163,14 @@ private:
       }
       auto s = std::make_shared<session>(std::move(sock));
       sessions.push_back(s);
+      handshaking++;
       asio::co_spawn(ioc, run_session(s), asio::detached);
     }
   }
 
   asio::awaitable<void> run_session(std::shared_ptr<session> s)
   {
+    std::optional<handshake_done> done{std::in_place, handshaking};
     beast::flat_buffer buf;
     beast::http::request<beast::http::string_body> req;
     auto [ec1, n1] = co_await beast::http::async_read(
@@ -165,6 +186,7 @@ private:
     if(ec2)
       co_return;
     handshakes++;
+    done.reset();
     if(m_mode == mode::deaf)
       co_return;
     for(;;)
