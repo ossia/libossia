@@ -126,15 +126,9 @@ public:
         if(alive.expired())
           return;
 
-        try
-        {
-          m_socket.shutdown(boost::asio::ip::udp::socket::shutdown_both);
-        }
-        catch(...)
-        {
-        }
-
-        m_socket.close();
+        boost::system::error_code ec;
+        m_socket.shutdown(boost::asio::ip::udp::socket::shutdown_both, ec);
+        m_socket.close(ec);
         on_close();
       });
     }
@@ -154,7 +148,8 @@ public:
     m_socket.async_receive_from(
         boost::asio::mutable_buffer(&m_data[0], std::size(m_data)), m_endpoint,
         [this, f](auto ec, std::size_t sz) {
-      if(ec == boost::asio::error::operation_aborted)
+      if(ec == boost::asio::error::operation_aborted
+         || ec == boost::asio::error::bad_descriptor)
         return;
 
       if(!ec && sz > 0)
@@ -263,14 +258,9 @@ public:
         if(alive.expired())
           return;
 
-        try
-        {
-          m_socket.shutdown(boost::asio::ip::udp::socket::shutdown_both);
-        }
-        catch(...)
-        {
-        }
-        m_socket.close();
+        boost::system::error_code ec;
+        m_socket.shutdown(boost::asio::ip::udp::socket::shutdown_both, ec);
+        m_socket.close(ec);
         on_close();
       });
     }
