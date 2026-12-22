@@ -21,6 +21,7 @@
 
 #include <boost/algorithm/string.hpp>
 #include <boost/algorithm/string/erase.hpp>
+#include <boost/asio/ip/address.hpp>
 namespace ossia::oscquery
 {
 struct http_answer
@@ -561,7 +562,7 @@ void oscquery_mirror_protocol::init()
     this->on_OSCMessage(m, ip);
       });
 
-  m_websocketClient = std::make_unique<ossia::net::websocket_client_beast>(
+  auto ws = std::make_unique<ossia::net::websocket_client_beast>(
       ossia::net::ws_client_message_handler{[this](
           const ossia::net::ws_connection_handle& hdl, ossia::net::ws_opcode op,
           std::string& msg) {
@@ -577,6 +578,8 @@ void oscquery_mirror_protocol::init()
         break;
     }
   }});
+  ws->set_prefer_ipv4(true);
+  m_websocketClient = std::move(ws);
   m_id.identifier = (uintptr_t)m_websocketClient.get();
 
   m_websocketClient->on_close.connect<&oscquery_mirror_protocol::on_ws_disconnected>(
@@ -673,18 +676,14 @@ void oscquery_mirror_protocol::on_OSCMessage(
 #endif
 }
 
-std::string to_ip(std::string uri)
+std::string to_ip(std::string_view uri)
 {
-  uri = boost::algorithm::ierase_first_copy(uri, "http://");
-  uri = boost::algorithm::ierase_first_copy(uri, "https://");
-  uri = boost::algorithm::ierase_first_copy(uri, "ws://");
-  uri = boost::algorithm::ierase_first_copy(uri, "wss://");
-
-  auto pos = uri.find_last_of(':');
-  if(pos != std::string::npos)
-    uri.erase(pos, uri.size());
-
-  return uri;
+  std::string host{ossia::url_to_host_and_port(uri).host};
+  boost::system::error_code ec;
+  if(auto addr = boost::asio::ip::make_address(host, ec);
+     !ec && addr.is_v6() && addr.to_v6().is_loopback())
+    return "127.0.0.1";
+  return host;
 }
 
 bool oscquery_mirror_protocol::on_WSMessage(

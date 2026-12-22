@@ -14,12 +14,14 @@
 #include <boost/asio/write.hpp>
 #include <boost/beast/websocket/detail/prng.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <exception>
 #include <functional>
 #include <limits>
 #include <mutex>
+#include <vector>
 
 namespace ossia::net
 {
@@ -146,6 +148,7 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
   std::atomic<std::chrono::milliseconds::rep> connect_timeout_ms{
       default_connect_timeout.count()};
   std::atomic<std::size_t> read_message_max{default_read_message_max};
+  std::atomic_bool prefer_ipv4{false};
 
   void request_connect(ws_parsed_uri uri, std::string full_uri)
   {
@@ -305,8 +308,24 @@ private:
     if(ec)
       return fail("resolve", ec);
 
+    if(prefer_ipv4)
+    {
+      std::vector<tcp::endpoint> endpoints;
+      for(const auto& r : results)
+        endpoints.push_back(r.endpoint());
+      std::stable_partition(endpoints.begin(), endpoints.end(), [](const auto& e) {
+        return e.address().is_v4();
+      });
+      return connect_to(a, endpoints);
+    }
+    connect_to(a, results);
+  }
+
+  template <typename Endpoints>
+  void connect_to(const attempt_ptr& a, const Endpoints& endpoints)
+  {
     boost::asio::async_connect(
-        beast::get_lowest_layer(a->ws), results,
+        beast::get_lowest_layer(a->ws), endpoints,
         [self = shared_from_this(),
          a](beast::error_code ec, const tcp::resolver::endpoint_type&) {
       self->on_connect(a, ec);
@@ -827,6 +846,11 @@ void websocket_client_beast::set_connect_timeout(std::chrono::milliseconds t) no
 void websocket_client_beast::set_read_message_max(std::size_t bytes) noexcept
 {
   m_session->read_message_max = bytes;
+}
+
+void websocket_client_beast::set_prefer_ipv4(bool b) noexcept
+{
+  m_session->prefer_ipv4 = b;
 }
 
 }

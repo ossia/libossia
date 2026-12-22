@@ -444,10 +444,9 @@ void oscquery_mirror_asio_protocol::start_osc()
   stop_osc();
 
   boost::system::error_code ec;
-  const bool v6 = boost::asio::ip::make_address(m_httpHost, ec).is_v6() && !ec;
   const auto open = [&](uint16_t port) {
     auto socket = std::make_shared<osc_receiver_impl>(
-        ossia::net::inbound_socket_configuration{v6 ? "::" : "0.0.0.0", port},
+        ossia::net::inbound_socket_configuration{"::", port},
         this->m_ctx->context);
     socket->open();
     return socket;
