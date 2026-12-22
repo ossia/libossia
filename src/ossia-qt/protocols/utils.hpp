@@ -15,6 +15,8 @@
 #include <QPointer>
 #include <QJSEngine>
 
+#include <mutex>
+
 #define run_on_qt_thread(...) \
   ossia::qt::run_async(this, [=, this] { __VA_ARGS__; }, Qt::AutoConnection);
 #define run_on_asio_thread(...) \
@@ -22,6 +24,29 @@
 
 namespace ossia::qt
 {
+//! Hands work over from the network thread to a QObject the Qt thread may destroy
+template <typename T>
+struct qt_handover
+{
+  std::recursive_mutex mutex;
+  T* self{};
+
+  //! To be called first in the destructor of the QObject
+  void detach()
+  {
+    std::lock_guard lock{mutex};
+    self = nullptr;
+  }
+
+  template <typename F>
+  void post(F&& f)
+  {
+    std::lock_guard lock{mutex};
+    if(self)
+      ossia::qt::run_async(self, std::forward<F>(f), Qt::AutoConnection);
+  }
+};
+
 struct buffer_writer
 {
   QByteArray& buffer;
