@@ -1,0 +1,127 @@
+#include <ossia/detail/config.hpp>
+
+#include <ossia/dataflow/nodes/forward_node.hpp>
+#include <ossia/dataflow/token_request.hpp>
+#include <ossia/editor/expression/expression.hpp>
+#include <ossia/editor/scenario/scenario.hpp>
+#include <ossia/editor/scenario/time_event.hpp>
+#include <ossia/editor/scenario/time_interval.hpp>
+#include <ossia/editor/scenario/time_process.hpp>
+#include <ossia/editor/scenario/time_sync.hpp>
+
+#include "include_catch.hpp"
+
+#include <cmath>
+#include <vector>
+
+using namespace ossia;
+
+namespace
+{
+struct probe final : time_process
+{
+  std::vector<token_request> tokens;
+  void state(const token_request& tk) override { tokens.push_back(tk); }
+  void offset_impl(time_value) override { }
+  void transport_impl(time_value) override { }
+};
+
+//! A 4/4 root whose quarter is 1000 flicks, ticked in buffers of 300.
+struct launch_fixture
+{
+  struct clip
+  {
+    std::shared_ptr<time_interval> itv;
+    std::shared_ptr<probe> p;
+
+    time_sync& start() const { return itv->get_start_event().get_time_sync(); }
+    nodes::interval& node() const
+    {
+      return static_cast<nodes::interval&>(*itv->node);
+    }
+  };
+
+  std::shared_ptr<time_sync> root_start = std::make_shared<time_sync>();
+  std::shared_ptr<time_sync> root_end = std::make_shared<time_sync>();
+  std::shared_ptr<time_interval> root;
+  std::shared_ptr<scenario> sc = std::make_shared<scenario>();
+
+  launch_fixture()
+  {
+    root = time_interval::create(
+        {}, *add_event(*root_start), *add_event(*root_end), time_value{1000000},
+        time_value{1000000}, time_value{1000000});
+    root->set_time_signature_map(
+        time_signature_map{{time_value{}, time_signature{4, 4}}});
+    root->set_quarter_duration(1000.);
+    root->add_time_process(sc);
+  }
+
+  static std::shared_ptr<time_event> add_event(time_sync& sync)
+  {
+    auto e = std::make_shared<time_event>(
+        time_event::exec_callback{}, sync, expressions::make_expression_true());
+    sync.insert(sync.get_time_events().end(), e);
+    return e;
+  }
+
+  clip add_from(time_sync& start, int64_t duration, int group = -1)
+  {
+    auto end = std::make_shared<time_sync>();
+    sc->add_time_sync(end);
+    clip c;
+    c.itv = time_interval::create(
+        {}, *add_event(start), *add_event(*end), time_value{duration},
+        time_value{duration}, time_value{duration});
+    c.itv->exclusive_group = group;
+    c.p = std::make_shared<probe>();
+    c.itv->add_time_process(c.p);
+    sc->add_time_interval(c.itv);
+    return c;
+  }
+
+  //! Starts from a trigger nobody fires.
+  clip add_clip(int64_t duration, int group = -1)
+  {
+    auto start = std::make_shared<time_sync>();
+    start->set_start(true);
+    start->set_expression(expressions::make_expression_false());
+    sc->add_time_sync(start);
+    return add_from(*start, duration, group);
+  }
+
+  void tick_to(int64_t date)
+  {
+    while(root->get_date().impl < date)
+      root->tick(time_value{300}, token_request{});
+  }
+};
+constexpr double one_bar = 1.;
+}
+
+TEST_CASE("a latched start trigger stops a playing interval once", "[scenario][launch]")
+{
+  for(bool latch : {false, true})
+  {
+    INFO("latch " << latch);
+    launch_fixture f;
+    auto a = f.add_clip(100000);
+    a.start().set_trigger_latched(latch);
+    f.root->start();
+    f.tick_to(300);
+    a.start().start_trigger_request();
+    f.tick_to(900);
+    REQUIRE(a.itv->running());
+
+    a.start().start_trigger_request();
+    f.tick_to(1200);
+    CHECK_FALSE(a.itv->running());
+    f.tick_to(2100);
+    CHECK_FALSE(a.itv->running());
+
+    a.start().start_trigger_request();
+    f.tick_to(2700);
+    CHECK(a.itv->running());
+    f.sc->stop();
+  }
+}
