@@ -220,3 +220,56 @@ TEST_CASE("a seek leaves one running member per exclusive group", "[scenario][la
     f.sc->stop();
   }
 }
+
+TEST_CASE("a launch replaces the one its group has waiting", "[scenario][launch]")
+{
+  launch_fixture f;
+  f.sc->set_execution_mode(scenario_execution_mode::exclusive_groups);
+  auto a = f.add_clip(100000, 1);
+  auto b = f.add_clip(100000, 1);
+  auto c = f.add_clip(100000, 2);
+  f.root->start();
+  f.tick_to(900);
+
+  SECTION("a launch at once")
+  {
+    f.sc->request_start_interval(*a.itv, one_bar);
+    f.sc->request_start_interval(*c.itv, one_bar);
+    f.sc->request_start_interval(*b.itv, 0.);
+    CHECK_FALSE(f.sc->start_pending(*a.itv));
+    CHECK(f.sc->start_pending(*c.itv));
+    f.tick_to(4500);
+    CHECK_FALSE(a.itv->running());
+    CHECK(b.itv->running());
+    CHECK(c.itv->running());
+  }
+  SECTION("for the same grid point, the first one never runs")
+  {
+    f.sc->request_start_interval(*a.itv, one_bar);
+    f.sc->request_start_interval(*b.itv, one_bar);
+    f.tick_to(4500);
+    CHECK(a.itv->runs() == 0);
+    CHECK(b.itv->running());
+  }
+  SECTION("launches at a date or after another interval stay")
+  {
+    REQUIRE(f.sc->request_start_interval_at(*a.itv, time_value{3000}));
+    REQUIRE(f.sc->request_start_interval_after(*c.itv, *a.itv));
+    f.sc->request_start_interval(*b.itv, 0.);
+    CHECK(f.sc->start_pending(*a.itv));
+    CHECK(f.sc->start_pending(*c.itv));
+    f.tick_to(3300);
+    CHECK(a.itv->running());
+    CHECK_FALSE(b.itv->running());
+  }
+  SECTION("in other modes, nothing is replaced")
+  {
+    f.sc->set_execution_mode(scenario_execution_mode::parallel);
+    f.sc->request_start_interval(*a.itv, one_bar);
+    f.sc->request_start_interval(*b.itv, one_bar);
+    f.tick_to(4500);
+    CHECK(a.itv->running());
+    CHECK(b.itv->running());
+  }
+  f.sc->stop();
+}

@@ -500,11 +500,26 @@ bool scenario::request_start_interval(
   if(!owns(itv))
     return false;
   cancel_interval_requests(itv);
+  replace_group_starts(itv);
   if(legato && !owns(*legato))
     legato = nullptr;
   m_itv_to_start.emplace_back(
       quantized_interval{&itv, ratio, from, ossia::Infinite, {}, legato});
   return true;
+}
+
+void scenario::replace_group_starts(const time_interval& itv)
+{
+  if(m_mode != scenario_execution_mode::exclusive_groups || itv.exclusive_group < 0)
+    return;
+  m_itv_to_start.erase(
+      std::remove_if(
+          m_itv_to_start.begin(), m_itv_to_start.end(),
+          [&](const quantized_interval& q) {
+            return !q.after && q.date.infinite()
+                   && q.interval->exclusive_group == itv.exclusive_group;
+          }),
+      m_itv_to_start.end());
 }
 
 bool scenario::request_stop_interval(
