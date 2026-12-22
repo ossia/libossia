@@ -2,6 +2,7 @@
 #include <ossia/detail/json.hpp>
 #include <ossia/detail/mutex.hpp>
 #include <ossia/network/exceptions.hpp>
+#include <ossia/network/sockets/websocket_frame_layer.hpp>
 #include <ossia/network/sockets/websocket_server_beast.hpp>
 
 #include <boost/asio/any_completion_handler.hpp>
@@ -115,10 +116,9 @@ static boost::asio::ip::address unmapped(const boost::asio::ip::address& a)
 using raw_write_handler
     = boost::asio::any_completion_handler<void(beast::error_code, std::size_t)>;
 
-struct prefixed_tcp_stream
-    : beast::buffered_read_stream<beast::tcp_stream, beast::flat_buffer>
+struct prefixed_tcp_stream : websocket_frame_layer<beast::tcp_stream>
 {
-  using buffered_read_stream::buffered_read_stream;
+  using websocket_frame_layer::websocket_frame_layer;
 
   template <typename ConstBufferSequence, typename WriteHandler>
   auto async_write_some(const ConstBufferSequence& buffers, WriteHandler&& handler)
@@ -288,6 +288,7 @@ private:
       m_ws.set_option(opt);
       m_ws.read_message_max(limits.read_message_max);
 
+      m_ws.next_layer().start_frames();
       auto& early = m_ws.next_layer().buffer();
       early.commit(boost::asio::buffer_copy(early.prepare(m_buffer.size()), m_buffer.data()));
       m_buffer.consume(m_buffer.size());
@@ -427,6 +428,23 @@ private:
 
   void do_read_ws()
   {
+    auto& layer = m_ws.next_layer();
+    prefixed_tcp_stream::frame f;
+    for(int n = 0; m_phase == phase::open
+                   && layer.front_binary_frame(m_state->limits.read_message_max, true, f);
+        n++)
+    {
+      if(n == max_inline_batch)
+      {
+        boost::asio::post(m_executor, [self = shared_from_this()] { self->do_read_ws(); });
+        return;
+      }
+      m_message.assign(f.data, f.size);
+      mask_in_place(reinterpret_cast<unsigned char*>(m_message.data()), f.size, f.key);
+      layer.drop(f.total);
+      on_message(ws_opcode::binary);
+    }
+
     m_buffer.clear();
     m_ws.async_read(
         m_buffer, [self = shared_from_this()](beast::error_code ec, std::size_t) {
@@ -444,42 +462,52 @@ private:
 
     if(m_phase == phase::open)
     {
-      const auto opcode = m_ws.got_text() ? ws_opcode::text : ws_opcode::binary;
-      const auto data = beast::buffers_to_string(m_buffer.data());
-      server_reply reply;
-      try
-      {
-        auto self = shared_from_this();
-        m_state->invoke([&] {
-          if(m_state->on_message)
-            reply = m_state->on_message(self, opcode, data);
-        });
-      }
-      catch(const ossia::node_not_found_error& e)
-      {
-        ossia::logger().error("Node not found: {} ==> {}", data, e.what());
-      }
-      catch(const ossia::bad_request_error& e)
-      {
-        ossia::logger().error("Error in request: {} ==> {}", data, e.what());
-      }
-      catch(const std::exception& e)
-      {
-        ossia::logger().error("Error in request: {}", e.what());
-      }
-      catch(...)
-      {
-        ossia::logger().error("Error in request");
-      }
-
-      if(!reply.data.empty() && reserve(reply.data.size()))
-      {
-        enqueue(reply.type != server_reply::data_type::binary, reply.data);
-        flush();
-      }
+      const auto data = m_buffer.data();
+      m_message.assign(static_cast<const char*>(data.data()), data.size());
+      m_buffer.clear();
+      on_message(m_ws.got_text() ? ws_opcode::text : ws_opcode::binary);
     }
 
     do_read_ws();
+  }
+
+  void on_message(ws_opcode opcode)
+  {
+    const auto& data = m_message;
+    server_reply reply;
+    try
+    {
+      auto self = shared_from_this();
+      m_state->invoke([&] {
+        if(m_state->on_message)
+          reply = m_state->on_message(self, opcode, data);
+      });
+    }
+    catch(const ossia::node_not_found_error& e)
+    {
+      ossia::logger().error("Node not found: {} ==> {}", data, e.what());
+    }
+    catch(const ossia::bad_request_error& e)
+    {
+      ossia::logger().error("Error in request: {} ==> {}", data, e.what());
+    }
+    catch(const std::exception& e)
+    {
+      ossia::logger().error("Error in request: {}", e.what());
+    }
+    catch(...)
+    {
+      ossia::logger().error("Error in request");
+    }
+
+    if(!reply.data.empty() && reserve(reply.data.size()))
+    {
+      enqueue(reply.type != server_reply::data_type::binary, reply.data);
+      flush();
+    }
+
+    if(m_message.capacity() > max_kept_capacity)
+      std::string{}.swap(m_message);
   }
 
   //! Any thread; true if a flush must be posted
@@ -733,6 +761,7 @@ private:
   const boost::asio::any_io_executor m_executor;
   websocket::stream<prefixed_tcp_stream> m_ws;
   beast::flat_buffer m_buffer;
+  std::string m_message;
   std::optional<http::request_parser<http::string_body>> m_parser;
   http::response<http::string_body> m_response;
   boost::asio::steady_timer m_close_timer;
@@ -744,6 +773,7 @@ private:
     std::size_t size{};
   };
   static constexpr std::size_t max_kept_capacity = 1024 * 1024;
+  static constexpr int max_inline_batch = 64;
 
   ossia::mutex_t m_pending_mutex;
   std::string m_pending TS_GUARDED_BY(m_pending_mutex);

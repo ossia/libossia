@@ -705,7 +705,7 @@ TEST_CASE("OSCQuery mirror: connected() once the WebSocket is open", "[ws][mirro
     auto& p = *proto;
     ossia::net::generic_device dev{std::move(proto), "mirror"};
     CHECK(pump_until(ctx->context, [&] { return p.connected(); }));
-    CHECK(peer.handshakes == 1);
+    CHECK(wait_until([&] { return peer.handshakes == 1; }));
   }
 }
 

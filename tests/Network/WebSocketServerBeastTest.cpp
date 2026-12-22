@@ -539,6 +539,171 @@ TEST_CASE("ws_server_frames_sent_with_the_upgrade", "[ws_server][wire]")
   CHECK(log->messages == 3);
 }
 
+namespace
+{
+std::string client_frame(
+    uint8_t first, std::string_view payload, bool masked = true, int length_bytes = 0)
+{
+  std::string f;
+  f.push_back(char(first));
+  const uint64_t n = payload.size();
+  const char m = masked ? char(0x80) : 0;
+  if(length_bytes == 0)
+    length_bytes = n < 126 ? 1 : n < 65536 ? 2 : 8;
+  if(length_bytes == 1)
+  {
+    f.push_back(char(m | n));
+  }
+  else if(length_bytes == 2)
+  {
+    f.push_back(char(m | 126));
+    f.push_back(char(n >> 8));
+    f.push_back(char(n & 0xff));
+  }
+  else
+  {
+    f.push_back(char(m | 127));
+    for(int i = 7; i >= 0; i--)
+      f.push_back(char((n >> (8 * i)) & 0xff));
+  }
+  if(!masked)
+    return f + std::string(payload);
+  const char key[4] = {char(0x5a), char(0xa5), char(0x3c), char(0xc3)};
+  f.append(key, 4);
+  for(std::size_t i = 0; i < n; i++)
+    f.push_back(char(payload[i] ^ key[i % 4]));
+  return f;
+}
+
+std::string close_frame_with(uint16_t code)
+{
+  const char f[4] = {char(0x88), 2, char(code >> 8), char(code & 0xff)};
+  return std::string(f, 4);
+}
+}
+
+TEST_CASE("ws_server_reads_frames_across_its_read_buffer", "[ws_server][wire]")
+{
+  std::vector<std::pair<ws_opcode, std::string>> expected;
+  std::string wire = upgrade_request;
+  int k = 0;
+  auto make_payload = [&](std::size_t n) {
+    std::string p(n, '\0');
+    for(std::size_t i = 0; i < n; i++)
+      p[i] = char('a' + (i * 11 + k) % 26);
+    return p;
+  };
+  auto add = [&](std::size_t n) {
+    auto p = make_payload(n);
+    const bool text = k++ % 2;
+    wire += client_frame(text ? 0x81 : 0x82, p);
+    expected.emplace_back(text ? ws_opcode::text : ws_opcode::binary, std::move(p));
+  };
+
+  std::size_t limit = 250000;
+  std::string tail;
+  uint16_t close_code = 0;
+  std::string pong;
+  SECTION("all valid") { }
+  SECTION("fragments and a ping between whole frames")
+  {
+    tail = client_frame(0x02, "ab") + client_frame(0x89, "p") + client_frame(0x80, "cd");
+    pong = std::string{char(0x8a), 1, 'p'};
+  }
+  SECTION("then an unmasked frame")
+  {
+    tail = client_frame(0x82, "unmasked", false);
+    close_code = 1002;
+  }
+  SECTION("then a reserved bit")
+  {
+    tail = client_frame(0xC2, "rsv");
+    close_code = 1002;
+  }
+  SECTION("then a 16-bit length that fits in 7 bits")
+  {
+    tail = client_frame(0x82, "short", true, 2);
+    close_code = 1002;
+  }
+  SECTION("then a 64-bit length that fits in 16 bits")
+  {
+    tail = client_frame(0x82, make_payload(300), true, 8);
+    close_code = 1002;
+  }
+  SECTION("then a frame over the size limit, larger than the read buffer")
+  {
+    tail = client_frame(0x82, make_payload(250001));
+    close_code = 1009;
+  }
+  SECTION("then a frame over the size limit, within the read buffer")
+  {
+    limit = 1000;
+    tail = client_frame(0x82, make_payload(1001));
+    close_code = 1009;
+  }
+
+  for(std::size_t n : {0, 1, 125, 126, 127, 1000, 4096, 65535, 65536, 65537, 70000, 200000})
+    if(n <= limit)
+      add(n);
+  for(int i = 0; i < 3000; i++)
+    add(std::size_t(i * 37) % 300);
+  wire += tail;
+  if(!pong.empty())
+  {
+    expected.emplace_back(ws_opcode::binary, "abcd");
+    for(int i = 0; i < 10; i++)
+      add(10);
+  }
+  if(close_code)
+    wire += client_frame(0x82, "late");
+
+  std::mutex mutex;
+  std::vector<std::pair<ws_opcode, std::string>> received;
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto server = std::make_unique<websocket_server_beast>(ctx);
+  websocket_server_limits limits;
+  limits.read_message_max = limit;
+  server->set_limits(limits);
+  server->set_message_handler(
+      [&](const ws_connection_handle&, ws_opcode op, const std::string& s) {
+    std::lock_guard l{mutex};
+    received.emplace_back(op, s);
+    return server_reply{};
+  });
+  server->listen(0);
+
+  boost::asio::io_context io;
+  tcp::socket s{io};
+  s.connect({boost::asio::ip::make_address("127.0.0.1"), server->local_port()});
+  bool written = false;
+  boost::asio::async_write(
+      s, boost::asio::buffer(wire),
+      [&](boost::system::error_code, std::size_t) { written = true; });
+  const auto deadline = std::chrono::steady_clock::now() + 20s;
+  while(!written && io.run_one_until(deadline) > 0)
+    ;
+  REQUIRE(written);
+
+  std::string reply;
+  if(close_code)
+    CHECK(read_until_contains(io, s, reply, close_frame_with(close_code), 20s));
+  else if(!pong.empty())
+    CHECK(read_until_contains(io, s, reply, pong, 20s));
+  CHECK(wait_until([&] {
+    std::lock_guard l{mutex};
+    return received.size() >= expected.size();
+  }, 20s));
+
+  std::lock_guard l{mutex};
+  REQUIRE(received.size() == expected.size());
+  for(std::size_t i = 0; i < expected.size(); i++)
+  {
+    INFO("message " << i);
+    REQUIRE(received[i] == expected[i]);
+  }
+}
+
 TEST_CASE("ws_server_context_stopped_during_the_handshake_reply", "[ws_server][lifetime]")
 {
   auto ctx = std::make_shared<network_context>();
