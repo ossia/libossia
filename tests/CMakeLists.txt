@@ -246,6 +246,9 @@ if(OSSIA_QML)
   endif()
 
   ossia_add_test(QmlTcpInboundTest       "${CMAKE_CURRENT_SOURCE_DIR}/Qt/QmlTcpInboundTest.cpp")
+  if(NOT WIN32)
+    ossia_add_test(QmlUnixInboundTest    "${CMAKE_CURRENT_SOURCE_DIR}/Qt/QmlUnixInboundTest.cpp")
+  endif()
 
   if(OSSIA_PROTOCOL_HTTP)
     ossia_add_test(HttpTest              "${CMAKE_CURRENT_SOURCE_DIR}/Network/HttpTest.cpp")
