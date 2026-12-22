@@ -33,6 +33,38 @@ struct network_thread
 
 const tcp::endpoint any_local_port{boost::asio::ip::address_v4::loopback(), 0};
 
+struct joined
+{
+  std::atomic_bool& running;
+  std::thread& thread;
+  ~joined()
+  {
+    running = false;
+    thread.join();
+  }
+};
+
+void open_server(ossia::qt::qml_tcp_inbound_socket& server, uint16_t port,
+                 boost::asio::io_context& ctx)
+{
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  for(;;)
+  {
+    try
+    {
+      server.open({"127.0.0.1", port}, ctx);
+      return;
+    }
+    catch(const boost::system::system_error& e)
+    {
+      if(e.code() != boost::asio::error::address_in_use
+         || std::chrono::steady_clock::now() > deadline)
+        throw;
+      std::this_thread::yield();
+    }
+  }
+}
+
 void pause(int i)
 {
   const auto end
@@ -89,6 +121,7 @@ TEST_CASE("a TCP server is destroyed while clients connect", "[qml][tcp]")
           visits++;
     }
   }};
+  joined join_visitor{running, visitor};
 
   uint16_t free_port{};
   {
@@ -99,7 +132,7 @@ TEST_CASE("a TCP server is destroyed while clients connect", "[qml][tcp]")
   for(int i = 0; i < 3000; i++)
   {
     ossia::qt::qml_tcp_inbound_socket server;
-    server.open({"127.0.0.1", free_port}, net.context);
+    open_server(server, free_port, net.context);
     port = free_port;
     std::this_thread::sleep_for(std::chrono::microseconds(100 + (i * 37) % 300));
     port = 0;
@@ -107,7 +140,5 @@ TEST_CASE("a TCP server is destroyed while clients connect", "[qml][tcp]")
       QCoreApplication::processEvents();
   }
 
-  running = false;
-  visitor.join();
   CHECK(visits > 0);
 }
