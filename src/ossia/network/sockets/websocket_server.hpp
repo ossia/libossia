@@ -13,6 +13,10 @@
 #if defined(OSSIA_BENCHMARK)
 #include <chrono>
 #endif
+
+#include <memory>
+#include <mutex>
+
 namespace ossia::net
 {
 
@@ -184,41 +188,12 @@ public:
 
   void listen(uint16_t port = 9002)
   {
+    std::lock_guard lock{m_accept->mutex};
     m_server->listen(boost::asio::ip::tcp::v4(), port);
+    m_accept->accepting = true;
 
     boost::system::error_code ec;
-    start_accept(ec);
-  }
-
-  void start_accept(boost::system::error_code& ec)
-  {
-    ec = boost::system::error_code();
-    auto con = m_server->get_connection(ec);
-
-    if(!con)
-    {
-      ///ec = boost::asio::error::make_error_code(boost::asio::error::con_creation_failed);
-      return;
-    }
-
-    namespace lib = websocketpp::lib;
-    m_server->transport_type::async_accept(
-        lib::static_pointer_cast<transport_con_type>(con),
-        [server = m_server, con](lib::error_code ec) {
-      if(server)
-      {
-        if(ec)
-          ec = websocketpp::error::http_connection_ended;
-        server->handle_accept_legacy(con, ec);
-      }
-    }, ec);
-
-    if(ec && con)
-    {
-      // If the connection was constructed but the accept failed,
-      // terminate the connection to prevent memory leaks
-      con->terminate(lib::error_code());
-    }
+    start_accept(m_server, m_accept, ec);
   }
 
   void run() { m_server->run(); }
@@ -233,6 +208,9 @@ public:
 
     try
     {
+      std::lock_guard lock{m_accept->mutex};
+      m_accept->accepting = false;
+
       boost::system::error_code ec;
       if(m_server->is_listening())
         m_server->stop_listening(ec);
@@ -300,6 +278,52 @@ public:
   server_t& impl() { return *m_server; }
 
 protected:
+  //! Guards the acceptor, which stop() closes from any thread
+  struct accept_state
+  {
+    std::mutex mutex;
+    bool accepting{};
+  };
+
+  //! Called with the mutex of the state locked
+  static void start_accept(
+      const std::shared_ptr<server_t>& server, const std::shared_ptr<accept_state>& state,
+      boost::system::error_code& ec)
+  {
+    namespace lib = websocketpp::lib;
+    ec = boost::system::error_code();
+    auto con = server->get_connection(ec);
+    if(!con)
+      return;
+
+    server->transport_type::async_accept(
+        lib::static_pointer_cast<transport_con_type>(con),
+        [weak_server = std::weak_ptr{server}, state, con](lib::error_code ec) {
+      auto server = weak_server.lock();
+      if(!server)
+        return;
+
+      if(ec)
+        con->terminate(make_error_code(websocketpp::error::http_connection_ended));
+      else
+        con->start();
+
+      std::lock_guard lock{state->mutex};
+      if(!state->accepting)
+        return;
+
+      boost::system::error_code accept_ec;
+      start_accept(server, state, accept_ec);
+      if(accept_ec)
+        ossia::logger().error(
+            "WebSocket server: cannot accept connections: {}", accept_ec.message());
+    }, ec);
+
+    if(ec)
+      con->terminate(lib::error_code());
+  }
+
+  std::shared_ptr<accept_state> m_accept{std::make_shared<accept_state>()};
   std::shared_ptr<server_t> m_server;
   ossia::net::network_context_ptr m_context;
   bool m_owns_context{};
