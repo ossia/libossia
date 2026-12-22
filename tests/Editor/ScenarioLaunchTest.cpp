@@ -161,3 +161,62 @@ TEST_CASE("a fade out asked during a fade in starts from its level", "[scenario]
   CHECK_FALSE(a.itv->running());
   f.sc->stop();
 }
+
+TEST_CASE("a seek leaves one running member per exclusive group", "[scenario][launch]")
+{
+  const bool transport = GENERATE(false, true);
+  INFO("transport " << transport);
+
+  SECTION("members that start together")
+  {
+    auto run = [&](bool seek) {
+      launch_fixture f;
+      f.sc->set_execution_mode(scenario_execution_mode::exclusive_groups);
+      auto& start = *f.sc->get_start_time_sync();
+      auto a = f.add_from(start, 100000, 1);
+      auto b = f.add_from(start, 100000, 1);
+      auto c = f.add_from(start, 100000, 2);
+      auto d = f.add_from(start, 100000);
+      f.root->start();
+      if(seek && transport)
+      {
+        f.root->tick(time_value{0}, token_request{});
+        f.root->transport(time_value{3000});
+      }
+      else if(seek)
+        f.root->offset(time_value{3000});
+      f.tick_to(3900);
+      CHECK(a.itv->running());
+      CHECK_FALSE(b.itv->running());
+      CHECK(c.itv->running());
+      CHECK(d.itv->running());
+      if(seek)
+        CHECK(b.p->tokens.size() <= 1);
+      f.sc->stop();
+    };
+    run(false);
+    run(true);
+  }
+
+  SECTION("a member started later stopped the first one")
+  {
+    launch_fixture f;
+    f.sc->set_execution_mode(scenario_execution_mode::exclusive_groups);
+    auto a = f.add_from(*f.sc->get_start_time_sync(), 100000, 1);
+    auto x = f.add_from(*f.sc->get_start_time_sync(), 1000);
+    auto& mid = x.itv->get_end_event().get_time_sync();
+    auto b = f.add_from(mid, 1000, 1);
+    f.root->start();
+    if(transport)
+    {
+      f.root->tick(time_value{0}, token_request{});
+      f.root->transport(time_value{1500});
+    }
+    else
+      f.root->offset(time_value{1500});
+    f.tick_to(1700);
+    CHECK_FALSE(a.itv->running());
+    CHECK(b.itv->running());
+    f.sc->stop();
+  }
+}

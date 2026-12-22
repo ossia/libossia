@@ -283,6 +283,9 @@ private:
   //! After a seek: stops what no longer plays, and tells what now does.
   void stop_no_longer_running(const interval_set& before, const interval_set& after);
   void prepare_offset();
+  //! In exclusive groups: whether a later start of the group stopped `itv`
+  //! before the date of a seek, as playing up to there would have.
+  [[nodiscard]] bool replaced_in_group(const time_interval& itv) const noexcept;
   void make_rigid(time_interval& itv, time_value min, time_value max);
   void restore_durations();
   ossia::time_value m_last_date{ossia::Infinite};
