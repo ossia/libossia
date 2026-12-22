@@ -644,3 +644,195 @@ TEST_CASE("ws_simple_server_serves_websocket_only", "[ws_server][simple]")
   CHECK(wait_until([&] { return frames == 1; }));
   srv.close();
 }
+
+namespace
+{
+std::string burst_message(int thread, int seq)
+{
+  static constexpr std::size_t sizes[] = {1, 20, 125, 126, 127, 300, 4000};
+  static constexpr std::size_t large[] = {65535, 65536, 70000};
+  auto m = std::to_string(thread) + ":" + std::to_string(seq) + ":";
+  const auto size = seq % 250 == 7 ? large[(seq / 250) % std::size(large)]
+                                   : sizes[seq % std::size(sizes)];
+  m.resize(std::max(m.size(), size), 'x');
+  return m;
+}
+
+bool burst_is_text(int seq)
+{
+  return seq % 3 != 0;
+}
+}
+
+TEST_CASE("ws_server_bursts_from_threads_keep_order", "[ws_server][order]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto log = std::make_shared<server_log>();
+  std::optional<ws_connection_handle> hdl;
+  websocket_server_beast* srv{};
+  auto server = make_server(ctx, log, [&](const std::string& s) {
+    srv->send_message(*hdl, "before:" + s);
+    return server_reply{"reply:" + s};
+  });
+  srv = server.get();
+  server->set_open_handler([&](ws_connection_handle h) {
+    hdl = h;
+    log->opened++;
+  });
+  server->listen(0);
+
+  ws_peer peer;
+  REQUIRE(peer.connect(server->local_port()));
+  REQUIRE(wait_until([&] { return log->opened == 1; }));
+
+  constexpr int threads = 4;
+  constexpr int per_thread = 2000;
+  constexpr int requests = 50;
+  std::vector<std::thread> senders;
+  for(int t = 0; t < threads; t++)
+    senders.emplace_back([&, t] {
+      for(int i = 0; i < per_thread; i++)
+      {
+        const auto m = burst_message(t, i);
+        if(burst_is_text(i))
+          server->send_message(*hdl, m);
+        else
+          server->send_binary_message(*hdl, m);
+      }
+    });
+  for(int r = 0; r < requests; r++)
+    REQUIRE(peer.write("q" + std::to_string(r)));
+
+  std::vector<int> next(threads, 0);
+  int before = 0, replies = 0;
+  bool ordered = true;
+  int received = 0;
+  const int expected = threads * per_thread + 2 * requests;
+  while(received < expected)
+  {
+    auto m = peer.read(10s);
+    if(!m)
+      break;
+    received++;
+    if(m->starts_with("before:"))
+    {
+      ordered &= m->substr(7) == "q" + std::to_string(before);
+      ordered &= before == replies;
+      before++;
+    }
+    else if(m->starts_with("reply:"))
+    {
+      ordered &= m->substr(6) == "q" + std::to_string(replies);
+      replies++;
+      ordered &= before == replies;
+    }
+    else
+    {
+      const int t = std::stoi(*m);
+      REQUIRE(t >= 0);
+      REQUIRE(t < threads);
+      const auto want = burst_message(t, next[t]);
+      ordered &= *m == want;
+      ordered &= peer.ws.got_text() == burst_is_text(next[t]);
+      next[t]++;
+    }
+    if(!ordered)
+    {
+      FAIL_CHECK("out of order or altered: " << m->substr(0, 32));
+      break;
+    }
+  }
+  for(auto& s : senders)
+    s.join();
+
+  CHECK(received == expected);
+  for(int t = 0; t < threads; t++)
+    CHECK(next[t] == per_thread);
+  CHECK(replies == requests);
+  CHECK(log->closed == 0);
+}
+
+TEST_CASE("ws_server_bound_is_released_as_bursts_are_written", "[ws_server][limits]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto log = std::make_shared<server_log>();
+  std::optional<ws_connection_handle> hdl;
+  auto server = make_server(ctx, log);
+  websocket_server_limits lim;
+  lim.write_queue_max = 256 * 1024;
+  server->set_limits(lim);
+  server->set_open_handler([&](ws_connection_handle h) {
+    hdl = h;
+    log->opened++;
+  });
+  server->listen(0);
+
+  ws_peer peer;
+  REQUIRE(peer.connect(server->local_port()));
+  REQUIRE(wait_until([&] { return log->opened == 1; }));
+
+  // Each round queues 4 x 16 KiB, a quarter of the bound, and is read fully
+  // before the next: a byte not released would disconnect within 4 rounds
+  constexpr int threads = 4;
+  constexpr int per_round = 16;
+  const std::string chunk(1024, 'x');
+  int received = 0;
+  for(int round = 0; round < 200; round++)
+  {
+    std::vector<std::thread> senders;
+    for(int t = 0; t < threads; t++)
+      senders.emplace_back([&] {
+        for(int i = 0; i < per_round; i++)
+          server->send_binary_message(*hdl, chunk);
+      });
+    for(int i = 0; i < threads * per_round; i++)
+    {
+      auto m = peer.read(5s);
+      if(!m)
+        break;
+      received++;
+    }
+    for(auto& s : senders)
+      s.join();
+    if(received != (round + 1) * threads * per_round)
+      break;
+  }
+  CHECK(received == 200 * threads * per_round);
+  CHECK(log->closed == 0);
+}
+
+TEST_CASE("ws_server_threads_flooding_a_stalled_client_drop_it", "[ws_server][limits]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto log = std::make_shared<server_log>();
+  std::optional<ws_connection_handle> hdl;
+  auto server = make_server(ctx, log);
+  websocket_server_limits lim;
+  lim.write_queue_max = 1024 * 1024;
+  lim.close_timeout = 100ms;
+  server->set_limits(lim);
+  server->set_open_handler([&](ws_connection_handle h) {
+    hdl = h;
+    log->opened++;
+  });
+  server->listen(0);
+
+  ws_peer peer;
+  REQUIRE(peer.connect(server->local_port()));
+  REQUIRE(wait_until([&] { return log->opened == 1; }));
+
+  const std::string chunk(16 * 1024, 'x');
+  std::vector<std::thread> senders;
+  for(int t = 0; t < 4; t++)
+    senders.emplace_back([&] {
+      for(int i = 0; i < 4096 && log->closed == 0; i++)
+        server->send_binary_message(*hdl, chunk);
+    });
+  for(auto& s : senders)
+    s.join();
+
+  CHECK(wait_until([&] { return log->closed == 1; }, 10s));
+}

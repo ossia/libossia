@@ -4,7 +4,9 @@
 #include <ossia/network/exceptions.hpp>
 #include <ossia/network/sockets/websocket_server_beast.hpp>
 
+#include <boost/asio/any_completion_handler.hpp>
 #include <boost/asio/dispatch.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/ip/v6_only.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/beast/core.hpp>
@@ -12,7 +14,6 @@
 #include <boost/beast/websocket.hpp>
 
 #include <atomic>
-#include <deque>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -111,10 +112,27 @@ static boost::asio::ip::address unmapped(const boost::asio::ip::address& a)
   return a;
 }
 
+using raw_write_handler
+    = boost::asio::any_completion_handler<void(beast::error_code, std::size_t)>;
+
 struct prefixed_tcp_stream
     : beast::buffered_read_stream<beast::tcp_stream, beast::flat_buffer>
 {
   using buffered_read_stream::buffered_read_stream;
+
+  template <typename ConstBufferSequence, typename WriteHandler>
+  auto async_write_some(const ConstBufferSequence& buffers, WriteHandler&& handler)
+  {
+    return boost::asio::async_initiate<WriteHandler, void(beast::error_code, std::size_t)>(
+        [this](raw_write_handler h, const ConstBufferSequence& b) {
+      write_raw(b, std::move(h));
+    }, handler, buffers);
+  }
+
+  template <typename ConstBufferSequence>
+  void write_raw(const ConstBufferSequence& buffers, raw_write_handler h);
+
+  std::weak_ptr<beast_ws_connection> owner;
 };
 
 inline void
@@ -160,6 +178,7 @@ public:
 
   void run()
   {
+    m_ws.next_layer().owner = weak_from_this();
     boost::asio::dispatch(m_executor, [self = shared_from_this()] {
       self->do_read_http();
     });
@@ -174,10 +193,25 @@ public:
     if(!reserve(data.size()))
       return;
 
-    boost::asio::dispatch(
-        m_executor, [self = shared_from_this(), text, msg = std::string(data)]() mutable {
-      self->push_write(text, std::move(msg));
-    });
+    if(enqueue(text, data))
+      boost::asio::post(m_executor, [self = shared_from_this()] { self->flush(); });
+  }
+
+  //! Strand; what Beast writes itself: handshake reply, control frames
+  template <typename ConstBufferSequence>
+  void write_raw(const ConstBufferSequence& buffers, raw_write_handler h)
+  {
+    if(m_write_error)
+    {
+      complete_raw(std::move(h), m_write_error, 0);
+      return;
+    }
+    const auto n = boost::asio::buffer_size(buffers);
+    const auto old = m_out_next.size();
+    m_out_next.resize(old + n);
+    boost::asio::buffer_copy(boost::asio::buffer(m_out_next.data() + old, n), buffers);
+    m_raw_next.push_back({std::move(h), n});
+    flush();
   }
 
   //! Any thread
@@ -421,33 +455,85 @@ private:
 
       if(!reply.data.empty() && reserve(reply.data.size()))
       {
-        const bool text = reply.type != server_reply::data_type::binary;
-        push_write(text, std::move(reply.data));
+        enqueue(reply.type != server_reply::data_type::binary, reply.data);
+        flush();
       }
     }
 
     do_read_ws();
   }
 
-  void push_write(bool text, std::string&& msg)
+  //! Any thread; true if a flush must be posted
+  bool enqueue(bool text, std::string_view data)
   {
-    if(m_phase != phase::open)
+    const std::size_t n = data.size();
+    char header[10];
+    std::size_t header_size = 2;
+    header[0] = char(text ? 0x81 : 0x82);
+    if(n < 126)
     {
-      m_queued.fetch_sub(msg.size(), std::memory_order_relaxed);
-      return;
+      header[1] = char(n);
     }
-    m_queue.emplace_back(text, std::move(msg));
-    if(!m_writing)
-      do_write();
+    else if(n < 65536)
+    {
+      header[1] = 126;
+      header[2] = char(n >> 8);
+      header[3] = char(n);
+      header_size = 4;
+    }
+    else
+    {
+      header[1] = 127;
+      for(int i = 0; i < 8; i++)
+        header[2 + i] = char(uint64_t(n) >> (56 - 8 * i));
+      header_size = 10;
+    }
+
+    ossia::lock_t lock{m_pending_mutex};
+    m_pending.append(header, header_size);
+    m_pending.append(data);
+    m_pending_payload += n;
+    return !std::exchange(m_flush_scheduled, true);
   }
 
-  void do_write()
+  void flush()
   {
+    if(m_writing)
+      return;
+
+    if(!m_out_next.empty())
+      m_out.swap(m_out_next);
+    m_raw.swap(m_raw_next);
+    {
+      ossia::lock_t lock{m_pending_mutex};
+      m_flush_scheduled = false;
+      if(m_phase == phase::open && m_ws.is_open() && !m_write_error)
+      {
+        if(m_out.empty())
+          m_out.swap(m_pending);
+        else
+          m_out.append(m_pending);
+        m_out_payload = m_pending_payload;
+      }
+      else
+      {
+        m_queued.fetch_sub(m_pending_payload, std::memory_order_relaxed);
+      }
+      m_pending.clear();
+      m_pending_payload = 0;
+    }
+
+    if(m_out.empty())
+    {
+      for(auto& op : m_raw)
+        complete_raw(std::move(op.handler), {}, 0);
+      m_raw.clear();
+      return;
+    }
+
     m_writing = true;
-    auto& front = m_queue.front();
-    m_ws.text(front.first);
-    m_ws.async_write(
-        boost::asio::buffer(front.second),
+    boost::asio::async_write(
+        beast::get_lowest_layer(m_ws), boost::asio::buffer(m_out),
         [self = shared_from_this()](beast::error_code ec, std::size_t) {
       self->on_write(ec);
     });
@@ -456,17 +542,34 @@ private:
   void on_write(beast::error_code ec)
   {
     m_writing = false;
-    m_queued.fetch_sub(m_queue.front().second.size(), std::memory_order_relaxed);
-    m_queue.pop_front();
+    m_queued.fetch_sub(m_out_payload, std::memory_order_relaxed);
+    m_out_payload = 0;
+    m_out.clear();
+    if(m_out.capacity() > max_kept_capacity)
+      std::string{}.swap(m_out);
+
+    for(auto& op : m_raw)
+      complete_raw(std::move(op.handler), ec, ec ? 0 : op.size);
+    m_raw.clear();
 
     if(ec)
     {
+      m_write_error = ec;
+      for(auto& op : m_raw_next)
+        complete_raw(std::move(op.handler), ec, 0);
+      m_raw_next.clear();
+      m_out_next.clear();
+      drop_pending();
       abort();
       return;
     }
 
-    if(m_phase == phase::open && !m_queue.empty())
-      do_write();
+    flush();
+  }
+
+  void complete_raw(raw_write_handler h, beast::error_code ec, std::size_t n)
+  {
+    boost::asio::post(m_executor, beast::bind_handler(std::move(h), ec, n));
   }
 
   void overflow()
@@ -524,12 +627,13 @@ private:
 
   void drop_pending()
   {
-    const std::size_t keep = m_writing ? 1 : 0;
-    while(m_queue.size() > keep)
-    {
-      m_queued.fetch_sub(m_queue.back().second.size(), std::memory_order_relaxed);
-      m_queue.pop_back();
-    }
+    ossia::lock_t lock{m_pending_mutex};
+    m_queued.fetch_sub(m_pending_payload, std::memory_order_relaxed);
+    m_pending.clear();
+    m_pending_payload = 0;
+    m_flush_scheduled = false;
+    if(m_pending.capacity() > max_kept_capacity)
+      std::string{}.swap(m_pending);
   }
 
   void abort()
@@ -583,7 +687,25 @@ private:
   boost::asio::steady_timer m_close_timer;
   std::shared_ptr<beast_server_state> m_state;
 
-  std::deque<std::pair<bool, std::string>> m_queue;
+  struct raw_write
+  {
+    raw_write_handler handler;
+    std::size_t size{};
+  };
+  static constexpr std::size_t max_kept_capacity = 1024 * 1024;
+
+  ossia::mutex_t m_pending_mutex;
+  std::string m_pending TS_GUARDED_BY(m_pending_mutex);
+  std::size_t m_pending_payload TS_GUARDED_BY(m_pending_mutex){};
+  bool m_flush_scheduled TS_GUARDED_BY(m_pending_mutex){};
+
+  std::string m_out;
+  std::size_t m_out_payload{};
+  std::vector<raw_write> m_raw;
+  std::string m_out_next;
+  std::vector<raw_write> m_raw_next;
+  beast::error_code m_write_error;
+
   std::atomic_size_t m_queued{};
   std::atomic_bool m_stopped{};
   std::atomic_bool m_overflowed{};
@@ -591,6 +713,21 @@ private:
   bool m_writing{};
   bool m_notified_open{};
 };
+
+template <typename ConstBufferSequence>
+void prefixed_tcp_stream::write_raw(
+    const ConstBufferSequence& buffers, raw_write_handler h)
+{
+  auto conn = owner.lock();
+  if(!conn)
+  {
+    boost::asio::post(
+        get_executor(),
+        beast::bind_handler(std::move(h), boost::asio::error::operation_aborted, 0));
+    return;
+  }
+  conn->write_raw(buffers, std::move(h));
+}
 
 void beast_server_state::stop()
 {
