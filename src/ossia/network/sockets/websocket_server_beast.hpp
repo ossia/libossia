@@ -23,7 +23,7 @@ struct websocket_server_limits
   std::chrono::milliseconds ws_handshake_timeout{5000};
   //! Without traffic; a ping is sent after half of it
   std::chrono::milliseconds ws_idle_timeout{300000};
-  //! For the peer to answer a close frame
+  //! For the peer to answer a close frame, or to close after an HTTP reply
   std::chrono::milliseconds close_timeout{1000};
   //! Largest incoming WebSocket message, as websocketpp's default
   std::size_t read_message_max{32000000};
