@@ -882,8 +882,19 @@ struct beast_listener : std::enable_shared_from_this<beast_listener>
       throw ossia::connection_error{"WebSocket server: already listening"};
 
     boost::system::error_code ec;
+#if defined(__APPLE__)
+    if(port != 0 && ipv4_port_taken(port))
+      throw ossia::connection_error{
+          "WebSocket server: cannot listen on port " + std::to_string(port)
+          + ": Address already in use"};
+#endif
     if(!bind(tcp::v6(), port, ec))
     {
+      if(ec == boost::asio::error::address_in_use
+         || ec == boost::asio::error::access_denied)
+        throw ossia::connection_error{
+            "WebSocket server: cannot listen on port " + std::to_string(port) + ": "
+            + ec.message()};
       ec = {};
       if(!bind(tcp::v4(), port, ec))
         throw ossia::connection_error{
@@ -896,6 +907,20 @@ struct beast_listener : std::enable_shared_from_this<beast_listener>
     accept_next();
   }
 
+#if defined(__APPLE__)
+  bool ipv4_port_taken(uint16_t port)
+  {
+    tcp::acceptor probe{context};
+    boost::system::error_code ec;
+    probe.open(tcp::v4(), ec);
+    if(ec)
+      return false;
+    probe.set_option(boost::asio::socket_base::reuse_address(true), ec);
+    probe.bind(tcp::endpoint{tcp::v4(), port}, ec);
+    return ec == boost::asio::error::address_in_use;
+  }
+#endif
+
   bool bind(const tcp& proto, uint16_t port, boost::system::error_code& ec)
       TS_REQUIRES(mutex)
   {
@@ -903,11 +928,16 @@ struct beast_listener : std::enable_shared_from_this<beast_listener>
     if(ec)
       return false;
     [&] {
-#if !defined(_WIN32)
+#if defined(_WIN32)
+      acceptor.set_option(
+          boost::asio::detail::socket_option::boolean<SOL_SOCKET, SO_EXCLUSIVEADDRUSE>{
+              true},
+          ec);
+#else
       acceptor.set_option(boost::asio::socket_base::reuse_address(true), ec);
+#endif
       if(ec)
         return;
-#endif
       if(proto == tcp::v6())
       {
         acceptor.set_option(boost::asio::ip::v6_only(false), ec);
