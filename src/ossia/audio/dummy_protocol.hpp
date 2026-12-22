@@ -10,7 +10,6 @@ namespace ossia
 {
 class dummy_engine final : public audio_engine
 {
-  int effective_sample_rate{}, effective_buffer_size{};
   std::atomic_bool m_active;
   // Inputs that only ever hear silence, for what needs some to exist
   std::vector<float> m_silence;
