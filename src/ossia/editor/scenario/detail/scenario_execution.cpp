@@ -652,6 +652,8 @@ void scenario::state_impl(const ossia::token_request& tk)
       reset_component(*n, into);
       if(n->is_autotrigger())
         n->m_evaluating = true;
+      else
+        n->end_trigger_request();
       m_waitingNodes.insert(n);
     }
 
