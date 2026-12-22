@@ -153,6 +153,7 @@ public:
     boost::asio::io_context& context;
     ossia::net::unix_stream_listener listener;
     std::atomic_bool alive{true};
+    qt_handover<qml_unix_stream_connection> qt;
     ossia::net::framing framing{ossia::net::framing::none};
     ossia::net::encoding enc{ossia::net::encoding::none};
     char line_delimiter[8] = {};
@@ -278,17 +279,14 @@ public:
       if(!st->alive)
         return;
       auto buf = apply_decoding(st->enc, data, sz);
-      ossia::qt::run_async(
-          self.get(),
-          [self = self, buf] {
+      st->qt.post([self = self, buf] {
         if(!self.get())
           return;
         if(self->onMessage.isCallable())
         {
           self->onMessage.call({qjsEngine(self.get())->toScriptValue(buf)});
         }
-      },
-          Qt::AutoConnection);
+      });
     }
 
     bool validate_stream(boost::system::error_code ec) const
@@ -297,17 +295,14 @@ public:
         return false;
       if(ec == boost::asio::error::eof)
       {
-        ossia::qt::run_async(
-            self.get(),
-            [self = self] {
+        st->qt.post([self = self] {
           if(self)
           {
             if(self->onClose.isCallable())
               self->onClose.call();
             self->deleteLater();
           }
-        },
-            Qt::AutoConnection);
+        });
         return false;
       }
       return true;
@@ -321,6 +316,7 @@ public:
       ossia::net::encoding e = ossia::net::encoding::none)
       : m_state{std::make_shared<state>(std::move(listener), ctx, f, delim, e)}
   {
+    m_state->qt.self = this;
   }
 
   ~qml_unix_stream_connection()
@@ -328,6 +324,7 @@ public:
     if(m_state)
     {
       m_state->alive = false;
+      m_state->qt.detach();
       close({});
     }
   }
@@ -388,6 +385,7 @@ public:
   {
     ossia::net::unix_stream_server server;
     std::atomic_bool alive{true};
+    qt_handover<qml_unix_stream_inbound_socket> qt;
     ossia::net::framing framing{ossia::net::framing::none};
     std::string framing_delimiter;
     ossia::net::encoding enc{ossia::net::encoding::none};
@@ -412,6 +410,7 @@ public:
     if(m_state)
     {
       m_state->alive = false;
+      m_state->qt.detach();
       close();
     }
   }
@@ -425,6 +424,7 @@ public:
       ossia::net::encoding e = ossia::net::encoding::none)
   {
     m_state = std::make_shared<state>(conf, ctx, f, delim, e);
+    m_state->qt.self = this;
 
     accept_impl(m_state, QPointer{this});
     if(onOpen.isCallable())
@@ -435,7 +435,10 @@ public:
   {
     if(!m_state)
       return;
-    m_state->server.m_acceptor.close();
+    {
+      std::lock_guard lock{m_state->qt.mutex};
+      m_state->server.m_acceptor.close();
+    }
     if(onClose.isCallable())
       onClose.call();
   }
@@ -465,9 +468,7 @@ private:
         return;
       if(!ec)
       {
-        ossia::qt::run_async(
-            self.get(),
-            [self, st, socket = std::move(socket)]() mutable {
+        st->qt.post([self, st, socket = std::move(socket)]() mutable {
           if(!self.get())
             return;
           auto conn = new qml_unix_stream_connection{
@@ -482,9 +483,11 @@ private:
             self->onConnection.call(
                 {qjsEngine(self.get())->newQObject(static_cast<QObject*>(conn))});
           }
-        },
-            Qt::AutoConnection);
-        accept_impl(st, self);
+        });
+
+        std::lock_guard lock{st->qt.mutex};
+        if(st->alive && st->server.m_acceptor.is_open())
+          accept_impl(st, self);
       }
     });
   }

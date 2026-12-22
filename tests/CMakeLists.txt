@@ -245,6 +245,8 @@ if(OSSIA_QML)
     ossia_add_test(WebSocketTest         "${CMAKE_CURRENT_SOURCE_DIR}/Network/WebSocketTest.cpp")
   endif()
 
+  ossia_add_test(QmlTcpInboundTest       "${CMAKE_CURRENT_SOURCE_DIR}/Qt/QmlTcpInboundTest.cpp")
+
   if(OSSIA_PROTOCOL_HTTP)
     ossia_add_test(HttpTest              "${CMAKE_CURRENT_SOURCE_DIR}/Network/HttpTest.cpp")
     ossia_add_test(HttpQMLTest              "${CMAKE_CURRENT_SOURCE_DIR}/Network/HttpQMLTest.cpp")
