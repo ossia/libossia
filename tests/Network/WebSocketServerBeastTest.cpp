@@ -1066,7 +1066,9 @@ TEST_CASE("ws_server_busy_client_is_not_idle", "[ws_server][limits]")
   server.set_limits(lim);
   server.set_message_handler([&](const ws_connection_handle&, ws_opcode, const std::string&) {
     handled++;
-    std::this_thread::sleep_for(1ms);
+    const auto until = std::chrono::steady_clock::now() + 1ms;
+    while(std::chrono::steady_clock::now() < until)
+      ;
     return server_reply{};
   });
   server.set_close_handler([&](ws_connection_handle) { closed++; });

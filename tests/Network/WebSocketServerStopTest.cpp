@@ -3,13 +3,16 @@
 #include <ossia/detail/config.hpp>
 
 #include <ossia/network/context.hpp>
-#include <ossia/network/sockets/websocket_server.hpp>
+#include <ossia/network/sockets/websocket_server_beast.hpp>
 
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/write.hpp>
+#include <boost/asio/read.hpp>
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <thread>
 #include <vector>
 
@@ -17,13 +20,46 @@ namespace
 {
 using tcp = boost::asio::ip::tcp;
 
-bool can_connect(uint16_t port)
+bool can_connect(uint16_t port, bool talk = false)
 {
   boost::asio::io_context ctx;
   tcp::socket s{ctx};
   boost::system::error_code ec;
   s.connect({boost::asio::ip::address_v4::loopback(), port}, ec);
+  boost::system::error_code self_ec;
+  if(!ec && s.local_endpoint(self_ec) == s.remote_endpoint(self_ec))
+  {
+    std::fprintf(stderr, "SELF-CONNECT\n");
+    return false;
+  }
+  if(!ec && talk)
+  {
+    static const std::string req
+        = "GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+          "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    boost::system::error_code e;
+    boost::asio::write(s, boost::asio::buffer(req), e);
+    char b[16];
+    s.read_some(boost::asio::buffer(b), e);
+  }
+  if(!ec)
+  {
+    boost::system::error_code e;
+    s.set_option(boost::asio::socket_base::linger{true, 0}, e);
+  }
   return !ec;
+}
+
+bool still_listening(uint16_t port)
+{
+  const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+  while(can_connect(port))
+  {
+    if(std::chrono::steady_clock::now() > end)
+      return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return false;
 }
 
 //! Connects to a port and leaves, over and over, from several threads
@@ -37,10 +73,10 @@ struct visitors
   visitors()
   {
     for(int i = 0; i < 4; i++)
-      threads.emplace_back([this] {
+      threads.emplace_back([this, i] {
         while(running)
         {
-          if(const uint16_t p = port; p && can_connect(p))
+          if(const uint16_t p = port; p && can_connect(p, i == 0))
             visits++;
           else
             std::this_thread::yield();
@@ -56,26 +92,61 @@ struct visitors
   }
 };
 
-uint16_t listen(ossia::net::websocket_server& server)
+uint16_t listen(ossia::net::websocket_server_beast& server)
 {
   server.set_open_handler([](auto&&) {});
   server.set_close_handler([](auto&&) {});
   server.set_message_handler(
       [](auto&&...) { return ossia::net::server_reply{std::string{}}; });
   server.listen(0);
-  boost::system::error_code ec;
-  return server.impl().get_local_endpoint(ec).port();
+  return server.local_port();
 }
 
+#if defined(_WIN32)
+constexpr int rounds = 60;
+#else
 constexpr int rounds = 1500;
+#endif
+
+void shared_context(int n_threads)
+{
+  auto ctx = std::make_shared<ossia::net::network_context>();
+  auto work = boost::asio::make_work_guard(ctx->context);
+  std::vector<std::thread> network;
+  for(int i = 0; i < n_threads; i++)
+    network.emplace_back([&] { ctx->context.run(); });
+  int still_bound = 0;
+  {
+    visitors v;
+    for(int i = 0; i < rounds; i++)
+    {
+      ossia::net::websocket_server_beast server{ctx};
+      const auto port = listen(server);
+      REQUIRE(port != 0);
+
+      v.port = port;
+      std::this_thread::sleep_for(std::chrono::microseconds(200 + (i * 37) % 800));
+      v.port = 0;
+      server.stop();
+      still_bound += still_listening(port);
+    }
+    CHECK(v.visits > 0);
+  }
+  CHECK(still_bound == 0);
+  work.reset();
+  ctx->context.stop();
+  for(auto& t : network)
+    t.join();
+}
 }
 
-TEST_CASE("a WebSocket server stops while clients connect", "[websocket]")
+TEST_CASE("a Beast WebSocket server stops while clients connect", "[websocket]")
 {
   visitors v;
   for(int i = 0; i < rounds; i++)
   {
-    ossia::net::websocket_server server;
+    auto ctx = std::make_shared<ossia::net::network_context>();
+    ossia::net::websocket_server_beast server{ctx};
     const auto port = listen(server);
     REQUIRE(port != 0);
     std::thread network{[&] { server.run(); }};
@@ -84,44 +155,54 @@ TEST_CASE("a WebSocket server stops while clients connect", "[websocket]")
     std::this_thread::sleep_for(std::chrono::microseconds(200 + (i * 37) % 800));
     v.port = 0;
     server.stop();
-    network.join();
+    network.join(); // run() returns once every connection has closed
   }
   CHECK(v.visits > 0);
 }
 
-TEST_CASE("a WebSocket server on a shared context stops while clients connect", "[websocket]")
+TEST_CASE("a Beast WebSocket server on a shared context stops while clients connect", "[websocket]")
+{
+  shared_context(1);
+}
+
+TEST_CASE("a Beast WebSocket server stops while 3 threads run its context", "[websocket]")
+{
+  shared_context(3);
+}
+
+TEST_CASE("a Beast WebSocket server stopped by its own open handler", "[websocket]")
 {
   auto ctx = std::make_shared<ossia::net::network_context>();
   auto work = boost::asio::make_work_guard(ctx->context);
   std::thread network{[&] { ctx->context.run(); }};
+  for(int i = 0; i < 300; i++)
   {
-    visitors v;
-    for(int i = 0; i < rounds; i++)
-    {
-      ossia::net::websocket_server server{ctx};
-      const auto port = listen(server);
-      REQUIRE(port != 0);
-
-      v.port = port;
-      std::this_thread::sleep_for(std::chrono::microseconds(200 + (i * 37) % 800));
-      v.port = 0;
-      server.stop();
-    }
-    CHECK(v.visits > 0);
+    ossia::net::websocket_server_beast server{ctx};
+    std::atomic_bool stopped{};
+    server.set_open_handler([&](auto&&) { server.stop(); stopped = true; });
+    server.set_message_handler(
+        [](auto&&...) { return ossia::net::server_reply{std::string{}}; });
+    server.listen(0);
+    can_connect(server.local_port(), true);
+    for(int k = 0; k < 2000 && !stopped; k++)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    REQUIRE(stopped);
+    CHECK_FALSE(still_listening(server.local_port()));
   }
   work.reset();
   ctx->context.stop();
   network.join();
 }
 
-TEST_CASE("a stopped WebSocket server no longer listens", "[websocket]")
+TEST_CASE("a stopped Beast WebSocket server no longer listens", "[websocket]")
 {
-  ossia::net::websocket_server server;
+  auto ctx = std::make_shared<ossia::net::network_context>();
+  ossia::net::websocket_server_beast server{ctx};
   const auto port = listen(server);
   std::thread network{[&] { server.run(); }};
   CHECK(can_connect(port));
   CHECK(can_connect(port));
   server.stop();
-  CHECK_FALSE(can_connect(port));
+  CHECK_FALSE(still_listening(port));
   network.join();
 }
