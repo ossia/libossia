@@ -376,6 +376,10 @@ private:
   };
 
   ossia::small_vector<quantized_interval, 2> m_itv_to_start;
+  //! In exclusive groups, a launch at a grid point takes the place of those
+  //! its group already has waiting for one. Launches at a date or after
+  //! another interval are a schedule: they stay.
+  void replace_group_starts(const time_interval& itv);
   //! Requests waiting on an interval that ended in this tick, and where.
   ossia::small_vector<std::pair<quantized_interval, ossia::time_value>, 2> m_follows;
   ossia::small_vector<quantized_interval, 2> m_itv_to_stop;
