@@ -20,7 +20,9 @@ namespace ossia::net
 ///
 /// The connection lives in a session shared with its pending asio operations,
 /// which all run on one strand. on_open, on_close, on_fail and the message
-/// handler are not called once stop() or the destructor has returned.
+/// handler are not called once stop() or the destructor has returned, nor
+/// once stop_without_waiting() returned true; after it returned false, only a
+/// handler already running may still finish.
 /// stop() is final: a stopped client does not connect again.
 class OSSIA_EXPORT websocket_client_beast final : public websocket_client_interface
 {
@@ -44,6 +46,7 @@ public:
   void connect(const std::string& uri) override;
   void connect_and_run(const std::string& uri) override;
   void stop() override;
+  bool stop_without_waiting() override;
   bool connected() const override;
 
   void send_message(const std::string& request) override;

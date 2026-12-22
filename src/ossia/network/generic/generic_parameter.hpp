@@ -18,6 +18,9 @@ namespace ossia::net
 struct parameter_data;
 class protocol_base;
 
+//! Whether this thread is running the value callbacks of a generic_parameter
+OSSIA_EXPORT bool running_value_callbacks() noexcept;
+
 //! Default implementation for parameter_base, with everything expected and
 //! mutable
 class OSSIA_EXPORT generic_parameter : public ossia::net::parameter_base

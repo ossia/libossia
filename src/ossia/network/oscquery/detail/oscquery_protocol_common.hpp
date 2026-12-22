@@ -61,7 +61,8 @@ struct oscquery_protocol_common
 
     write_visitor vis{addr, ossia::net::osc_address(addr), buf};
     val.apply(vis);
-    proto.ws_client().send_binary_message({buf.data(), buf.size()});
+    if(auto* ws = proto.ws_client())
+      ws->send_binary_message({buf.data(), buf.size()});
 
     pool.release(std::move(buf));
   }
@@ -143,8 +144,9 @@ struct oscquery_protocol_client : oscquery_protocol_common<OscVersion>
       }
       else if(has_ws)
       {
-        proto.ws_client().send_binary_message(
-            {bundle->data.data(), bundle->data.size()});
+        if(auto* ws = proto.ws_client())
+          ws->send_binary_message({bundle->data.data(), bundle->data.size()});
+        ossia::buffer_pool::instance().release(std::move(bundle->data));
       }
       return true;
     }

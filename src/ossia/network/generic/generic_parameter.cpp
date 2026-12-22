@@ -25,6 +25,24 @@ using value_lock_t = dummy_lock;
 using value_lock_t = ossia::lock_t;
 #endif
 
+namespace
+{
+thread_local int g_value_callback_depth{};
+
+struct value_callback_scope
+{
+  value_callback_scope() noexcept { ++g_value_callback_depth; }
+  ~value_callback_scope() { --g_value_callback_depth; }
+  value_callback_scope(const value_callback_scope&) = delete;
+  value_callback_scope& operator=(const value_callback_scope&) = delete;
+};
+}
+
+bool running_value_callbacks() noexcept
+{
+  return g_value_callback_depth > 0;
+}
+
 generic_parameter::generic_parameter(ossia::net::node_base& node)
     : ossia::net::parameter_base{node}
     , m_protocol{node.get_device().get_protocol()}
@@ -127,7 +145,10 @@ ossia::value generic_parameter::set_value(const ossia::value& val)
       copy = m_value;
     }
   }
-  send(copy);
+  {
+    value_callback_scope scope;
+    send(copy);
+  }
 
   return copy;
 }
@@ -153,7 +174,10 @@ ossia::value generic_parameter::set_value(ossia::value&& val)
     }
   }
 
-  send(copy);
+  {
+    value_callback_scope scope;
+    send(copy);
+  }
   return copy;
 }
 

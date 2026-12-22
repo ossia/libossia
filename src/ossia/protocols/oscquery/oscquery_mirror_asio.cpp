@@ -7,6 +7,7 @@
 #include <ossia/network/common/node_visitor.hpp>
 #include <ossia/network/context.hpp>
 #include <ossia/network/exceptions.hpp>
+#include <ossia/network/generic/generic_parameter.hpp>
 #include <ossia/network/osc/detail/osc.hpp>
 #include <ossia/network/osc/detail/osc_1_1_extended_policy.hpp>
 #include <ossia/network/osc/detail/osc_protocol_common.hpp>
@@ -23,21 +24,19 @@
 #include <ossia/network/sockets/websocket_factory.hpp>
 #include <ossia/protocols/oscquery/http_requests.hpp>
 
+#include <algorithm>
+#include <iterator>
+
 namespace ossia::oscquery_asio
 {
 struct oscquery_mirror_asio_protocol::osc_sender_impl : ossia::net::udp_send_socket
 {
   using udp_send_socket::udp_send_socket;
 };
-struct oscquery_mirror_asio_protocol::osc_receiver_impl : ossia::net::udp_receive_socket
+struct oscquery_mirror_asio_protocol::osc_receiver_impl
+    : ossia::net::udp_guarded_receiver
 {
-  using udp_receive_socket::udp_receive_socket;
-};
-
-struct oscquery_mirror_asio_protocol::osc_receive_guard
-{
-  ossia::mutex_t mutex;
-  bool alive TS_GUARDED_BY(mutex){true};
+  using udp_guarded_receiver::udp_guarded_receiver;
 };
 
 oscquery_mirror_asio_protocol::oscquery_mirror_asio_protocol(
@@ -46,10 +45,9 @@ oscquery_mirror_asio_protocol::oscquery_mirror_asio_protocol(
     , m_ctx{ctx}
     , m_queryHost{std::move(host)}
     , m_httpHost{m_queryHost}
-    , m_osc_port{local_osc_port}
     , m_requested_osc_port{local_osc_port}
     , m_http{std::make_unique<http_async_client_context>()}
-    , m_id{*this, {}}
+    , m_id{*this, uintptr_t(this)}
 {
   m_async_state = std::shared_ptr<oscquery_shared_async_state>(
       new oscquery_shared_async_state{*this});
@@ -76,36 +74,104 @@ oscquery_mirror_asio_protocol::oscquery_mirror_asio_protocol(
 
 void oscquery_mirror_asio_protocol::stop()
 {
-  m_async_state->active = false;
-  stop_osc();
-
-  try
+  const bool in_callback = ossia::net::running_value_callbacks();
+  retired r;
+  ossia::net::websocket_client_interface* client{};
   {
-    query_stop();
-  }
-  catch(...)
-  {
-    logger().error("Error when stopping WS server");
-  }
-
-  try
-  {
+    ossia::lock_t lock{m_lifecycleMutex};
+    if(!in_callback)
+      m_stopped = true;
+    m_osc_port = 0;
+    m_hasWS = false;
+    if(auto receiver = std::exchange(m_oscServer, nullptr))
+      r.receivers.push_back(std::move(receiver));
+    end_async_run(m_async_state);
+    r.runs.push_back(m_async_state);
     m_http->worker.reset();
+    if(m_websocketClient)
+    {
+      if(in_callback)
+        m_websocketClient->stop_without_waiting();
+      else
+        client = m_websocketClient.get();
+    }
   }
-  catch(...)
+
+  if(client)
+    client->stop();
+  release(std::move(r));
+}
+
+void oscquery_mirror_asio_protocol::release(retired r)
+{
+  auto append = [](retired& to, retired& from) {
+    std::ranges::move(from.runs, std::back_inserter(to.runs));
+    std::ranges::move(from.receivers, std::back_inserter(to.receivers));
+    std::ranges::move(from.clients, std::back_inserter(to.clients));
+    from = {};
+  };
+
   {
-    logger().error("Error when stopping HTTP thread");
+    ossia::lock_t lock{m_lifecycleMutex};
+    append(r, m_parked);
+  }
+
+  if(ossia::net::running_value_callbacks())
+  {
+    std::erase_if(r.runs, [](auto& run) { return async_run_idle(run); });
+    std::erase_if(
+        r.receivers, [](auto& rcv) { return rcv->close_without_waiting(); });
+    std::erase_if(r.clients, [&](auto& c) {
+      if(!c->stop_without_waiting())
+        return false;
+      ossia::lock_t lock{m_lifecycleMutex};
+      m_spentClients.push_back(std::move(c));
+      return true;
+    });
+
+    ossia::lock_t lock{m_lifecycleMutex};
+    append(m_parked, r);
+    return;
+  }
+
+  for(auto& receiver : r.receivers)
+    receiver->close();
+  r.receivers.clear();
+  std::erase_if(r.clients, [&](auto& c) {
+    if(!c->stop_without_waiting())
+    {
+      c->stop();
+      if(!c->stop_without_waiting())
+        return false;
+    }
+    ossia::lock_t lock{m_lifecycleMutex};
+    m_spentClients.push_back(std::move(c));
+    return true;
+  });
+  for(auto& run : r.runs)
+    wait_async_run(run, m_ctx->context);
+  std::erase_if(r.runs, [](auto& run) { return async_run_idle(run); });
+
+  if(!r.clients.empty() || !r.runs.empty())
+  {
+    ossia::lock_t lock{m_lifecycleMutex};
+    append(m_parked, r);
   }
 }
 
-void oscquery_mirror_asio_protocol::cleanup_connections() { }
+std::shared_ptr<oscquery_mirror_asio_protocol::async_state>
+oscquery_mirror_asio_protocol::current_run() const
+{
+  ossia::lock_t lock{m_lifecycleMutex};
+  return m_async_state;
+}
 
 void oscquery_mirror_asio_protocol::http_send_message(const std::string& str)
 {
   if(m_protocol_to_use == unsupported)
     return;
   auto hrq = std::make_shared<http_async_request>(
-      http_async_answer{m_async_state}, http_async_error{}, m_ctx->context, m_httpHost,
+      http_async_answer{current_run()}, http_async_error{}, m_ctx->context, m_httpHost,
       str);
   hrq->resolve(m_httpHost, m_queryPort);
 }
@@ -117,34 +183,26 @@ void oscquery_mirror_asio_protocol::http_send_message(const rapidjson::StringBuf
 
 void oscquery_mirror_asio_protocol::ws_send_message(const std::string& str)
 {
-  if(m_hasWS)
+  if(!m_hasWS)
+    return;
+  ossia::lock_t lock{m_lifecycleMutex};
+  if(m_websocketClient)
     m_websocketClient->send_message(str);
 }
 
 void oscquery_mirror_asio_protocol::ws_send_message(const rapidjson::StringBuffer& str)
 {
-  if(m_hasWS)
-    m_websocketClient->send_message(str);
-}
-
-bool oscquery_mirror_asio_protocol::query_connected()
-{
-  if(m_hasWS)
-    return m_websocketClient->connected();
-  return true;
-}
-
-void oscquery_mirror_asio_protocol::query_stop()
-{
-  m_hasWS = false;
+  if(!m_hasWS)
+    return;
+  ossia::lock_t lock{m_lifecycleMutex};
   if(m_websocketClient)
-    m_websocketClient->stop();
+    m_websocketClient->send_message(str);
 }
 
 void oscquery_mirror_asio_protocol::on_ws_connected()
 {
   m_hasWS = true;
-  if(auto run = m_async_state)
+  if(auto run = current_run())
     request_osc_streaming(*run);
   on_connection_open();
 }
@@ -183,7 +241,7 @@ void oscquery_mirror_asio_protocol::request(net::parameter_base& address)
   if(m_protocol_to_use == unsupported)
     return;
   auto text = address.get_node().osc_address();
-  auto answer = http_async_value_answer{m_async_state, text};
+  auto answer = http_async_value_answer{current_run(), text};
   text += ossia::oscquery::detail::query_value();
 
   auto hrq = std::make_shared<http_async_value_request>(
@@ -211,7 +269,7 @@ bool oscquery_mirror_asio_protocol::echo_incoming_message(
   if(!m_feedback)
     return false;
 
-  if(&id.protocol == this && id.identifier == (uintptr_t)this->m_websocketClient.get())
+  if(&id.protocol == this && id.identifier == m_id.identifier)
     return true;
 
   return proto::push(*this, addr, val);
@@ -375,8 +433,37 @@ ossia::oscquery::host_info oscquery_mirror_asio_protocol::get_host_info() const 
 
 void oscquery_mirror_asio_protocol::connect()
 {
-  stop();
-  init();
+  if(m_protocol_to_use == unsupported)
+  {
+    on_connection_failure();
+    return;
+  }
+
+  retired r;
+  {
+    ossia::lock_t lock{m_lifecycleMutex};
+    if(m_stopped && ossia::net::running_value_callbacks())
+      return;
+    m_stopped = false;
+    m_hasWS = false;
+
+    end_async_run(m_async_state);
+    r.runs.push_back(m_async_state);
+    m_async_state = std::shared_ptr<oscquery_shared_async_state>(
+        new oscquery_shared_async_state{*this});
+    m_wsClient.store(nullptr, std::memory_order_release);
+    if(m_websocketClient)
+      r.clients.push_back(std::move(m_websocketClient));
+
+    start_http();
+    start_websockets(m_async_state);
+    start_osc();
+  }
+  release(std::move(r));
+
+  // We need both as some servers only accept one and some servers only accept the other
+  http_send_message("/?HOST_INFO");
+  http_send_message("/?HOST_INFO=1");
 }
 
 void oscquery_mirror_asio_protocol::process_raw_osc_data(
@@ -393,13 +480,14 @@ void oscquery_mirror_asio_protocol::start_http()
       m_ctx->context.get_executor());
 }
 
-void oscquery_mirror_asio_protocol::start_websockets()
+void oscquery_mirror_asio_protocol::start_websockets(
+    const std::shared_ptr<async_state>& run_state)
 {
   if(m_protocol_to_use == http)
     return;
 
   m_websocketClient = ossia::net::make_websocket_client(
-      m_ctx->context, [this, run = m_async_state](
+      m_ctx->context, [this, run = run_state](
                           const ossia::net::ws_connection_handle& hdl,
                           ossia::net::ws_opcode op, std::string& msg) {
     switch(op)
@@ -414,7 +502,6 @@ void oscquery_mirror_asio_protocol::start_websockets()
         break;
     }
   });
-  m_id.identifier = (uintptr_t)m_websocketClient.get();
 
   m_websocketClient->on_open.connect<&oscquery_mirror_asio_protocol::on_ws_connected>(
       *this);
@@ -423,10 +510,10 @@ void oscquery_mirror_asio_protocol::start_websockets()
   m_websocketClient->on_fail.connect<&oscquery_mirror_asio_protocol::on_ws_failed>(
       *this);
 
-  m_hasWS = false;
   try
   {
     m_websocketClient->connect(m_queryHost);
+    m_wsClient.store(m_websocketClient.get(), std::memory_order_release);
   }
   catch(...)
   {
@@ -441,53 +528,17 @@ void oscquery_mirror_asio_protocol::start_websockets()
 
 void oscquery_mirror_asio_protocol::start_osc()
 {
-  stop_osc();
+  if(m_oscServer)
+    return;
 
-  boost::system::error_code ec;
-  const auto open = [&](uint16_t port) {
-    auto socket = std::make_shared<osc_receiver_impl>(
-        ossia::net::inbound_socket_configuration{"::", port},
-        this->m_ctx->context);
-    socket->open();
-    return socket;
-  };
-
-  const bool restart = m_oscServer != nullptr;
-  try
-  {
-    m_oscServer = open(m_requested_osc_port);
-  }
-  catch(const boost::system::system_error& e)
-  {
-    if(!restart || e.code() != boost::asio::error::address_in_use)
-      throw;
-    m_oscServer = open(0);
-  }
-
-  if(auto port = m_oscServer->m_socket.local_endpoint(ec).port(); !ec)
-    m_osc_port = port;
-
-  m_oscGuard = std::make_shared<osc_receive_guard>();
-  m_oscServer->receive([this, socket = m_oscServer, guard = m_oscGuard](
-                           const char* data, std::size_t sz) {
-    ossia::lock_t lock{guard->mutex};
-    if(guard->alive)
-      process_raw_osc_data(data, sz);
-  });
-  m_oscReceiving = true;
-}
-
-void oscquery_mirror_asio_protocol::stop_osc()
-{
-  if(m_oscGuard)
-  {
-    ossia::lock_t lock{m_oscGuard->mutex};
-    m_oscGuard->alive = false;
-  }
-
-  if(m_oscReceiving)
-    m_oscServer->close();
-  m_oscReceiving = false;
+  auto socket = std::make_shared<osc_receiver_impl>(
+      ossia::net::inbound_socket_configuration{"::", m_requested_osc_port},
+      this->m_ctx->context);
+  socket->open();
+  m_osc_port = socket->local_port();
+  socket->receive(
+      [this](const char* data, std::size_t sz) { process_raw_osc_data(data, sz); });
+  m_oscServer = std::move(socket);
 }
 
 void oscquery_mirror_asio_protocol::set_feedback(bool b)
@@ -498,23 +549,7 @@ void oscquery_mirror_asio_protocol::set_feedback(bool b)
 
 void oscquery_mirror_asio_protocol::init()
 {
-  if(m_protocol_to_use == unsupported)
-  {
-    on_connection_failure();
-    return;
-  }
-
-  m_async_state->active = false;
-  m_async_state = std::shared_ptr<oscquery_shared_async_state>(
-      new oscquery_shared_async_state{*this});
-
-  start_http();
-  start_websockets();
-  start_osc();
-
-  // We need both as some servers only accept one and some servers only accept the other
-  http_send_message("/?HOST_INFO");
-  http_send_message("/?HOST_INFO=1");
+  connect();
 }
 
 void oscquery_mirror_asio_protocol::request_add_node(
@@ -555,9 +590,8 @@ void oscquery_mirror_asio_protocol::on_host_info(
     async_state& run, ossia::oscquery::host_info info)
 {
   using host_info = ossia::oscquery::host_info;
-  if(run.host_info_received)
+  if(run.host_info_received.exchange(true))
     return;
-  run.host_info_received = true;
 
   const bool has_osc = info.osc_ip || info.osc_port;
   const bool udp
@@ -573,27 +607,26 @@ void oscquery_mirror_asio_protocol::on_host_info(
   {
     ossia::lock_t lock{m_hostInfoMutex};
     m_host_info = info;
+    if(!udp)
+      return;
+
+    const ossia::net::outbound_socket_configuration conf{
+        .host = asio_to_ip(*info.osc_ip), .port = uint16_t(*info.osc_port)};
+    const boost::asio::ip::udp::endpoint target{
+        boost::asio::ip::make_address(conf.host), conf.port};
+
+    auto* sender = m_oscSender.load();
+    if(!sender || sender->m_endpoint != target)
+    {
+      auto fresh = std::make_unique<osc_sender_impl>(conf, this->m_ctx->context);
+      fresh->connect();
+      sender = fresh.get();
+      m_oscSenders.push_back(std::move(fresh));
+      m_oscSender.store(sender);
+    }
   }
 
-  if(!udp)
-    return;
-
-  const ossia::net::outbound_socket_configuration conf{
-      .host = asio_to_ip(*info.osc_ip), .port = uint16_t(*info.osc_port)};
-  const boost::asio::ip::udp::endpoint target{
-      boost::asio::ip::make_address(conf.host), conf.port};
-
-  auto* sender = m_oscSender.load();
-  if(!sender || sender->m_endpoint != target)
-  {
-    auto fresh = std::make_unique<osc_sender_impl>(conf, this->m_ctx->context);
-    fresh->connect();
-    sender = fresh.get();
-    m_oscSenders.push_back(std::move(fresh));
-    m_oscSender.store(sender);
-  }
-
-  if(info.extensions["OSC_STREAMING"] && m_oscServer)
+  if(info.extensions["OSC_STREAMING"] && m_osc_port != 0)
   {
     run.osc_streaming_wanted = true;
     request_osc_streaming(run);
@@ -602,15 +635,12 @@ void oscquery_mirror_asio_protocol::on_host_info(
 
 void oscquery_mirror_asio_protocol::request_osc_streaming(async_state& run)
 {
-  if(!run.active || !run.osc_streaming_wanted || !m_hasWS || !m_oscServer)
+  const uint16_t local_server_port = m_osc_port;
+  if(!run.active || !run.osc_streaming_wanted || !m_hasWS || local_server_port == 0)
     return;
   if(run.osc_streaming_requested.exchange(true))
     return;
 
-  boost::system::error_code ec;
-  const uint16_t local_server_port = m_oscServer->m_socket.local_endpoint(ec).port();
-  if(ec)
-    return;
   const uint16_t local_sender_port = rand();
   ws_send_message(
       ossia::oscquery::json_writer::start_osc_streaming(
