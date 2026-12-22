@@ -379,10 +379,29 @@ private:
     auto& tcp = beast::get_lowest_layer(m_ws);
     tcp.expires_after(m_state->limits.http_response_timeout);
     http::async_write(
-        tcp, m_response, [self = shared_from_this()](beast::error_code, std::size_t) {
-      beast::error_code ec;
-      beast::get_lowest_layer(self->m_ws).socket().shutdown(tcp::socket::shutdown_send, ec);
-      self->finish();
+        tcp, m_response, [self = shared_from_this()](beast::error_code ec, std::size_t) {
+      if(ec)
+      {
+        self->finish();
+        return;
+      }
+      auto& stream = beast::get_lowest_layer(self->m_ws);
+      stream.socket().shutdown(tcp::socket::shutdown_send, ec);
+      stream.expires_after(self->m_state->limits.close_timeout);
+      self->m_buffer.clear();
+      self->drain_http();
+    });
+  }
+
+  void drain_http()
+  {
+    beast::get_lowest_layer(m_ws).async_read_some(
+        m_buffer.prepare(4096),
+        [self = shared_from_this()](beast::error_code ec, std::size_t) {
+      if(ec)
+        self->finish();
+      else
+        self->drain_http();
     });
   }
 
@@ -534,9 +553,39 @@ private:
     m_writing = true;
     boost::asio::async_write(
         beast::get_lowest_layer(m_ws), boost::asio::buffer(m_out),
-        [self = shared_from_this()](beast::error_code ec, std::size_t) {
-      self->on_write(ec);
-    });
+        write_completion{shared_from_this()});
+  }
+
+  //! Destroyed without being invoked, it destroys the parked raw writes
+  struct write_completion
+  {
+    std::shared_ptr<beast_ws_connection> self;
+
+    explicit write_completion(std::shared_ptr<beast_ws_connection> s) noexcept
+        : self{std::move(s)}
+    {
+    }
+    write_completion(write_completion&&) noexcept = default;
+    write_completion& operator=(write_completion&&) = delete;
+    ~write_completion()
+    {
+      if(self)
+        self->drop_raw();
+    }
+
+    void operator()(beast::error_code ec, std::size_t)
+    {
+      const auto s = std::move(self);
+      s->on_write(ec);
+    }
+  };
+
+  void drop_raw() noexcept
+  {
+    auto raw = std::move(m_raw);
+    auto next = std::move(m_raw_next);
+    m_raw.clear();
+    m_raw_next.clear();
   }
 
   void on_write(beast::error_code ec)
@@ -649,6 +698,8 @@ private:
     m_stopped.store(true, std::memory_order_relaxed);
     m_close_timer.cancel();
     drop_pending();
+    if(m_writing)
+      abort();
     m_state->untrack(this);
 
     if(m_notified_open)

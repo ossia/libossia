@@ -539,6 +539,46 @@ TEST_CASE("ws_server_frames_sent_with_the_upgrade", "[ws_server][wire]")
   CHECK(log->messages == 3);
 }
 
+TEST_CASE("ws_server_context_stopped_during_the_handshake_reply", "[ws_server][lifetime]")
+{
+  auto ctx = std::make_shared<network_context>();
+  auto server = std::make_unique<websocket_server_beast>(ctx);
+  server->listen(0);
+
+  boost::asio::io_context io;
+  tcp::socket s{io};
+  s.connect({boost::asio::ip::make_address("127.0.0.1"), server->local_port()});
+  boost::asio::write(s, boost::asio::buffer(upgrade_request));
+
+  // One handler at a time: stop once the reply is on the wire, before the
+  // completion of its write runs
+  const auto end = std::chrono::steady_clock::now() + 5s;
+  boost::system::error_code ec;
+  while(s.available(ec) == 0 && !ec && std::chrono::steady_clock::now() < end)
+    ctx->context.run_one_for(10ms);
+  REQUIRE(s.available(ec) > 0);
+
+  server.reset();
+  ctx.reset();
+
+  // Destroying the context destroys the pending operations; the connection
+  // goes with them and closes its socket
+  std::array<char, 4096> buf;
+  bool closed = false;
+  std::function<void()> next = [&] {
+    s.async_read_some(
+        boost::asio::buffer(buf), [&](boost::system::error_code e, std::size_t) {
+      if(e)
+        closed = true;
+      else
+        next();
+    });
+  };
+  next();
+  io.run_for(3s);
+  CHECK(closed);
+}
+
 TEST_CASE("ws_server_reply_queue_is_bounded", "[ws_server][limits]")
 {
   auto ctx = std::make_shared<network_context>();
