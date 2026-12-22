@@ -494,12 +494,8 @@ void scenario::state_impl(const ossia::token_request& tk)
     };
     // Intervals launched inside the tick, run from their launch point once the
     // others have been run.
-    struct late_start
-    {
-      time_interval* interval{};
-      ossia::time_value into{};
-    };
-    ossia::small_vector<late_start, 2> late_starts;
+    auto& late_starts = m_late_starts;
+    late_starts.clear();
 
     // An interval stopped at a point inside the tick plays up to that point:
     // from the start of the tick, or from where it was launched in it. Once
@@ -801,7 +797,8 @@ void scenario::state_impl(const ossia::token_request& tk)
     // (the little play / stop buttons). Those that wait for another one to
     // end are started from the cascade.
     // The launches that fall in this tick, in the order they fall in.
-    ossia::small_vector<std::pair<quantized_interval, ossia::time_value>, 4> due;
+    auto& due = m_due_starts;
+    due.clear();
     for(auto it = m_itv_to_start.begin(); it != m_itv_to_start.end();)
     {
       if(it->after)
