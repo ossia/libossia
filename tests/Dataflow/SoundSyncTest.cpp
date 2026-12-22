@@ -396,7 +396,7 @@ TEST_CASE("Model seeks round once in source frames", "[region]")
   sound_processing_info sound;
   // Two source frames at 90 BPM consume 1.5 model frames. Rounding that
   // intermediate to 2 before dividing by .75 used to seek to frame 3.
-  const time_value date{flicks_per_second<int64_t> / 32000};
+  const ossia::time_value date{flicks_per_second<int64_t> / 32000};
   CHECK(sound.file_sample_for_model_time(date, 90., 48000) == 2);
   CHECK(sound.file_sample_for_model_time(-date, 90., 48000) == -2);
   CHECK(sound.file_sample_for_model_time(date, 0., 48000) == 2);
@@ -430,7 +430,7 @@ std::vector<float> render_region(
     // Raw authored boundaries are material time, never transport time.
     const double bpm = mode == audio_stretch_mode::None ? root_tempo : native;
     const auto model = [=](int frames) {
-      return time_value{int64_t(frames * double(fps) / rate * bpm / root_tempo)};
+      return ossia::time_value{int64_t(frames * double(fps) / rate * bpm / root_tempo)};
     };
     node->set_loop_info(model(length), model(start), true);
   }
