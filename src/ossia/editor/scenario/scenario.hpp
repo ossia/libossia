@@ -380,6 +380,15 @@ private:
   //! its group already has waiting for one. Launches at a date or after
   //! another interval are a schedule: they stay.
   void replace_group_starts(const time_interval& itv);
+  //! The launches that fall in the current tick, and where.
+  std::vector<std::pair<quantized_interval, ossia::time_value>> m_due_starts;
+  struct late_start
+  {
+    time_interval* interval{};
+    ossia::time_value into{};
+  };
+  //! Intervals launched inside the current tick.
+  std::vector<late_start> m_late_starts;
   //! Requests waiting on an interval that ended in this tick, and where.
   ossia::small_vector<std::pair<quantized_interval, ossia::time_value>, 2> m_follows;
   ossia::small_vector<quantized_interval, 2> m_itv_to_stop;

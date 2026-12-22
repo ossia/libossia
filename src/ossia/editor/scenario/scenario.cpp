@@ -40,6 +40,10 @@ scenario::scenario()
   m_started.reserve(m_intervals.capacity());
   m_launched.reserve(m_intervals.capacity());
   m_cascade_group_starts.reserve(64);
+  m_itv_to_start.reserve(64);
+  m_itv_to_stop.reserve(64);
+  m_due_starts.reserve(64);
+  m_late_starts.reserve(64);
   // m_rootNodes.reserve(1024);
 
   m_runningIntervals.reserve(1024);
