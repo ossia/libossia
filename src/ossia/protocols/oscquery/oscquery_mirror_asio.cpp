@@ -34,6 +34,12 @@ struct oscquery_mirror_asio_protocol::osc_receiver_impl : ossia::net::udp_receiv
   using udp_receive_socket::udp_receive_socket;
 };
 
+struct oscquery_mirror_asio_protocol::osc_receive_guard
+{
+  ossia::mutex_t mutex;
+  bool alive TS_GUARDED_BY(mutex){true};
+};
+
 oscquery_mirror_asio_protocol::oscquery_mirror_asio_protocol(
     ossia::net::network_context_ptr ctx, std::string host, uint16_t local_osc_port)
     : protocol_base{flags{SupportsMultiplex}}
@@ -41,6 +47,7 @@ oscquery_mirror_asio_protocol::oscquery_mirror_asio_protocol(
     , m_queryHost{std::move(host)}
     , m_httpHost{m_queryHost}
     , m_osc_port{local_osc_port}
+    , m_requested_osc_port{local_osc_port}
     , m_http{std::make_unique<http_async_client_context>()}
     , m_id{*this, {}}
 {
@@ -70,15 +77,7 @@ oscquery_mirror_asio_protocol::oscquery_mirror_asio_protocol(
 void oscquery_mirror_asio_protocol::stop()
 {
   m_async_state->active = false;
-  try
-  {
-    if(m_oscServer)
-      m_oscServer->close();
-  }
-  catch(...)
-  {
-    logger().error("Error when stopping osc server");
-  }
+  stop_osc();
 
   try
   {
@@ -442,16 +441,54 @@ void oscquery_mirror_asio_protocol::start_websockets()
 
 void oscquery_mirror_asio_protocol::start_osc()
 {
+  stop_osc();
+
   boost::system::error_code ec;
   const bool v6 = boost::asio::ip::make_address(m_httpHost, ec).is_v6() && !ec;
-  m_oscServer = std::make_unique<osc_receiver_impl>(
-      ossia::net::inbound_socket_configuration{v6 ? "::" : "0.0.0.0", (uint16_t)m_osc_port},
-      this->m_ctx->context);
-  m_oscServer->open();
+  const auto open = [&](uint16_t port) {
+    auto socket = std::make_shared<osc_receiver_impl>(
+        ossia::net::inbound_socket_configuration{v6 ? "::" : "0.0.0.0", port},
+        this->m_ctx->context);
+    socket->open();
+    return socket;
+  };
+
+  const bool restart = m_oscServer != nullptr;
+  try
+  {
+    m_oscServer = open(m_requested_osc_port);
+  }
+  catch(const boost::system::system_error& e)
+  {
+    if(!restart || e.code() != boost::asio::error::address_in_use)
+      throw;
+    m_oscServer = open(0);
+  }
+
   if(auto port = m_oscServer->m_socket.local_endpoint(ec).port(); !ec)
     m_osc_port = port;
-  m_oscServer->receive(
-      [this](const char* data, std::size_t sz) { process_raw_osc_data(data, sz); });
+
+  m_oscGuard = std::make_shared<osc_receive_guard>();
+  m_oscServer->receive([this, socket = m_oscServer, guard = m_oscGuard](
+                           const char* data, std::size_t sz) {
+    ossia::lock_t lock{guard->mutex};
+    if(guard->alive)
+      process_raw_osc_data(data, sz);
+  });
+  m_oscReceiving = true;
+}
+
+void oscquery_mirror_asio_protocol::stop_osc()
+{
+  if(m_oscGuard)
+  {
+    ossia::lock_t lock{m_oscGuard->mutex};
+    m_oscGuard->alive = false;
+  }
+
+  if(m_oscReceiving)
+    m_oscServer->close();
+  m_oscReceiving = false;
 }
 
 void oscquery_mirror_asio_protocol::set_feedback(bool b)

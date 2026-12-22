@@ -9,8 +9,11 @@
 #include <ossia/protocols/oscquery/oscquery_mirror_asio.hpp>
 #include <ossia/protocols/oscquery/oscquery_server_asio.hpp>
 
+#include "BeastServerTestUtils.hpp"
 #include "WebSocketTestPeer.hpp"
 #include "include_catch.hpp"
+
+#include <boost/asio/ip/udp.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -29,6 +32,13 @@ namespace
 std::string url(uint16_t port, std::string_view scheme = "ws")
 {
   return std::string(scheme) + "://127.0.0.1:" + std::to_string(port);
+}
+
+uint16_t free_udp_port()
+{
+  boost::asio::io_context io;
+  boost::asio::ip::udp::socket s{io, {boost::asio::ip::udp::v4(), 0}};
+  return s.local_endpoint().port();
 }
 
 struct oscquery_test_server
@@ -275,4 +285,60 @@ TEST_CASE(
 
   server_ctx->context.stop();
   server_thread.join();
+}
+
+TEST_CASE(
+    "asio mirror: destroyed while its context runs on another thread",
+    "[oscquery][mirror][lifetime]")
+{
+  oscquery_test_server server;
+  auto ctx = std::make_shared<network_context>();
+  beast_test::context_runner runner{ctx};
+
+  std::atomic_bool flooding{true};
+  std::atomic<uint16_t> target{};
+  std::thread flood{[&] {
+    boost::asio::io_context io;
+    boost::asio::ip::udp::socket s{io, {boost::asio::ip::udp::v4(), 0}};
+    const char msg[] = "/f\0\0,f\0\0\0\0\0\0";
+    boost::system::error_code ec;
+    while(flooding)
+      if(auto port = target.load())
+        s.send_to(
+            boost::asio::buffer(msg, sizeof(msg) - 1),
+            {boost::asio::ip::address_v4::loopback(), port}, 0, ec);
+  }};
+
+  for(int i = 0; i < 20; i++)
+  {
+    const auto port = free_udp_port();
+    auto proto = std::make_unique<mirror_protocol>(ctx, url(server.ws_port()), port);
+    auto& p = *proto;
+    generic_device dev{std::move(proto), "mirror"};
+    REQUIRE(p.update(dev.get_root_node()));
+    target = port;
+    std::this_thread::sleep_for(5ms);
+  }
+  flooding = false;
+  flood.join();
+
+  CHECK(runner.responsive());
+  CHECK(runner.escaped == 0);
+}
+
+TEST_CASE(
+    "asio mirror: connect() after stop() with a fixed OSC port", "[oscquery][mirror]")
+{
+  oscquery_test_server server;
+  auto ctx = std::make_shared<network_context>();
+  auto proto
+      = std::make_unique<mirror_protocol>(ctx, url(server.ws_port()), free_udp_port());
+  auto& p = *proto;
+  generic_device dev{std::move(proto), "mirror"};
+  REQUIRE(p.update(dev.get_root_node()));
+
+  p.stop();
+  REQUIRE_NOTHROW(p.connect());
+  REQUIRE(pump_until(ctx->context, [&] { return p.connected(); }));
+  CHECK(p.update(dev.get_root_node()));
 }

@@ -21,6 +21,7 @@ class OSSIA_EXPORT oscquery_mirror_asio_protocol final : public ossia::net::prot
 {
   struct osc_sender_impl;
   struct osc_receiver_impl;
+  struct osc_receive_guard;
   using async_state = oscquery_shared_async_state;
 
 public:
@@ -115,6 +116,7 @@ private:
   void start_http();
   void start_websockets();
   void start_osc();
+  void stop_osc();
 
   void cleanup_connections();
 
@@ -144,7 +146,9 @@ private:
 
   std::vector<std::unique_ptr<osc_sender_impl>> m_oscSenders;
   std::atomic<osc_sender_impl*> m_oscSender{};
-  std::unique_ptr<osc_receiver_impl> m_oscServer;
+  std::shared_ptr<osc_receiver_impl> m_oscServer;
+  std::shared_ptr<osc_receive_guard> m_oscGuard;
+  bool m_oscReceiving{};
 
   std::unique_ptr<ossia::net::websocket_client_interface> m_websocketClient;
   std::shared_ptr<async_state> m_async_state;
@@ -161,6 +165,7 @@ private:
   std::string m_queryPort;
   std::string m_httpHost;
   int m_osc_port{};
+  uint16_t m_requested_osc_port{};
 
   std::unique_ptr<http_async_client_context> m_http;
   mutable ossia::mutex_t m_hostInfoMutex;
