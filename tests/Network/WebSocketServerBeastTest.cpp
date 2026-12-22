@@ -687,7 +687,20 @@ TEST_CASE("ws_server_reads_frames_across_its_read_buffer", "[ws_server][wire]")
 
   std::string reply;
   if(close_code)
+  {
     CHECK(read_until_contains(io, s, reply, close_frame_with(close_code), 20s));
+    std::this_thread::sleep_for(200ms);
+    boost::system::error_code ec;
+    std::array<char, 4096> buf;
+    while(!ec)
+      s.read_some(boost::asio::buffer(buf), ec);
+    UNSCOPED_INFO("after close frame: " << ec.message());
+    CHECK(ec == boost::asio::error::eof);
+    ec = {};
+    boost::asio::write(s, boost::asio::buffer("x", 1), ec);
+    UNSCOPED_INFO("write after close frame: " << ec.message());
+    CHECK(!ec);
+  }
   else if(!pong.empty())
     CHECK(read_until_contains(io, s, reply, pong, 20s));
   CHECK(wait_until([&] {
@@ -1040,4 +1053,54 @@ TEST_CASE("ws_server_threads_flooding_a_stalled_client_drop_it", "[ws_server][li
     s.join();
 
   CHECK(wait_until([&] { return log->closed == 1; }, 10s));
+}
+
+TEST_CASE("ws_server_busy_client_is_not_idle", "[ws_server][limits]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  std::atomic_int handled{}, closed{};
+  websocket_server_beast server{ctx};
+  websocket_server_limits lim;
+  lim.ws_idle_timeout = 1000ms;
+  server.set_limits(lim);
+  server.set_message_handler([&](const ws_connection_handle&, ws_opcode, const std::string&) {
+    handled++;
+    std::this_thread::sleep_for(1ms);
+    return server_reply{};
+  });
+  server.set_close_handler([&](ws_connection_handle) { closed++; });
+  server.listen(0);
+
+  ws_peer peer;
+  REQUIRE(peer.connect(server.local_port()));
+
+  constexpr int per_write = 1500;
+  std::string chunk;
+  for(int i = 0; i < per_write; i++)
+    chunk += client_frame(0x82, std::string(20, 'x'));
+
+  int sent = 0;
+  const auto t0 = std::chrono::steady_clock::now();
+  while(std::chrono::steady_clock::now() - t0 < 3s && closed == 0)
+  {
+    if(sent - handled > per_write * 2 / 3)
+    {
+      std::this_thread::sleep_for(2ms);
+      continue;
+    }
+    const bool written = peer.run_op([&](auto done) {
+      boost::asio::async_write(
+          peer.ws.next_layer(), boost::asio::buffer(chunk),
+          [done](boost::system::error_code ec, std::size_t) { done(ec); });
+    }, 10s);
+    if(!written || peer.error)
+      break;
+    sent += per_write;
+  }
+  INFO("sent " << sent << ", handled " << handled);
+  CHECK(closed == 0);
+
+  CHECK(wait_until([&] { return closed > 0; }, 15s));
+  CHECK(handled == sent);
 }
