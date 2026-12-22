@@ -141,6 +141,35 @@ void scenario::stop_no_longer_running(
       record(*itv, scenario_execution_event::started);
 }
 
+bool scenario::replaced_in_group(const time_interval& itv) const noexcept
+{
+  if(m_mode != scenario_execution_mode::exclusive_groups || itv.exclusive_group < 0)
+    return false;
+
+  const auto date = itv.get_start_event().get_time_sync().get_date();
+  // Of those that start together, playing keeps the first.
+  bool before = true;
+  for(const auto& ptr : m_intervals)
+  {
+    const time_interval& other = *ptr;
+    if(&other == &itv)
+    {
+      before = false;
+      continue;
+    }
+    if(other.exclusive_group != itv.exclusive_group)
+      continue;
+    const auto& start = other.get_start_event();
+    if((uint8_t(start.get_status()) & ~uint8_t(time_event::status::FINISHED))
+       != uint8_t(time_event::status::HAPPENED))
+      continue;
+    const auto other_date = start.get_time_sync().get_date();
+    if(other_date > date || (other_date == date && before))
+      return true;
+  }
+  return false;
+}
+
 void scenario::loop_impl(ossia::time_value offset)
 {
   m_looping = true;
@@ -265,7 +294,7 @@ void scenario::transport_impl(ossia::time_value offset)
     const time_value intervalOffset = offset - start_date;
 
     if(intervalOffset >= Zero && intervalOffset <= cst.get_max_duration()
-       && sev.get_status() == time_event::status::HAPPENED)
+       && sev.get_status() == time_event::status::HAPPENED && !replaced_in_group(cst))
     {
       cst.enter_run();
       cst.transport(intervalOffset);
@@ -390,7 +419,7 @@ void scenario::offset_impl(ossia::time_value offset)
     if(start_date <= offset && offset <= end_date)
     {
       // A currently playing interval
-      if(sev.get_status() == time_event::status::HAPPENED)
+      if(sev.get_status() == time_event::status::HAPPENED && !replaced_in_group(cst))
       {
         cst.enter_run();
         cst.offset(offset - start_date);
