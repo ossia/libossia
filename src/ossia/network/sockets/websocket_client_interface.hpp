@@ -37,6 +37,16 @@ public:
   virtual void connect_and_run(const std::string& uri) = 0;
 
   virtual void stop() = 0;
+
+  /// Like stop(), without waiting for a handler that runs, on this thread or
+  /// another. Returns false if one may still run: the client must then outlive
+  /// it, and a later stop() or the destructor waits for one on another thread.
+  virtual bool stop_without_waiting()
+  {
+    stop();
+    return true;
+  }
+
   virtual bool connected() const = 0;
 
   virtual void send_message(const std::string& request) = 0;

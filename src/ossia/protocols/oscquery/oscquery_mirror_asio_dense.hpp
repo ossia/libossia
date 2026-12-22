@@ -1,18 +1,33 @@
 #pragma once
 
+#include <ossia/detail/mutex.hpp>
 #include <ossia/network/sockets/udp_socket.hpp>
 #include <ossia/protocols/dense/dense_protocol.hpp>
 #include <ossia/protocols/oscquery/oscquery_fwd.hpp>
 
+#include <atomic>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
 #include <span>
 
 namespace ossia::oscquery_asio
 {
 class oscquery_mirror_asio_protocol_dense;
 struct oscquery_dense_shared_async_state
+    : std::enable_shared_from_this<oscquery_dense_shared_async_state>
 {
+  explicit oscquery_dense_shared_async_state(oscquery_mirror_asio_protocol_dense& self)
+      : self{self}
+  {
+  }
+
   oscquery_mirror_asio_protocol_dense& self;
-  bool active = true;
+  std::mutex mutex;
+  std::condition_variable idle;
+  int running{};
+  std::atomic_bool active{true};
+  std::mutex work;
 };
 
 class OSSIA_EXPORT oscquery_mirror_asio_protocol_dense final
@@ -68,15 +83,22 @@ private:
       = ossia::oscquery_asio::http_async_value_answer<async_state>;
   using connection_handler = std::weak_ptr<void>;
 
+  struct retired
+  {
+    std::vector<std::shared_ptr<async_state>> runs;
+    std::vector<std::shared_ptr<osc_receiver_impl>> receivers;
+  };
+
   void init();
 
   void start_http();
-  void start_osc();
+  void start_osc() TS_REQUIRES(m_lifecycleMutex);
 
-  void cleanup_connections();
+  std::shared_ptr<async_state> current_run() const;
+  void release(retired r);
 
   // Input
-  bool on_text_ws_message(connection_handler hdl, const std::string& message);
+  bool on_text_message(async_state& run, const std::string& message);
   bool on_binary_ws_message(connection_handler hdl, const std::string& message);
   bool on_value_http_message(const std::string& address, const std::string& message);
   void on_osc_message(const oscpack::ReceivedMessage& m);
@@ -86,17 +108,15 @@ private:
   void http_send_message(const std::string& str);
   void http_send_message(const rapidjson::StringBuffer& str);
 
-  // ZeroConf
-  bool query_connected();
-  void query_stop();
-
   void on_nodeRenamed(const ossia::net::node_base& n, std::string oldname);
 
   ossia::net::network_context_ptr m_ctx;
 
-  std::unique_ptr<osc_receiver_impl> m_oscServer;
-
-  std::shared_ptr<oscquery_dense_shared_async_state> m_async_state;
+  mutable ossia::mutex_t m_lifecycleMutex;
+  std::shared_ptr<osc_receiver_impl> m_oscServer TS_GUARDED_BY(m_lifecycleMutex);
+  std::shared_ptr<async_state> m_async_state TS_GUARDED_BY(m_lifecycleMutex);
+  retired m_parked TS_GUARDED_BY(m_lifecycleMutex);
+  bool m_stopped TS_GUARDED_BY(m_lifecycleMutex){};
   std::atomic_bool m_hasWS{};
 
   // Listening status of the local software
@@ -109,10 +129,12 @@ private:
   std::string m_queryHost;
   std::string m_queryPort;
   std::string m_httpHost;
-  int m_osc_port{};
+  std::atomic<uint16_t> m_osc_port{};
+  uint16_t m_requested_osc_port{};
 
   std::unique_ptr<http_async_client_context> m_http;
-  ossia::oscquery::host_info m_host_info;
+  mutable ossia::mutex_t m_hostInfoMutex;
+  ossia::oscquery::host_info m_host_info TS_GUARDED_BY(m_hostInfoMutex);
 
   ossia::timer m_timer;
 

@@ -173,10 +173,25 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
 
   void request_stop()
   {
-    stopped = true;
+    if(!stopped.exchange(true))
+      boost::asio::post(strand, [self = shared_from_this()] { self->begin_close(); });
     open = false;
-    boost::asio::post(strand, [self = shared_from_this()] { self->begin_close(); });
     detach();
+  }
+
+  bool request_stop_without_waiting()
+  {
+    if(!stopped.exchange(true))
+      boost::asio::post(strand, [self = shared_from_this()] { self->begin_close(); });
+    open = false;
+    m_detached = true;
+
+    ws_client_message_handler released;
+    std::unique_lock lock{m_owner_mutex, std::try_to_lock};
+    if(!lock)
+      return false;
+    released = detach_locked();
+    return m_callback_depth == 0;
   }
 
   //! Any thread; the frame is masked on the strand
@@ -226,14 +241,26 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
 
   void detach() noexcept
   {
+    m_detached = true;
+    if(m_released)
+      return;
     ws_client_message_handler released;
     std::lock_guard lock{m_owner_mutex};
-    m_owner = nullptr;
-    if(m_callback_depth == 0)
-      released = std::move(m_on_message);
+    released = detach_locked();
   }
 
 private:
+  [[nodiscard]] ws_client_message_handler detach_locked() noexcept
+  {
+    m_owner = nullptr;
+    if(m_callback_depth == 0)
+    {
+      m_released = true;
+      return std::move(m_on_message);
+    }
+    return {};
+  }
+
   void retire_current()
   {
     if(current)
@@ -721,7 +748,7 @@ private:
   {
     ws_client_message_handler released;
     std::lock_guard lock{m_owner_mutex};
-    if(!m_owner)
+    if(!m_owner || m_detached)
       return;
 
     ++m_callback_depth;
@@ -739,8 +766,12 @@ private:
     }
     --m_callback_depth;
 
-    if(m_callback_depth == 0 && !m_owner)
+    if(m_callback_depth == 0 && (!m_owner || m_detached))
+    {
       released = std::move(m_on_message);
+      if(!m_owner)
+        m_released = true;
+    }
   }
 
   static constexpr std::size_t max_kept_capacity = 1024 * 1024;
@@ -753,6 +784,8 @@ private:
   websocket::detail::generator m_mask_generator{websocket::detail::make_prng(true)};
 
   std::recursive_mutex m_owner_mutex;
+  std::atomic_bool m_detached{};
+  std::atomic_bool m_released{};
   websocket_client_beast* m_owner{};
   ws_client_message_handler m_on_message;
   int m_callback_depth{};
@@ -816,6 +849,11 @@ void websocket_client_beast::connect_and_run(const std::string& uri)
 void websocket_client_beast::stop()
 {
   m_session->request_stop();
+}
+
+bool websocket_client_beast::stop_without_waiting()
+{
+  return m_session->request_stop_without_waiting();
 }
 
 bool websocket_client_beast::connected() const

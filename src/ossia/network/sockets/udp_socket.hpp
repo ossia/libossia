@@ -1,5 +1,6 @@
 #pragma once
 #include <ossia/detail/logger.hpp>
+#include <ossia/detail/mutex.hpp>
 #include <ossia/network/sockets/configuration.hpp>
 #include <ossia/network/sockets/writers.hpp>
 
@@ -17,6 +18,12 @@
 #endif
 
 #include <nano_signal_slot.hpp>
+
+#include <condition_variable>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
 
 namespace ossia::net
 {
@@ -182,6 +189,137 @@ public:
   std::string m_multicast_interface;
   alignas(16) char m_data[65535];
   lifetime_token m_lifetime;
+};
+
+//! A UDP receiver whose close() releases the port before it returns, from any
+//! thread, and after which its callback is not running on another thread.
+//! The callback may close it. The pending receive owns the receiver.
+//! close_without_waiting() releases the port and stops the receives without
+//! waiting; wait_idle() then waits for a callback still running.
+class udp_guarded_receiver : public std::enable_shared_from_this<udp_guarded_receiver>
+{
+public:
+  using callback = std::function<void(const char*, std::size_t)>;
+
+  udp_guarded_receiver(
+      const inbound_socket_configuration& conf, boost::asio::io_context& ctx)
+      : m_socket{conf, ctx}
+  {
+  }
+
+  udp_guarded_receiver(const udp_guarded_receiver&) = delete;
+  udp_guarded_receiver& operator=(const udp_guarded_receiver&) = delete;
+
+  void open()
+  {
+    std::lock_guard lock{m_mutex};
+    m_socket.open();
+  }
+
+  uint16_t local_port()
+  {
+    std::lock_guard lock{m_mutex};
+    boost::system::error_code ec;
+    auto ep = m_socket.m_socket.local_endpoint(ec);
+    return ec ? 0 : ep.port();
+  }
+
+  void receive(callback f)
+  {
+    std::lock_guard lock{m_mutex};
+    m_callback = std::move(f);
+    if(m_alive)
+      arm();
+  }
+
+  void close()
+  {
+    close_without_waiting();
+    wait_idle();
+  }
+
+  //! Whether no callback runs on another thread
+  bool close_without_waiting()
+  {
+    std::lock_guard lock{m_mutex};
+    m_alive = false;
+    boost::system::error_code ec;
+    m_socket.m_socket.close(ec);
+    return idle_locked();
+  }
+
+  bool idle()
+  {
+    std::lock_guard lock{m_mutex};
+    return idle_locked();
+  }
+
+  void wait_idle()
+  {
+    std::unique_lock lock{m_mutex};
+    m_idle.wait(lock, [this] { return idle_locked(); });
+  }
+
+private:
+  bool idle_locked() const TS_REQUIRES(m_mutex)
+  {
+    return m_running == 0 || m_runner == std::this_thread::get_id();
+  }
+
+  void arm() TS_REQUIRES(m_mutex)
+  {
+#if !defined(__EMSCRIPTEN__)
+    m_socket.m_socket.async_receive_from(
+        boost::asio::mutable_buffer(m_socket.m_data, std::size(m_socket.m_data)),
+        m_sender, [self = shared_from_this()](boost::system::error_code ec, std::size_t sz) {
+      self->on_receive(ec, sz);
+    });
+#endif
+  }
+
+  void on_receive(boost::system::error_code ec, std::size_t sz)
+  {
+    if(ec == boost::asio::error::operation_aborted
+       || ec == boost::asio::error::bad_descriptor)
+      return;
+
+    std::unique_lock lock{m_mutex};
+    if(!m_alive)
+      return;
+    if(!ec && sz > 0)
+    {
+      ++m_running;
+      m_runner = std::this_thread::get_id();
+      lock.unlock();
+      try
+      {
+        m_callback(m_socket.m_data, sz);
+      }
+      catch(const std::exception& e)
+      {
+        ossia::logger().error("[udp_socket::receive]: {}", e.what());
+      }
+      catch(...)
+      {
+        ossia::logger().error("[udp_socket::receive]: unknown error");
+      }
+      lock.lock();
+      --m_running;
+      m_idle.notify_all();
+      if(!m_alive)
+        return;
+    }
+    arm();
+  }
+
+  std::mutex m_mutex;
+  std::condition_variable m_idle;
+  udp_receive_socket m_socket;
+  boost::asio::ip::udp::endpoint m_sender;
+  callback m_callback;
+  bool m_alive TS_GUARDED_BY(m_mutex){true};
+  int m_running TS_GUARDED_BY(m_mutex){};
+  std::thread::id m_runner TS_GUARDED_BY(m_mutex){};
 };
 
 class udp_send_socket

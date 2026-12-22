@@ -7,6 +7,7 @@
 #include <ossia/network/oscquery/oscquery_mirror.hpp>
 #include <ossia/protocols/oscquery/oscquery_client_asio.hpp>
 #include <ossia/protocols/oscquery/oscquery_mirror_asio.hpp>
+#include <ossia/protocols/oscquery/oscquery_mirror_asio_dense.hpp>
 #include <ossia/protocols/oscquery/oscquery_server_asio.hpp>
 
 #include "BeastServerTestUtils.hpp"
@@ -15,10 +16,15 @@
 
 #include <boost/asio/ip/udp.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstring>
+#include <future>
 #include <memory>
+#include <mutex>
 #include <thread>
+#include <vector>
 
 using namespace std::chrono_literals;
 using namespace ossia::net;
@@ -341,4 +347,624 @@ TEST_CASE(
   REQUIRE_NOTHROW(p.connect());
   REQUIRE(pump_until(ctx->context, [&] { return p.connected(); }));
   CHECK(p.update(dev.get_root_node()));
+}
+
+namespace
+{
+bool udp_port_bound(uint16_t port)
+{
+  boost::asio::io_context io;
+  boost::asio::ip::udp::socket s{io};
+  s.open(boost::asio::ip::udp::v4());
+  boost::system::error_code ec;
+  s.bind({boost::asio::ip::udp::v4(), port}, ec);
+  return bool(ec);
+}
+
+void send_osc_float(uint16_t port, float value = 1.f)
+{
+  std::string msg("/f\0\0,f\0\0", 8);
+  uint32_t bits;
+  std::memcpy(&bits, &value, 4);
+  for(int shift = 24; shift >= 0; shift -= 8)
+    msg += char((bits >> shift) & 0xFF);
+  boost::asio::io_context io;
+  boost::asio::ip::udp::socket s{io, {boost::asio::ip::udp::v4(), 0}};
+  s.send_to(
+      boost::asio::buffer(msg), {boost::asio::ip::address_v4::loopback(), port});
+}
+
+void from_value_callback(std::function<void(mirror_protocol&)> action)
+{
+  oscquery_test_server server;
+  auto ctx = std::make_shared<network_context>();
+  beast_test::context_runner runner{ctx};
+  const auto port = free_udp_port();
+  auto proto = std::make_unique<mirror_protocol>(ctx, url(server.ws_port()), port);
+  auto& p = *proto;
+  generic_device dev{std::move(proto), "mirror"};
+  REQUIRE(p.update(dev.get_root_node()));
+  auto node = find_node(dev.get_root_node(), "/f");
+  REQUIRE(node);
+
+  std::atomic_int entered{}, returned{};
+  node->get_parameter()->add_callback([&](const ossia::value&) {
+    if(entered++ == 0)
+    {
+      action(p);
+      returned++;
+    }
+  });
+  send_osc_float(port);
+
+  const bool done = beast_test::wait_until([&] { return returned > 0; }, 5s);
+  CHECK(entered > 0);
+  CHECK(done);
+  CHECK(runner.responsive(2s));
+  if(!done)
+  {
+    std::fprintf(stderr, "the network thread is blocked in the value callback\n");
+    std::_Exit(1);
+  }
+}
+}
+
+TEST_CASE("asio mirror: a value callback can stop it", "[oscquery][mirror][lifetime]")
+{
+  from_value_callback([](mirror_protocol& p) { p.stop(); });
+}
+
+TEST_CASE("asio mirror: a value callback can reconnect it", "[oscquery][mirror][lifetime]")
+{
+  from_value_callback([](mirror_protocol& p) { p.connect(); });
+}
+
+TEST_CASE(
+    "asio mirror: a fixed OSC port is free once the mirror is destroyed",
+    "[oscquery][mirror][lifetime]")
+{
+  oscquery_test_server server;
+  const auto port = free_udp_port();
+
+  SECTION("context running on another thread")
+  {
+    auto ctx = std::make_shared<network_context>();
+    beast_test::context_runner runner{ctx};
+    for(int i = 0; i < 30; i++)
+    {
+      INFO(i);
+      std::unique_ptr<generic_device> dev;
+      REQUIRE_NOTHROW(
+          dev = std::make_unique<generic_device>(
+              std::make_unique<mirror_protocol>(ctx, url(server.ws_port()), port),
+              "mirror"));
+      std::this_thread::sleep_for(10ms);
+      dev.reset();
+      CHECK_FALSE(udp_port_bound(port));
+    }
+    CHECK(runner.responsive());
+    CHECK(runner.escaped == 0);
+  }
+
+  SECTION("context not run between the mirrors")
+  {
+    auto ctx = std::make_shared<network_context>();
+    for(int i = 0; i < 5; i++)
+    {
+      INFO(i);
+      std::unique_ptr<generic_device> dev;
+      REQUIRE_NOTHROW(
+          dev = std::make_unique<generic_device>(
+              std::make_unique<mirror_protocol>(ctx, url(server.ws_port()), port),
+              "mirror"));
+      dev.reset();
+      CHECK_FALSE(udp_port_bound(port));
+    }
+  }
+}
+
+TEST_CASE(
+    "asio mirror: connect() keeps receiving on its fixed OSC port",
+    "[oscquery][mirror][lifetime]")
+{
+  oscquery_test_server server;
+  auto ctx = std::make_shared<network_context>();
+  beast_test::context_runner runner{ctx};
+  const auto port = free_udp_port();
+  auto proto = std::make_unique<mirror_protocol>(ctx, url(server.ws_port()), port);
+  auto& p = *proto;
+  generic_device dev{std::move(proto), "mirror"};
+  REQUIRE(p.update(dev.get_root_node()));
+  auto param = find_node(dev.get_root_node(), "/f")->get_parameter();
+
+  for(int i = 0; i < 20; i++)
+  {
+    INFO(i);
+    std::promise<void> busy;
+    if(i % 2)
+      boost::asio::post(
+          ctx->context, [f = busy.get_future().share()] { f.wait_for(2s); });
+    REQUIRE_NOTHROW(p.connect());
+    busy.set_value();
+    CHECK(runner.responsive());
+    CHECK(udp_port_bound(port));
+
+    const float v = i + 1;
+    const bool received = beast_test::wait_until([&] {
+      send_osc_float(port, v);
+      return param->value() == ossia::value{v};
+    }, 2s);
+    CHECK(received);
+  }
+  CHECK(runner.escaped == 0);
+}
+
+TEST_CASE(
+    "asio mirror: destroyed while several threads run its context",
+    "[oscquery][mirror][lifetime]")
+{
+  oscquery_test_server server;
+  auto ctx = std::make_shared<network_context>();
+  beast_test::context_runner runner{ctx};
+  std::vector<std::thread> more;
+  std::atomic_int escaped{};
+  for(int i = 0; i < 3; i++)
+    more.emplace_back([&] {
+      for(;;)
+      {
+        try
+        {
+          ctx->context.run();
+          return;
+        }
+        catch(...)
+        {
+          escaped++;
+        }
+      }
+    });
+
+  std::atomic_bool flooding{true};
+  std::atomic<uint16_t> target{};
+  std::thread flood{[&] {
+    boost::asio::io_context io;
+    boost::asio::ip::udp::socket s{io, {boost::asio::ip::udp::v4(), 0}};
+    const char msg[] = "/f\0\0,f\0\0\0\0\0\0";
+    boost::system::error_code ec;
+    while(flooding)
+      if(auto port = target.load())
+        s.send_to(
+            boost::asio::buffer(msg, sizeof(msg) - 1),
+            {boost::asio::ip::address_v4::loopback(), port}, 0, ec);
+  }};
+
+  for(int i = 0; i < 100; i++)
+  {
+    const auto port = free_udp_port();
+    generic_device dev{
+        std::make_unique<mirror_protocol>(ctx, url(server.ws_port()), port), "mirror"};
+    target = port;
+    std::this_thread::sleep_for(3ms);
+  }
+  flooding = false;
+  flood.join();
+
+  CHECK(runner.responsive());
+  runner.guard.reset();
+  ctx->context.stop();
+  for(auto& t : more)
+    t.join();
+  CHECK(runner.escaped == 0);
+  CHECK(escaped == 0);
+}
+
+using dense_protocol = ossia::oscquery_asio::oscquery_mirror_asio_protocol_dense;
+
+namespace
+{
+//! Answers every HTTP request with a HOST_INFO whose OSC port is a UDP socket
+//! the test reads, or "/" with namespace_body if there is one
+struct host_info_stub
+{
+  explicit host_info_stub(std::string ns = {})
+      : namespace_body{std::move(ns)}
+  {
+    namespace asio = boost::asio;
+    sink.open(asio::ip::udp::v4());
+    sink.bind({asio::ip::address_v4::loopback(), 0});
+    sink.non_blocking(true);
+    body = R"_({"NAME":"stub","OSC_IP":"127.0.0.1","OSC_TRANSPORT":"UDP","OSC_PORT":)_"
+           + std::to_string(sink.local_endpoint().port()) + R"_(,"EXTENSIONS":{}})_";
+    asio::co_spawn(ioc, accept_loop(), asio::detached);
+    thread = std::thread{[this] { ioc.run(); }};
+  }
+
+  ~host_info_stub()
+  {
+    ioc.stop();
+    thread.join();
+  }
+
+  uint16_t port() const { return acceptor.local_endpoint().port(); }
+
+  int drain()
+  {
+    int n = 0;
+    char buf[65536];
+    boost::system::error_code ec;
+    while(sink.receive(boost::asio::buffer(buf), 0, ec) > 0 || !ec)
+      n++;
+    return n;
+  }
+
+  boost::asio::awaitable<void> accept_loop()
+  {
+    namespace asio = boost::asio;
+    for(;;)
+    {
+      auto [ec, sock] = co_await acceptor.async_accept(asio::as_tuple(asio::use_awaitable));
+      if(ec)
+        co_return;
+      asio::co_spawn(ioc, serve(std::move(sock)), asio::detached);
+    }
+  }
+
+  boost::asio::awaitable<void> serve(boost::asio::ip::tcp::socket sock)
+  {
+    namespace asio = boost::asio;
+    namespace http = boost::beast::http;
+    boost::beast::flat_buffer buf;
+    for(;;)
+    {
+      http::request<http::string_body> req;
+      auto [ec, n] = co_await http::async_read(sock, buf, req, asio::as_tuple(asio::use_awaitable));
+      if(ec)
+        co_return;
+      http::response<http::string_body> res{http::status::ok, req.version()};
+      res.set(http::field::content_type, "application/json");
+      res.body() = req.target() == "/" && !namespace_body.empty() ? namespace_body : body;
+      res.keep_alive(req.keep_alive());
+      res.prepare_payload();
+      auto [wec, wn] = co_await http::async_write(sock, res, asio::as_tuple(asio::use_awaitable));
+      if(wec || !res.keep_alive())
+        co_return;
+    }
+  }
+
+  boost::asio::io_context ioc;
+  boost::asio::executor_work_guard<boost::asio::io_context::executor_type> work{
+      ioc.get_executor()};
+  boost::asio::ip::tcp::acceptor acceptor{
+      ioc, {boost::asio::ip::address_v4::loopback(), 0}};
+  boost::asio::ip::udp::socket sink{ioc};
+  std::string body;
+  std::string namespace_body;
+  std::thread thread;
+};
+}
+
+TEST_CASE("dense asio mirror: sends nothing once stopped", "[oscquery][mirror][dense]")
+{
+  host_info_stub stub;
+  auto ctx = std::make_shared<network_context>();
+  beast_test::context_runner runner{ctx};
+  auto proto = std::make_unique<dense_protocol>(ctx, url(stub.port()));
+  auto& p = *proto;
+  generic_device dev{std::move(proto), "mirror"};
+
+  REQUIRE(beast_test::wait_until([&] { return stub.drain() > 0; }));
+  p.stop();
+  stub.drain();
+  CHECK_FALSE(beast_test::wait_until([&] { return stub.drain() > 0; }, 300ms));
+
+  p.connect();
+  CHECK(beast_test::wait_until([&] { return stub.drain() > 0; }));
+  CHECK(runner.escaped == 0);
+}
+
+TEST_CASE(
+    "dense asio mirror: destroyed while its context runs", "[oscquery][mirror][dense]")
+{
+  host_info_stub stub;
+  auto ctx = std::make_shared<network_context>();
+  beast_test::context_runner runner{ctx};
+  for(int i = 0; i < 20; i++)
+  {
+    generic_device dev{std::make_unique<dense_protocol>(ctx, url(stub.port())), "mirror"};
+    REQUIRE(beast_test::wait_until([&] { return stub.drain() > 0; }));
+  }
+  CHECK(runner.responsive());
+  CHECK(runner.escaped == 0);
+}
+
+TEST_CASE("dense asio mirror: receives OSC sent over IPv6", "[oscquery][mirror][dense]")
+{
+  oscquery_test_server server;
+  auto ctx = std::make_shared<network_context>();
+  beast_test::context_runner runner{ctx};
+  const auto port = free_udp_port();
+  auto proto = std::make_unique<dense_protocol>(ctx, url(server.ws_port()), port);
+  auto& p = *proto;
+  generic_device dev{std::move(proto), "mirror"};
+  REQUIRE(p.update(dev.get_root_node()));
+  auto node = find_node(dev.get_root_node(), "/f");
+  REQUIRE(node);
+
+  boost::asio::io_context io;
+  boost::asio::ip::udp::socket s{io, {boost::asio::ip::udp::v6(), 0}};
+  const char msg[] = "/f\0\0,f\0\0\x3f\x80\0\0";
+  const bool received = beast_test::wait_until([&] {
+    s.send_to(
+        boost::asio::buffer(msg, sizeof(msg) - 1),
+        {boost::asio::ip::address_v6::loopback(), port});
+    return node->get_parameter()->value() == ossia::value{1.f};
+  }, 2s);
+  CHECK(received);
+}
+
+TEST_CASE(
+    "dense asio mirror: destroyed under a UDP flood while its context runs",
+    "[oscquery][mirror][dense][lifetime]")
+{
+  host_info_stub stub;
+  auto ctx = std::make_shared<network_context>();
+  beast_test::context_runner runner{ctx};
+
+  std::atomic_bool flooding{true};
+  std::atomic<uint16_t> target{};
+  std::thread flood{[&] {
+    boost::asio::io_context io;
+    boost::asio::ip::udp::socket s{io, {boost::asio::ip::udp::v4(), 0}};
+    const char msg[] = "/f\0\0,f\0\0\0\0\0\0";
+    boost::system::error_code ec;
+    while(flooding)
+      if(auto port = target.load())
+        s.send_to(
+            boost::asio::buffer(msg, sizeof(msg) - 1),
+            {boost::asio::ip::address_v4::loopback(), port}, 0, ec);
+  }};
+
+  for(int i = 0; i < 30; i++)
+  {
+    const auto port = free_udp_port();
+    generic_device dev{
+        std::make_unique<dense_protocol>(ctx, url(stub.port()), port), "mirror"};
+    target = port;
+    std::this_thread::sleep_for(5ms);
+  }
+  flooding = false;
+  flood.join();
+
+  CHECK(runner.responsive());
+  CHECK(runner.escaped == 0);
+}
+
+namespace
+{
+struct namespace_reply_fixture
+{
+  namespace_reply_fixture()
+  {
+    for(int i = 0; i < 8; i++)
+      create_node(server.device->get_root_node(), "/n" + std::to_string(i))
+          .create_parameter(ossia::val_type::INT);
+  }
+
+  template <typename Protocol, typename F>
+  Protocol& make_mirror(F& on_created)
+  {
+    auto proto = std::make_unique<Protocol>(ctx, url(server.ws_port(), "http"));
+    auto& p = *proto;
+    dev = std::make_unique<generic_device>(std::move(proto), "mirror");
+    dev->on_node_created.connect<F>(on_created);
+    return p;
+  }
+
+  oscquery_test_server server;
+  std::shared_ptr<network_context> ctx = std::make_shared<network_context>();
+  beast_test::context_runner runner{ctx};
+  beast_test::context_runner second_runner{ctx};
+  std::unique_ptr<generic_device> dev;
+};
+
+template <typename Protocol>
+void stop_during_a_namespace_reply(bool destroy)
+{
+  namespace_reply_fixture f;
+  std::atomic_bool entered{}, stopped{};
+  std::atomic_int after_stop{};
+  auto on_created = [&](node_base&) {
+    if(stopped)
+      after_stop++;
+    else if(!entered.exchange(true))
+      beast_test::wait_until([&] { return stopped.load(); }, 500ms);
+  };
+  auto& p = f.make_mirror<Protocol>(on_created);
+  p.update_async(f.dev->get_root_node());
+  REQUIRE(beast_test::wait_until([&] { return entered.load(); }));
+
+  if(destroy)
+    f.dev.reset();
+  else
+    p.stop();
+  stopped = true;
+
+  CHECK_FALSE(beast_test::wait_until([&] { return after_stop > 0; }, 300ms));
+  CHECK(f.runner.responsive(2s));
+  CHECK(f.runner.escaped + f.second_runner.escaped == 0);
+  f.dev.reset();
+}
+
+template <typename Protocol>
+void from_a_namespace_reply(std::function<void(Protocol&)> action)
+{
+  namespace_reply_fixture f;
+  std::atomic_int entered{}, returned{};
+  Protocol* proto{};
+  auto on_created = [&](node_base&) {
+    if(entered++ == 0)
+    {
+      action(*proto);
+      returned++;
+    }
+  };
+  proto = &f.make_mirror<Protocol>(on_created);
+  proto->update_async(f.dev->get_root_node());
+
+  const bool done = beast_test::wait_until([&] { return returned > 0; }, 5s);
+  CHECK(entered > 0);
+  CHECK(done);
+  if(!done)
+  {
+    std::fprintf(stderr, "the network thread is blocked in the reply's callback\n");
+    std::_Exit(1);
+  }
+  CHECK(f.runner.responsive(2s));
+  CHECK(f.runner.escaped + f.second_runner.escaped == 0);
+  f.dev.reset();
+}
+}
+
+TEST_CASE(
+    "asio mirror: no HTTP reply reaches it once stop() returned",
+    "[oscquery][mirror][lifetime]")
+{
+  stop_during_a_namespace_reply<mirror_protocol>(false);
+}
+
+TEST_CASE(
+    "asio mirror: destroyed while an HTTP reply is being handled",
+    "[oscquery][mirror][lifetime]")
+{
+  stop_during_a_namespace_reply<mirror_protocol>(true);
+}
+
+TEST_CASE(
+    "asio mirror: an HTTP reply's callback can stop or reconnect it",
+    "[oscquery][mirror][lifetime]")
+{
+  SECTION("stop") { from_a_namespace_reply<mirror_protocol>([](auto& p) { p.stop(); }); }
+  SECTION("connect")
+  {
+    from_a_namespace_reply<mirror_protocol>([](auto& p) { p.connect(); });
+  }
+}
+
+TEST_CASE(
+    "dense asio mirror: no HTTP reply reaches it once stop() returned",
+    "[oscquery][mirror][dense][lifetime]")
+{
+  stop_during_a_namespace_reply<dense_protocol>(false);
+}
+
+TEST_CASE(
+    "dense asio mirror: destroyed while an HTTP reply is being handled",
+    "[oscquery][mirror][dense][lifetime]")
+{
+  stop_during_a_namespace_reply<dense_protocol>(true);
+}
+
+TEST_CASE(
+    "dense asio mirror: an HTTP reply's callback can stop or reconnect it",
+    "[oscquery][mirror][dense][lifetime]")
+{
+  SECTION("stop") { from_a_namespace_reply<dense_protocol>([](auto& p) { p.stop(); }); }
+  SECTION("connect")
+  {
+    from_a_namespace_reply<dense_protocol>([](auto& p) { p.connect(); });
+  }
+}
+
+TEST_CASE(
+    "dense asio mirror: its sender waits while an HTTP reply is being handled",
+    "[oscquery][mirror][dense][lifetime]")
+{
+  std::string ns = R"_({"FULL_PATH":"/","CONTENTS":{)_";
+  for(int i = 0; i < 4; i++)
+  {
+    const auto n = std::to_string(i);
+    ns += (i ? "," : "") + ("\"n" + n + R"_(":{"FULL_PATH":"/n)_" + n)
+          + R"_(","TYPE":"f","VALUE":[0.5]})_";
+  }
+  ns += "}}";
+  host_info_stub stub{ns};
+  auto ctx = std::make_shared<network_context>();
+  beast_test::context_runner runner{ctx}, second_runner{ctx};
+
+  std::atomic_int entered{}, sent_during{-1};
+  auto on_created = [&](node_base&) {
+    if(entered++ == 0)
+    {
+      stub.drain();
+      std::this_thread::sleep_for(300ms);
+      sent_during = stub.drain();
+    }
+  };
+  auto proto = std::make_unique<dense_protocol>(ctx, url(stub.port(), "http"));
+  auto& p = *proto;
+  generic_device dev{std::move(proto), "mirror"};
+  REQUIRE(beast_test::wait_until([&] { return stub.drain() > 0; }));
+
+  dev.on_node_created.connect<decltype(on_created)>(on_created);
+  p.update_async(dev.get_root_node());
+  REQUIRE(beast_test::wait_until([&] { return sent_during >= 0; }));
+  CHECK(sent_during == 0);
+  CHECK(beast_test::wait_until([&] { return stub.drain() > 0; }));
+  CHECK(runner.escaped + second_runner.escaped == 0);
+}
+
+TEST_CASE(
+    "asio mirror: values pushed over its WebSocket while it reconnects",
+    "[oscquery][mirror]")
+{
+  oscquery_test_server server;
+  auto ctx = std::make_shared<network_context>();
+  auto proto = std::make_unique<mirror_protocol>(ctx, url(server.ws_port()));
+  auto& p = *proto;
+  generic_device dev{std::move(proto), "mirror"};
+
+  REQUIRE(p.update(dev.get_root_node()));
+  auto* node = find_node(dev.get_root_node(), "/f");
+  REQUIRE(node);
+  node->set(ossia::net::critical_attribute{}, true);
+  auto& param = *node->get_parameter();
+  REQUIRE(pump_until(ctx->context, [&] { return p.connected(); }));
+
+  std::atomic_bool done{false};
+  std::atomic_int pushed{0};
+  std::thread pusher{[&] {
+    float v = 0.f;
+    while(!done)
+    {
+      p.push(param, ossia::value{v += 1.f});
+      pushed++;
+    }
+  }};
+
+  for(int i = 0; i < 20; i++)
+  {
+    p.connect();
+    CHECK(pump_until(ctx->context, [&] { return p.connected(); }));
+  }
+  done = true;
+  pusher.join();
+  CHECK(pushed > 0);
+
+  std::mutex seen_mutex;
+  std::vector<float> seen;
+  server.param->add_callback([&](const ossia::value& v) {
+    std::lock_guard l{seen_mutex};
+    seen.push_back(ossia::convert<float>(v));
+  });
+  for(int i = 0; i < 5; i++)
+  {
+    p.connect();
+    REQUIRE(pump_until(ctx->context, [&] { return p.connected(); }));
+    const float v = -1000.f - float(i);
+    p.push(param, ossia::value{v});
+    CHECK(pump_until(ctx->context, [&] {
+      std::lock_guard l{seen_mutex};
+      return std::find(seen.begin(), seen.end(), v) != seen.end();
+    }));
+  }
 }
