@@ -51,15 +51,18 @@ struct delimiter_framing
         if(!f.validate_stream(ec))
           return;
 
-        if(sz > 0)
-          process_bytes(f, m_readbuf, sz);
+        // The callback may stop or destroy its decoder
+        if(sz > 0 && !process_bytes(f, *receiving, m_readbuf, sz))
+          return;
 
         receive(std::move(f));
       });
     }
 
     template <typename F>
-    void process_bytes(const F& f, const uint8_t* data, std::size_t sz)
+    bool process_bytes(
+        const F& f, const receive_guard::state& receiving, const uint8_t* data,
+        std::size_t sz)
     {
       const uint8_t* ptr = data;
       const uint8_t* end = data + sz;
@@ -82,18 +85,20 @@ struct delimiter_framing
             ptr = run_end;
           }
 
-          if(ptr < end)
-            process_byte(f, *ptr++);
+          if(ptr < end && !process_byte(f, receiving, *ptr++))
+            return false;
         }
         else
         {
-          process_byte(f, *ptr++);
+          if(!process_byte(f, receiving, *ptr++))
+            return false;
         }
       }
+      return true;
     }
 
     template <typename F>
-    void process_byte(const F& f, uint8_t byte)
+    bool process_byte(const F& f, const receive_guard::state& receiving, uint8_t byte)
     {
       switch(m_status)
       {
@@ -111,7 +116,11 @@ struct delimiter_framing
             case End:
               m_status = waiting_start;
               if(m_decoded.size() > 0)
+              {
                 f((const unsigned char*)m_decoded.data(), m_decoded.size());
+                if(!receiving.on)
+                  return false;
+              }
               m_decoded.clear();
               break;
             case Escape:
@@ -132,6 +141,7 @@ struct delimiter_framing
           m_status = reading_data;
           break;
       }
+      return true;
     }
   };
 

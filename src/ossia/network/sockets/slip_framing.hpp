@@ -51,15 +51,18 @@ struct slip_decoder
       if(!f.validate_stream(ec))
         return;
 
-      if(sz > 0)
-        process_bytes(f, m_readbuf, sz);
+      // The callback may stop or destroy its decoder
+      if(sz > 0 && !process_bytes(f, *receiving, m_readbuf, sz))
+        return;
 
       receive(std::move(f));
     });
   }
 
   template <typename F>
-  void process_bytes(const F& f, const uint8_t* data, std::size_t sz)
+  bool process_bytes(
+      const F& f, const receive_guard::state& receiving, const uint8_t* data,
+      std::size_t sz)
   {
     const uint8_t* ptr = data;
     const uint8_t* end = data + sz;
@@ -83,19 +86,22 @@ struct slip_decoder
         }
 
         // Process the special byte if any
-        if(ptr < end)
-          process_byte(f, *ptr++);
+        if(ptr < end && !process_byte(f, receiving, *ptr++))
+          return false;
       }
       else
       {
         // waiting or reading_esc: one byte at a time
-        process_byte(f, *ptr++);
+        if(!process_byte(f, receiving, *ptr++))
+          return false;
       }
     }
+    return true;
   }
 
   template <typename F>
-  void process_byte(const F& f, const uint8_t next_char)
+  bool process_byte(
+      const F& f, const receive_guard::state& receiving, const uint8_t next_char)
   {
     switch(m_status)
     {
@@ -124,6 +130,8 @@ struct slip_decoder
             if(m_decoded.size() > 0)
             {
               f((const unsigned char*)m_decoded.data(), m_decoded.size());
+              if(!receiving.on)
+                return false;
             }
             m_decoded.clear();
             break;
@@ -164,6 +172,7 @@ struct slip_decoder
         break;
       }
     }
+    return true;
   }
 };
 

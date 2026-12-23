@@ -40,15 +40,18 @@ struct cobs_decoder
       if(!f.validate_stream(ec))
         return;
 
-      if(sz > 0)
-        process_bytes(f, m_readbuf, sz);
+      // The callback may stop or destroy its decoder
+      if(sz > 0 && !process_bytes(f, *receiving, m_readbuf, sz))
+        return;
 
       receive(std::move(f));
     });
   }
 
   template <typename F>
-  void process_bytes(const F& f, const uint8_t* data, std::size_t sz)
+  bool process_bytes(
+      const F& f, const receive_guard::state& receiving, const uint8_t* data,
+      std::size_t sz)
   {
     const uint8_t* ptr = data;
     const uint8_t* end = data + sz;
@@ -73,11 +76,16 @@ struct cobs_decoder
         if(!m_encoded.empty())
         {
           if(decode_frame())
+          {
             f((const unsigned char*)m_decoded.data(), m_decoded.size());
+            if(!receiving.on)
+              return false;
+          }
           m_encoded.clear();
         }
       }
     }
+    return true;
   }
 
   bool decode_frame()

@@ -225,6 +225,68 @@ TEST_CASE("test_serial_size_prefix_stopped_hands_nothing", "test_socket_lifetime
   serial_stopped_hands_nothing<ossia::net::size_prefix_framing>(
       std::string("\0\0\0\x01x", 5));
 }
+namespace
+{
+//! A serial_socket destroyed by its callback, with a second frame in the same
+//! read: the decoder hands nothing more on and is not read again.
+template <typename Framing>
+void serial_destroyed_by_its_callback(const std::string& frame)
+{
+  pty_pair pty;
+  if(!pty.valid())
+    SKIP("could not allocate a pseudo-terminal");
+
+  boost::asio::io_context ctx;
+  ossia::net::serial_configuration conf;
+  conf.port = pty.slave;
+  auto sock = std::make_unique<ossia::net::serial_socket<Framing>>(conf, ctx);
+  sock->connect();
+  drain(ctx);
+
+  int received = 0;
+  sock->receive([&](const unsigned char*, std::size_t) {
+    received++;
+    sock.reset();
+  });
+
+  const std::string frames = frame + frame;
+  REQUIRE(::write(pty.master, frames.data(), frames.size()) == ssize_t(frames.size()));
+  for(int i = 0; i < 20 && sock; i++)
+  {
+    ctx.run_for(std::chrono::milliseconds(5));
+    ctx.restart();
+  }
+  drain(ctx);
+  CHECK(received == 1);
+  CHECK(!sock);
+}
+}
+
+TEST_CASE("test_serial_socket_destroyed_by_its_callback", "test_socket_lifetime")
+{
+  serial_destroyed_by_its_callback<ossia::net::no_framing>("x");
+}
+
+TEST_CASE("test_serial_slip_destroyed_by_its_callback", "test_socket_lifetime")
+{
+  serial_destroyed_by_its_callback<ossia::net::slip_framing>("\xC0x\xC0");
+}
+
+TEST_CASE("test_serial_cobs_destroyed_by_its_callback", "test_socket_lifetime")
+{
+  serial_destroyed_by_its_callback<ossia::net::cobs_framing>(std::string("\x02x\0", 3));
+}
+
+TEST_CASE("test_serial_stx_etx_destroyed_by_its_callback", "test_socket_lifetime")
+{
+  serial_destroyed_by_its_callback<ossia::net::stx_etx_framing>("\x02x\x03");
+}
+
+TEST_CASE("test_serial_size_prefix_destroyed_by_its_callback", "test_socket_lifetime")
+{
+  serial_destroyed_by_its_callback<ossia::net::size_prefix_framing>(
+      std::string("\0\0\0\x01x", 5));
+}
 #endif
 
 TEST_CASE("test_udp_receive_socket_destroyed_with_pending_read", "test_socket_lifetime")

@@ -90,13 +90,15 @@ struct line_framing_decoder
 
       // Errors are the stream's business: validate_stream is what turns an EOF
       // into a close notification.
-      read_data(std::move(f), ec, sz);
+      read_data(std::move(f), *receiving, ec, sz);
     });
   }
 
   //! `sz` is the end of the first line, delimiter included.
   template <typename F>
-  void read_data(F&& f, boost::system::error_code ec, std::size_t sz)
+  void read_data(
+      F&& f, const receive_guard::state& receiving, boost::system::error_code ec,
+      std::size_t sz)
   {
     if(!f.validate_stream(ec))
       return;
@@ -106,15 +108,16 @@ struct line_framing_decoder
     if(ec.failed())
       return;
 
-    if(sz > 0)
-      dispatch_lines(f, sz);
+    // The callback may stop or destroy its decoder
+    if(sz > 0 && !dispatch_lines(f, receiving, sz))
+      return;
 
     this->receive(std::move(f));
   }
 
   //! Dispatch every complete line of the read in order, keep the last partial.
   template <typename F>
-  void dispatch_lines(const F& f, std::size_t sz)
+  bool dispatch_lines(const F& f, const receive_guard::state& receiving, std::size_t sz)
   {
     auto& data = *m_data;
     std::size_t consumed = 0;
@@ -132,6 +135,8 @@ struct line_framing_decoder
         catch(...)
         {
         }
+        if(!receiving.on)
+          return false;
       }
       consumed = end;
 
@@ -146,6 +151,7 @@ struct line_framing_decoder
     }
 
     data.erase(data.begin(), data.begin() + consumed);
+    return true;
   }
 };
 
