@@ -300,6 +300,36 @@ TEST_CASE("test_udp_receive_socket_stopped_hands_no_datagram", "test_socket_life
   CHECK(received == 1);
 }
 
+TEST_CASE("test_udp_receive_socket_destroyed_by_its_callback", "test_socket_lifetime")
+{
+  // The callback destroys its own socket: nothing of it is touched afterwards
+  boost::asio::io_context ctx;
+
+  ossia::net::inbound_socket_configuration conf;
+  conf.bind = "127.0.0.1";
+  conf.port = 23452;
+
+  auto sock = std::make_unique<ossia::net::udp_receive_socket>(conf, ctx);
+  sock->open();
+
+  int received = 0;
+  sock->receive([&](const char*, std::size_t) {
+    ++received;
+    sock.reset();
+  });
+
+  boost::asio::ip::udp::socket sender{ctx, boost::asio::ip::udp::v4()};
+  const boost::asio::ip::udp::endpoint to{
+      boost::asio::ip::make_address("127.0.0.1"), conf.port};
+  const char msg[] = "hello";
+  sender.send_to(boost::asio::buffer(msg), to);
+  sender.send_to(boost::asio::buffer(msg), to);
+
+  drain(ctx);
+  CHECK(received == 1);
+  CHECK(!sock);
+}
+
 TEST_CASE("test_tcp_client_destroyed_after_close", "test_socket_lifetime")
 {
   boost::asio::io_context ctx;
@@ -422,5 +452,40 @@ TEST_CASE(
   drain(ctx);
   ::unlink(path.c_str());
   CHECK(received == 1);
+}
+
+TEST_CASE(
+    "test_unix_datagram_socket_destroyed_by_its_callback", "test_socket_lifetime")
+{
+  // The callback destroys its own socket: nothing of it is touched afterwards
+  boost::asio::io_context ctx;
+
+  const std::string path = "/tmp/ossia-socket-lifetime-test-self.dgram";
+  ::unlink(path.c_str());
+
+  ossia::net::fd_configuration conf;
+  conf.fd = path;
+
+  auto sock = std::make_unique<ossia::net::unix_datagram_socket>(conf, ctx);
+  sock->open();
+
+  int received = 0;
+  sock->receive([&](const char*, std::size_t) {
+    ++received;
+    sock.reset();
+  });
+
+  boost::asio::local::datagram_protocol::socket sender{ctx};
+  sender.open();
+  const char msg[] = "hello";
+  sender.send_to(
+      boost::asio::buffer(msg), boost::asio::local::datagram_protocol::endpoint{path});
+  sender.send_to(
+      boost::asio::buffer(msg), boost::asio::local::datagram_protocol::endpoint{path});
+
+  drain(ctx);
+  ::unlink(path.c_str());
+  CHECK(received == 1);
+  CHECK(!sock);
 }
 #endif

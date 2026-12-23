@@ -118,6 +118,8 @@ public:
         {
         }
 
+      if(!receiving->on)
+        return;
       this->receive(f);
         });
   }
