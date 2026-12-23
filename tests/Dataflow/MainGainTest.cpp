@@ -60,6 +60,7 @@ struct Card
     auto st = state();
     proto->setup_buffers(st);
     writes();
+    proto->finish_tick(st);
     proto->apply_main_gain(st);
   }
 };
@@ -106,16 +107,16 @@ TEST_CASE("/out/N scales everything its channel gets, after the sum", "[audio][m
   c.proto->audio_outs[1]->set_value(0.5f);
 
   auto& node = ossia::net::create_node(c.dev.get_root_node(), "/send");
-  auto send = std::make_unique<ossia::mapped_audio_parameter>(
-      true, ossia::audio_mapping{1}, node);
-  auto& mapped = *send;
+  auto send = std::make_unique<ossia::virtual_audio_parameter>(1, node);
+  auto& bus = *send;
+  bus.output_mapping = {1};
   node.set_parameter(std::move(send));
-  mapped.set_value(0.5f);
+  bus.set_value(0.5f);
 
   auto write = [&] {
     c.proto->main_audio_out->push_value(Card::constant(2, 1.));
     c.proto->audio_outs[1]->push_value(Card::constant(1, 1.));
-    mapped.push_value(Card::constant(1, 1.));
+    bus.push_value(Card::constant(1, 1.));
   };
   c.tick(write);
   c.tick(write);
@@ -369,12 +370,6 @@ TEST_CASE("/in/N trims its channel for every reader", "[audio][main][gain]")
       "audio"};
   proto->setup_tree(2, 0);
 
-  auto& node = ossia::net::create_node(dev.get_root_node(), "/mic");
-  auto mic = std::make_unique<ossia::mapped_audio_parameter>(
-      false, ossia::audio_mapping{1, 0, std::numeric_limits<int>::max()}, node);
-  auto& mapped = *mic;
-  node.set_parameter(std::move(mic));
-
   std::array<float, frames> l{}, r{};
   l.fill(1.f);
   r.fill(1.f);
@@ -384,20 +379,14 @@ TEST_CASE("/in/N trims its channel for every reader", "[audio][main][gain]")
       {.inputs = inputs.data(), .outputs = nullptr, .n_in = 2, .n_out = 0,
        .frames = frames});
 
-  proto->audio_ins[1]->set_value(0.5f);
-  mapped.set_value(0.5f);
-
   ossia::audio_vector v;
-  mapped.clone_value(v);
-  REQUIRE(v.size() == 3);
-  CHECK(v[0][0] == Catch::Approx(0.25));
+  proto->main_audio_in->clone_value(v);
+  REQUIRE(v.size() == 2);
+  CHECK(v[0][0] == Catch::Approx(1.));
   CHECK(v[1][0] == Catch::Approx(0.5));
-  CHECK(mapped.read_gain(2) == Catch::Approx(0.5));
 
   proto->main_audio_in->set_value(0.5f);
-  CHECK(mapped.read_gain(0) == Catch::Approx(0.125));
+  CHECK(proto->main_audio_in->read_gain(0) == Catch::Approx(0.5));
+  CHECK(proto->main_audio_in->read_gain(1) == Catch::Approx(0.25));
   CHECK(proto->audio_ins[1]->read_gain(0) == Catch::Approx(0.25));
-
-  mapped.is_output = true;
-  CHECK(mapped.hardware_channel(0) == -1);
 }

@@ -32,6 +32,7 @@ public:
   //! inputs.
   const audio_parameter* upstream{};
 
+  //! The /in/N whose gains also apply to each channel: for /in/main.
   const std::vector<audio_parameter*>* hardware_inputs{};
 
   //! Where gain() is applied, so that it is applied exactly once.
@@ -42,7 +43,6 @@ public:
     external, //!< by whoever owns the buffers, after the sum (/out/main, /out/N, buses)
   } stage{gain_stage::push};
 
-  [[nodiscard]] virtual int hardware_channel(std::size_t chan) const noexcept;
   //! The gain of what the graph reads on a channel, from any thread.
   [[nodiscard]] double read_gain(std::size_t chan) const noexcept;
 
@@ -231,17 +231,5 @@ public:
 private:
   //! Whether the graph wrote to the bus during the current tick.
   bool m_written{};
-};
-
-class OSSIA_EXPORT mapped_audio_parameter final : public audio_parameter
-{
-public:
-  audio_mapping mapping;
-  bool is_output{false};
-  mapped_audio_parameter(bool output, audio_mapping m, ossia::net::node_base& n);
-
-  [[nodiscard]] int hardware_channel(std::size_t chan) const noexcept override;
-
-  virtual ~mapped_audio_parameter();
 };
 }
