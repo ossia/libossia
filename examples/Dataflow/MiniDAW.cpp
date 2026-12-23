@@ -28,6 +28,7 @@ struct tick
   {
     proto.setup_buffers(st);
     (*this)(st.frames, st.seconds);
+    proto.finish_tick(st);
     proto.apply_main_gain(st);
   }
 

@@ -92,6 +92,9 @@ struct OSSIA_EXPORT execution_state : public Nano::Observer
   //! inlets reading them get in this tick. A value is received once: the next
   //! begin_tick() does not give it again.
   void receive_new_values();
+  //! Once the states of a tick have run: what they sent to addresses reaches
+  //! the nodes of that tick.
+  void apply_states();
   //! Changes when the audio devices get or lose buses.
   [[nodiscard]] uint64_t audio_buses_revision() const noexcept;
 

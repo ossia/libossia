@@ -40,7 +40,13 @@ public:
   void reset_main_gain_ramp() noexcept
   {
     m_main_gain_reset.store(true, std::memory_order_relaxed);
+    m_read_gain_reset.store(true, std::memory_order_relaxed);
   }
+
+  //! The gains of what the graph reads during a tick of `frames` frames: called
+  //! before each, and once its states are applied.
+  void update_gains(std::size_t frames) noexcept;
+  void pre_tick(std::size_t frames) override;
 
   bool pull(ossia::net::parameter_base&) override;
   bool push(const ossia::net::parameter_base&, const ossia::value& v) override;
@@ -112,10 +118,20 @@ protected:
 
 private:
   void on_node_renamed(const ossia::net::node_base&, const std::string&) noexcept;
-  template <typename F>
-  void each_output_gain(F f) noexcept;
+  [[nodiscard]] const std::vector<ossia::virtual_audio_parameter*>& buses() const noexcept
+  {
+    return m_deferred ? m_live.virtaudio : virtaudio;
+  }
   void scale_outputs(
       const audio_tick_state& state, std::size_t from, std::size_t count) noexcept;
+  //! f(p, gain) for the card outputs, that apply_main_gain scales, with the gain
+  //! that goes to each.
+  template <typename F>
+  void each_output_gain(F f) noexcept;
+  //! The same for what the graph can read: the inputs and the buses.
+  template <typename F>
+  void each_read_gain(F f) noexcept;
+  void end_part(const audio_tick_state& state, std::size_t count) noexcept;
 
   // What the card gave for the tick, and how much of it is played already.
   audio_tick_state m_tick;
@@ -125,6 +141,8 @@ private:
   // The callback raises it when the driver asks for more than it announced.
   std::atomic<std::size_t> m_max_frames{512};
   std::atomic_bool m_main_gain_reset{true};
+  // For the inputs and the buses.
+  std::atomic_bool m_read_gain_reset{true};
   bool m_deferred{};
 };
 

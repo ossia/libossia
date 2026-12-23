@@ -199,6 +199,16 @@ void execution_state::receive_new_values()
   }
 }
 
+void execution_state::apply_states()
+{
+  receive_new_values();
+#if defined(OSSIA_PROTOCOL_AUDIO)
+  for(auto& dev : m_devices_exec)
+    if(auto audio = dynamic_cast<ossia::audio_protocol*>(&dev->get_protocol()))
+      audio->update_gains(bufferSize);
+#endif
+}
+
 uint64_t execution_state::audio_buses_revision() const noexcept
 {
   uint64_t rev = 0;

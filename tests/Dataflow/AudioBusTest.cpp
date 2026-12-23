@@ -12,6 +12,7 @@
 #include <ossia/dataflow/graph_edge_helpers.hpp>
 #include <ossia/dataflow/graph_node.hpp>
 #include <ossia/dataflow/port.hpp>
+#include <ossia/dataflow/telemetry.hpp>
 #include <ossia/network/base/node_functions.hpp>
 #include <ossia/network/generic/generic_device.hpp>
 
@@ -19,10 +20,13 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <span>
 
 namespace
 {
@@ -218,6 +222,65 @@ TEST_CASE("A bus starts from the card inputs it is mapped to", "[audio][bus]")
   }
 }
 
+TEST_CASE("A tick without frames leaves the gains where they were", "[audio][bus]")
+{
+  Card c;
+  auto& bus = c.bus("/fx", 1);
+  bus.output_mapping = {0};
+  c.tick([&] { bus.push_value(Card::constant(1, 1.)); });
+
+  bus.set_value(0.f);
+  auto st = c.state();
+  st.frames = 0;
+  c.proto->setup_buffers(st);
+  ossia::execution_state exec;
+  exec.register_device(&c.dev);
+  exec.apply_device_changes();
+  exec.bufferSize = 0;
+  exec.begin_tick();
+  c.proto->finish_tick(st);
+  c.proto->apply_main_gain(st);
+
+  ossia::audio_vector read;
+  c.tick([&] {
+    bus.push_value(Card::constant(1, 1.));
+    read = Card::read(bus);
+  });
+  CHECK(read[0][0] == Catch::Approx(1. - 1. / frames));
+  CHECK(c.out_buffers[0][0] == Catch::Approx(1. - 1. / frames));
+  CHECK(c.out_buffers[0][frames - 1] == Catch::Approx(0.).margin(1e-6));
+}
+
+TEST_CASE("A bus ignores a gain that is not a number", "[audio][bus]")
+{
+  Card c;
+  auto& bus = c.bus("/fx", 1);
+  bus.output_mapping = {0};
+  const auto tick = [&] { c.tick([&] { bus.push_value(Card::constant(1, 1.)); }); };
+  bus.set_value(0.5f);
+  tick();
+  bus.set_value(std::numeric_limits<float>::quiet_NaN());
+  tick();
+  CHECK(all(c.out_buffers[0], 0.5f));
+
+  bus.set_value(1.f);
+  tick();
+  CHECK(c.out_buffers[0][0] == Catch::Approx(0.5 + 0.5 / frames));
+  CHECK(c.out_buffers[0][frames - 1] == Catch::Approx(1.));
+}
+
+TEST_CASE("A driver asking for longer ticks than announced", "[audio][bus]")
+{
+  Card c;
+  c.proto->set_max_frames(frames / 2);
+  auto& bus = c.bus("/fx", 1);
+  bus.output_mapping = {0};
+  c.tick([&] { bus.push_value(Card::constant(1, 0.5)); });
+  CHECK(all(c.out_buffers[0], 0.5f));
+  CHECK(c.proto->max_frames() == frames);
+  CHECK(bus.make_channels(1).max_frames == frames);
+}
+
 TEST_CASE("A tick split in two writes each part of a bus at its place", "[audio][bus]")
 {
   Card c;
@@ -346,6 +409,8 @@ TEST_CASE("A node reads the whole of a bus, whatever the order of the nodes", "[
     }
 
     bus.set_value(0.f);
+    e.tick();
+    CHECK(r->seen == Catch::Approx(0.375 * (1. - 1. / frames)));
     e.tick();
     CHECK(r->seen == Catch::Approx(0.));
   }
@@ -539,6 +604,482 @@ TEST_CASE("The values pushed to a bus one after the other are summed", "[audio][
     bus.push_value(Card::constant(1, 0.5));
   });
   CHECK(all(c.out_buffers[0], 0.75f));
+}
+
+namespace
+{
+bool climbs(std::span<const float> s, float from, float to)
+{
+  const float step = (to - from) / float(s.size());
+  for(std::size_t i = 0; i < s.size(); i++)
+    if(s[i] != Catch::Approx(from + step * float(i + 1)))
+      return false;
+  return true;
+}
+}
+
+TEST_CASE("The gain of a bus changes over a tick", "[audio][bus]")
+{
+  Card c;
+  auto& bus = c.bus("/fx", 1);
+  bus.output_mapping = {0};
+  const auto play = [&] { c.tick([&] { bus.push_value(Card::constant(1, 1.)); }); };
+
+  play();
+  CHECK(all(c.out_buffers[0], 1.f));
+  bus.set_value(0.5f);
+
+  SECTION("then holds")
+  {
+    play();
+    CHECK(climbs(c.out_buffers[0], 1.f, 0.5f));
+    play();
+    CHECK(all(c.out_buffers[0], 0.5f));
+  }
+
+  SECTION("over the whole of it when the tick is split")
+  {
+    auto st = c.state();
+    c.proto->setup_buffers(st);
+    bus.push_value(Card::constant(1, 1., frames / 2));
+    c.proto->advance_tick(frames / 2);
+    bus.push_value(Card::constant(1, 1., frames / 2));
+    c.proto->finish_tick(st);
+    c.proto->apply_main_gain(st);
+    const std::span<const float> out{c.out_buffers[0]};
+    CHECK(climbs(out, 1.f, 0.5f));
+  }
+
+  SECTION("over the part it was made in when the graph changes it")
+  {
+    bus.set_value(1.f);
+    auto st = c.state();
+    c.proto->setup_buffers(st);
+    bus.push_value(Card::constant(1, 1., frames / 2));
+    c.proto->advance_tick(frames / 2);
+    bus.set_value(0.5f);
+    bus.push_value(Card::constant(1, 1., frames / 2));
+    c.proto->finish_tick(st);
+    c.proto->apply_main_gain(st);
+    const std::span<const float> out{c.out_buffers[0]};
+    for(float v : out.first(frames / 2))
+      CHECK(v == Catch::Approx(1.));
+    CHECK(climbs(out.last(frames / 2), 1.f, 0.5f));
+  }
+
+  SECTION("directly when playback starts")
+  {
+    c.proto->reset_main_gain_ramp();
+    play();
+    CHECK(all(c.out_buffers[0], 0.5f));
+  }
+}
+
+TEST_CASE("The gains of the card inputs change over a tick", "[audio][bus]")
+{
+  Card c;
+  c.in_buffers[1].fill(1.f);
+  auto& bus = c.bus("/fx", 1);
+  bus.input_mapping = {1};
+  bus.output_mapping = {0};
+
+  ossia::audio_vector read;
+  const auto play = [&] {
+    read.clear();
+    c.tick([&] { c.proto->audio_ins[1]->clone_value(read); });
+  };
+  play();
+  c.proto->audio_ins[1]->set_value(0.5f);
+  c.proto->main_audio_in->set_value(0.5f);
+  play();
+
+  CHECK(climbs(c.out_buffers[0], 1.f, 0.25f));
+  REQUIRE(read.size() == 1);
+  REQUIRE(read[0].size() == frames);
+  for(int f = 0; f < frames; f++)
+    CHECK(read[0][f] == Catch::Approx(1. - 0.75 * (f + 1) / frames));
+
+  play();
+  CHECK(all(c.out_buffers[0], 0.25f));
+}
+
+TEST_CASE("The buffers of a bus are swapped without allocating", "[audio][bus]")
+{
+  const auto [from, to]
+      = GENERATE(std::pair{2, 16}, std::pair{16, 2}, std::pair{2, 4}, std::pair{16, 32});
+  Card card;
+  auto& bus = card.bus("/bus", from);
+  auto next = bus.make_channels(to);
+  const auto* const spans = next.spans.data();
+  const auto* const previous = bus.audio.data();
+  bus.swap_channels(next);
+  // The storage changed hands: nothing was copied to another one.
+  CHECK(bus.audio.data() == spans);
+  CHECK(next.spans.data() == previous);
+  CHECK(bus.audio.size() == std::size_t(to));
+}
+
+TEST_CASE("A bus is silent once nothing writes to it any more", "[audio][bus]")
+{
+  Card card;
+  auto& bus = card.bus("/bus", 2);
+  bus.output_mapping = {0, 1};
+  auto tap = std::make_shared<ossia::telemetry::meter_tap>();
+  bus.meter = tap.get();
+
+  card.tick([&] { bus.push_value(Card::constant(2, 0.5)); });
+  CHECK(all(card.out_buffers[1], 0.5f));
+
+  tap->pending.clear();
+  for(int i = 0; i < 2; i++)
+  {
+    card.tick();
+    CHECK(all(card.out_buffers[0], 0.f));
+    CHECK(all(card.out_buffers[1], 0.f));
+    for(float s : bus.audio[1])
+      CHECK(s == 0.f);
+  }
+  CHECK(tap->pending.channels == 2);
+  CHECK(tap->pending.peak[1] == 0.f);
+  CHECK(tap->pending.frames == 2 * frames);
+  CHECK(tap->pending.channel_frames[1] == 2 * frames);
+
+  // Narrower than before: nothing is left on the other channel.
+  card.tick([&] { bus.push_value(Card::constant(1, 0.25)); });
+  CHECK(all(card.out_buffers[0], 0.25f));
+  CHECK(all(card.out_buffers[1], 0.f));
+  bus.meter = nullptr;
+}
+
+namespace
+{
+//! Without ports, as the states of a scenario: it runs before the others.
+struct State final : ossia::graph_node
+{
+  std::function<void(int64_t)> f;
+  int64_t runs{};
+  std::string label() const noexcept override { return "state"; }
+  void run(const ossia::token_request&, ossia::exec_state_facade) noexcept override
+  {
+    f(runs++);
+  }
+};
+}
+
+TEST_CASE("A state changes the gains of the tick it is in", "[audio][bus]")
+{
+  const bool parallel = GENERATE(false, true);
+  Card c;
+  c.in_buffers[0].fill(0.5f);
+  auto& bus = c.bus("/fx", 1);
+  auto& mic = c.bus("/mic", 1);
+  bus.output_mapping = {1};
+  mic.input_mapping = {0};
+  Engine e{c, parallel};
+  auto w = std::make_shared<Node>(1., 0., nullptr, &bus);
+  auto r = std::make_shared<Node>(0., 0., &bus, nullptr);
+  auto m = std::make_shared<Node>(0., 0., &mic, nullptr);
+  auto s = std::make_shared<State>();
+  s->f = [&](int64_t tick) {
+    if(tick == 0)
+    {
+      bus.set_value(0.f);
+      c.proto->audio_ins[0]->set_value(0.f);
+    }
+  };
+  e.add({r, w, m});
+  e.graph->add_node(s);
+  s->request(ossia::token_request{});
+  e.tick();
+
+  // Muted from the first sample of the playback on
+  CHECK(all(c.out_buffers[1], 0.f));
+  CHECK(r->seen == 0.);
+  CHECK(m->seen == 0.);
+}
+
+TEST_CASE("A gain changed by the graph at a sample applies from it", "[audio][bus]")
+{
+  Card c;
+  c.in_buffers[0].fill(1.f);
+  auto& bus = c.bus("/fx", 1);
+  bus.output_mapping = {1};
+  ossia::execution_state st;
+  st.register_device(&c.dev);
+  st.apply_device_changes();
+  st.bufferSize = 1;
+
+  std::vector<double> read_bus, read_in;
+  const auto play = [&](auto&& gains) {
+    read_bus.clear();
+    read_in.clear();
+    c.tick([&] {
+      for(int i = 0; i < frames; i++)
+      {
+        st.begin_tick();
+        gains(i);
+        st.apply_states();
+        ossia::audio_vector v;
+        const auto sent = Card::constant(1, 1., 1);
+        bus.read_tick(v, &sent, false);
+        read_bus.push_back(v[0][0]);
+        CHECK(v[0].size() == 1);
+        v.clear();
+        c.proto->audio_ins[0]->clone_value(v);
+        CHECK(v[0].size() == 1);
+        read_in.push_back(v[0][0]);
+        bus.push_value(sent);
+        st.commit();
+        st.advance_tick(1);
+      }
+    });
+  };
+  play([](int) { });
+  play([&](int i) {
+    const float g = i == 2 || i == 3 ? 0.f : 1.f;
+    bus.set_value(g);
+    c.proto->audio_ins[0]->set_value(g);
+  });
+  for(int i = 0; i < frames; i++)
+  {
+    INFO(i);
+    const double g = i == 2 || i == 3 ? 0. : 1.;
+    CHECK(c.out_buffers[1][i] == Catch::Approx(g));
+    CHECK(read_bus[i] == Catch::Approx(g));
+    CHECK(read_in[i] == Catch::Approx(g));
+  }
+}
+
+namespace
+{
+//! One callback in ticks of one frame, as the Precise mode runs it.
+void precise(Card& c, ossia::execution_state& st, const std::function<void(int)>& frame)
+{
+  c.tick([&] {
+    for(int i = 0; i < frames; i++)
+    {
+      st.begin_tick();
+      frame(i);
+      st.commit();
+      st.advance_tick(1);
+    }
+  });
+}
+}
+
+TEST_CASE("The buses go through the master in ticks of one frame", "[audio][bus]")
+{
+  Card c;
+  auto& bus = c.bus("/fx", 1);
+  bus.output_mapping = {1};
+  ossia::execution_state st;
+  st.register_device(&c.dev);
+  st.apply_device_changes();
+  st.bufferSize = 1;
+  const auto send = [&](int) { bus.push_value(Card::constant(1, 1., 1)); };
+
+  precise(c, st, send);
+  CHECK(all(c.out_buffers[1], 1.f));
+
+  c.proto->audio_outs[1]->set_value(0.5f);
+  precise(c, st, send);
+  CHECK(climbs(c.out_buffers[1], 1.f, 0.5f));
+
+  c.proto->main_audio_out->set_value(0.f);
+  precise(c, st, send);
+  CHECK(climbs(c.out_buffers[1], 0.5f, 0.f));
+  precise(c, st, send);
+  CHECK(all(c.out_buffers[1], 0.f));
+}
+
+TEST_CASE("A fader moved between two buffers ramps in ticks of one frame", "[audio][bus]")
+{
+  Card c;
+  c.in_buffers[0].fill(1.f);
+  c.in_buffers[1].fill(1.f);
+  auto& bus = c.bus("/fx", 1);
+  bus.output_mapping = {1};
+  auto& mic = c.bus("/mic", 1);
+  mic.input_mapping = {0};
+  mic.output_mapping = {2};
+  ossia::execution_state st;
+  st.register_device(&c.dev);
+  st.apply_device_changes();
+  st.bufferSize = 1;
+
+  std::array<float, frames> read_bus{}, read_in{};
+  const auto play = [&] {
+    precise(c, st, [&](int i) {
+      ossia::audio_vector v;
+      const auto sent = Card::constant(1, 1., 1);
+      bus.read_tick(v, &sent, false);
+      read_bus[i] = v[0][0];
+      v.clear();
+      c.proto->audio_ins[1]->clone_value(v);
+      read_in[i] = v[0][0];
+      bus.push_value(sent);
+    });
+  };
+  play();
+  bus.set_value(0.f);
+  c.proto->audio_ins[0]->set_value(0.f);
+  c.proto->audio_ins[1]->set_value(0.f);
+  play();
+  CHECK(climbs(c.out_buffers[1], 1.f, 0.f));
+  CHECK(climbs(c.out_buffers[2], 1.f, 0.f));
+  CHECK(climbs(read_bus, 1.f, 0.f));
+  CHECK(climbs(read_in, 1.f, 0.f));
+}
+
+TEST_CASE("A mute that goes from a gain of the inputs to another stays silent", "[audio][bus]")
+{
+  Card c;
+  c.in_buffers[0].fill(1.f);
+  auto& mic = c.bus("/mic", 1);
+  mic.input_mapping = {0};
+  mic.output_mapping = {2};
+  ossia::execution_state st;
+  st.register_device(&c.dev);
+  st.apply_device_changes();
+  st.bufferSize = 1;
+  auto& main = *c.proto->main_audio_in;
+  auto& first = *c.proto->audio_ins[0];
+
+  const bool one_part = GENERATE(false, true);
+  float loudest{};
+  const auto listen = [&] {
+    for(const ossia::audio_parameter* p :
+        std::initializer_list<ossia::audio_parameter*>{&main, &first, &mic})
+    {
+      ossia::audio_vector v;
+      p->clone_value(v);
+      for(double s : v[0])
+        loudest = std::max(loudest, float(std::abs(s)));
+    }
+  };
+  const auto play = [&] {
+    if(one_part)
+      c.tick(listen);
+    else
+      precise(c, st, [&](int) { listen(); });
+  };
+  main.set_value(0.f);
+  play();
+  main.set_value(1.f);
+  first.set_value(0.f);
+  loudest = 0.f;
+  play();
+  CHECK(loudest == 0.f);
+  CHECK(all(c.out_buffers[2], 0.f));
+  first.set_value(1.f);
+  play();
+  play();
+  CHECK(loudest == 1.f);
+}
+
+TEST_CASE("An input gain written by the graph reaches its monitoring at once", "[audio][bus]")
+{
+  Card c;
+  c.in_buffers[0].fill(1.f);
+  auto& mic = c.bus("/mic", 1);
+  mic.input_mapping = {0};
+  mic.output_mapping = {1};
+  auto& in = GENERATE(false, true) ? *c.proto->main_audio_in : *c.proto->audio_ins[0];
+  ossia::execution_state st;
+  st.register_device(&c.dev);
+  st.apply_device_changes();
+  const auto write = [&](float v) {
+    ossia::value_port p;
+    p.write_value(v, 0);
+    st.insert(in, p);
+  };
+
+  SECTION("in one buffer")
+  {
+    st.bufferSize = frames;
+    const auto play = [&](bool mute) {
+      c.tick([&] {
+        st.begin_tick();
+        if(mute)
+          write(0.f);
+        st.commit();
+      });
+    };
+    play(false);
+    CHECK(all(c.out_buffers[1], 1.f));
+    play(true);
+    CHECK(climbs(c.out_buffers[1], 1.f, 0.f));
+    play(false);
+    CHECK(all(c.out_buffers[1], 0.f));
+  }
+
+  SECTION("in ticks of one frame")
+  {
+    st.bufferSize = 1;
+    precise(c, st, [](int) { });
+    precise(c, st, [&](int i) { write(i == 2 || i == 3 ? 0.f : 1.f); });
+    for(int i = 0; i < frames; i++)
+      CHECK(c.out_buffers[1][i] == Catch::Approx(i == 2 || i == 3 ? 0. : 1.));
+  }
+}
+
+TEST_CASE("A shorter buffer leaves nothing in the next ones", "[audio][bus]")
+{
+  Card c;
+  c.in_buffers[0].fill(1.f);
+  auto& bus = c.bus("/fx", 1);
+  bus.input_mapping = {0};
+  bus.output_mapping = {1};
+  const auto play = [&](int n, bool write) {
+    auto st = c.state();
+    st.frames = n;
+    c.proto->setup_buffers(st);
+    if(write)
+      bus.push_value(Card::constant(1, 0., n));
+    c.proto->finish_tick(st);
+    c.proto->apply_main_gain(st);
+  };
+  play(frames, false);
+  CHECK(all(c.out_buffers[1], 1.f));
+  c.in_buffers[0].fill(0.f);
+  play(frames / 2, false);
+  play(frames, true);
+  CHECK(all(c.out_buffers[1], 0.f));
+}
+
+TEST_CASE("A node only reads the frames that it runs", "[audio][bus]")
+{
+  Card c;
+  auto& bus = c.bus("/fx", 1);
+  ossia::execution_state st;
+  st.register_device(&c.dev);
+  st.apply_device_changes();
+  st.bufferSize = 1;
+  precise(c, st, [&](int) {
+    bus.push_value(Card::constant(1, 1., 1));
+    CHECK(Card::read(bus)[0].size() == 1);
+  });
+}
+
+TEST_CASE("The gains ramp without any card output", "[audio][bus]")
+{
+  Card c;
+  c.in_buffers[0].fill(1.f);
+  ossia::audio_vector v;
+  const auto play = [&] {
+    v.clear();
+    auto st = c.state();
+    st.n_out = 0;
+    c.proto->setup_buffers(st);
+    c.proto->audio_ins[0]->clone_value(v);
+    c.proto->finish_tick(st);
+  };
+  play();
+  c.proto->audio_ins[0]->set_value(0.f);
+  play();
+  CHECK(v[0][0] == Catch::Approx(1. - 1. / frames));
+  play();
+  CHECK(v[0][0] == Catch::Approx(0.));
 }
 
 TEST_CASE("Two parallel nodes joined by a bus and a delayed cable", "[audio][bus]")
@@ -793,4 +1334,25 @@ TEST_CASE("A bus removed while the audio runs is no longer walked", "[audio][bus
   play(false);
   CHECK(all(c.out_buffers[0], 1.f));
   CHECK(all(c.out_buffers[1], 0.f));
+}
+
+TEST_CASE("A loop does not go on in the next playback", "[audio][bus]")
+{
+  Card c;
+  auto& bus = c.bus("/fx", 1);
+  {
+    Engine e{c};
+    e.add({std::make_shared<Node>(1., 0.5, &bus, &bus)});
+    e.tick();
+    e.tick();
+    CHECK(e.nodes[0]->seen != 0.);
+  }
+  c.proto->reset_main_gain_ramp();
+  Engine e{c};
+  e.add({std::make_shared<Node>(0., 0.5, &bus, &bus)});
+  for(int i = 0; i < 4; i++)
+  {
+    e.tick();
+    CHECK(e.nodes[0]->seen == 0.);
+  }
 }
