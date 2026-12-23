@@ -801,6 +801,7 @@ struct material_component
   } volume{};
 
   float ior{1.5f};
+  float dispersion{0.0f}; // 20 / Abbe number, as KHR_materials_dispersion; 0 = none.
 
   struct {
     float factor{1.0f};
