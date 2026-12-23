@@ -57,6 +57,36 @@ TEST_CASE("test_osc_receiver_port_zero_stops", "test_osc_receiver")
   SUCCEED();
 }
 
+/**
+ * osc::receiver keeps a burst of datagrams that arrived before its thread
+ * read any of them.
+ */
+TEST_CASE("test_osc_receiver_keeps_a_burst_sent_before_it_reads", "test_osc_receiver")
+{
+  constexpr int count = 300;
+  std::atomic_int received{0};
+  osc::receiver r{
+      0, [&](const oscpack::ReceivedMessage& m, const oscpack::IpEndpointName&) {
+    if(std::string_view{m.AddressPattern()} == "/8/21")
+      received++;
+  }};
+  REQUIRE(r.port() != 0);
+  {
+    oscpack::UdpTransmitSocket s{oscpack::IpEndpointName("127.0.0.1", r.port())};
+    // "/8/21" with type tags ",ff" and two floats, as an OSCQuery value.
+    const char message[] = {'/', '8', '/', '2', '1', 0, 0, 0, ',', 'f', 'f', 0,
+                            0,   0,   0,   0,   0x44, 0x7a, 0, 0};
+    for(int i = 0; i < count; i++)
+      s.Send(message, sizeof(message));
+  }
+  r.run();
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while(received < count && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  CHECK(received == count);
+  r.stop();
+}
+
 #if !defined(_WIN32)
 #include <sys/resource.h>
 #include <sys/select.h>
