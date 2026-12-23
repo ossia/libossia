@@ -3,7 +3,9 @@ include(CMakeFindDependencyMacro)
 get_filename_component(OSSIA_CMAKE_DIR "${CMAKE_CURRENT_LIST_FILE}" PATH)
 
 list(APPEND CMAKE_MODULE_PATH "${OSSIA_CMAKE_DIR}")
-find_dependency(Boost 1.83 REQUIRED)
+if(NOT "@OSSIA_MUST_INSTALL_BOOST@")
+  find_dependency(Boost 1.83 REQUIRED)
+endif()
 
 if(@OSSIA_STATIC@)
   if(EXISTS "${OSSIA_CMAKE_DIR}/../re2/re2-exports.cmake")
