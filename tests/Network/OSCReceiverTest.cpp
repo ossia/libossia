@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <string_view>
 #include <thread>
 
@@ -85,6 +86,37 @@ TEST_CASE("test_osc_receiver_keeps_a_burst_sent_before_it_reads", "test_osc_rece
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   CHECK(received == count);
   r.stop();
+}
+
+/**
+ * osc::receiver destroyed by a message it is handling, as osc_protocol::stop()
+ * does when a message stops the device: its thread cannot join itself, and
+ * the handler that is running must outlive the receiver.
+ */
+TEST_CASE("test_osc_receiver_destroyed_by_its_handler", "test_osc_receiver")
+{
+  std::atomic_bool done{false};
+  std::unique_ptr<osc::receiver> r;
+  r = std::make_unique<osc::receiver>(
+      0, [&r, &done](const oscpack::ReceivedMessage&, const oscpack::IpEndpointName&) {
+    if(!r)
+      return;
+    r.reset();
+    done = true;
+  });
+  REQUIRE(r->port() != 0);
+  const auto port = r->port();
+  r->run();
+  {
+    oscpack::UdpTransmitSocket s{oscpack::IpEndpointName("127.0.0.1", port)};
+    const char message[] = {'/', 'p', 'i', 'n', 'g', 0, 0, 0, ',', 0, 0, 0};
+    s.Send(message, sizeof(message));
+    s.Send(message, sizeof(message));
+  }
+  for(int i = 0; i < 400 && !done; i++)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  CHECK(done);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
 }
 
 #if !defined(_WIN32)

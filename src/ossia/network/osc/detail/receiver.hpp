@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <sstream>
+#include <atomic>
 #include <thread>
 
 namespace oscpack
@@ -218,12 +219,15 @@ public:
     if(m_runThread.joinable())
       stop();
 
+    m_started = false;
     m_runThread = ossia::thread([this] {
+      m_runThreadId = std::this_thread::get_id();
       ossia::set_thread_name("ossia osc");
       run_impl();
     });
     while(!m_running)
       std::this_thread::sleep_for(std::chrono::microseconds(1));
+    m_started.store(true, std::memory_order_release);
   }
 
   void run_impl()
@@ -247,6 +251,22 @@ public:
   void stop()
   {
     m_running = false;
+    if(m_runThreadId.load() == std::this_thread::get_id())
+    {
+      // Stopped from a message it is handling: the thread cannot join
+      // itself, and its loop still runs on the socket and the listener.
+      // Waits for run() to be done with this.
+      while(!m_started.load(std::memory_order_acquire))
+        std::this_thread::yield();
+      if(m_socket)
+        m_socket->AsynchronousBreak();
+      if(m_runThread.joinable())
+        m_runThread.detach();
+      (void)m_socket.release();
+      (void)m_impl.release();
+      return;
+    }
+
     if(m_socket)
     {
       if(m_runThread.joinable())
@@ -320,6 +340,8 @@ public:
 private:
   unsigned int m_port = 0;
   std::unique_ptr<oscpack::OscPacketListener> m_impl;
+  std::atomic<std::thread::id> m_runThreadId{};
+  std::atomic_bool m_started{};
   std::unique_ptr<oscpack::ReceiveSocket> m_socket;
 
   ossia::thread m_runThread;
