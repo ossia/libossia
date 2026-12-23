@@ -26,7 +26,7 @@
  */
 namespace ossia::telemetry
 {
-inline constexpr std::size_t max_meter_channels = 128;
+inline constexpr std::size_t max_meter_channels = 1024;
 
 //! Levels accumulated over a span of frames.
 struct OSSIA_EXPORT meter_levels
@@ -50,6 +50,7 @@ struct OSSIA_EXPORT meter_levels
   void accumulate(const float* const* chans, int count, std::size_t frames) noexcept;
   //! Each with its own length.
   void accumulate(std::span<const std::span<const float>> chans) noexcept;
+  void accumulate_silence(std::size_t count, std::size_t frames) noexcept;
 
   [[nodiscard]] bool is_clipped(std::size_t chan) const noexcept
   {
@@ -103,8 +104,8 @@ struct playhead_tap
 
 struct playhead_slot
 {
-  uint32_t generation{};
   int64_t date{};
+  uint32_t generation{};
   bool running{};
 };
 
@@ -130,7 +131,6 @@ struct bench_slot
 
 struct frame
 {
-  uint64_t publish_seq{};
   //! Frames executed since the arena started.
   uint64_t frames{};
   //! Frames the slots cover: since the previous frame that was read.
@@ -204,8 +204,8 @@ public:
   // UI thread //
 
   //! Takes the latest frame, if one was published since the last call.
-  bool consume() noexcept { return m_buffer.consume(m_read); }
-  [[nodiscard]] const frame& latest() const noexcept { return m_read; }
+  bool consume() noexcept { return m_buffer.consume(); }
+  [[nodiscard]] const frame& latest() const noexcept { return m_buffer.read_buffer(); }
 
 private:
   void publish() noexcept;
@@ -246,13 +246,9 @@ private:
   double m_ns_since_publish{};
   uint64_t m_frames{};
   uint64_t m_frames_since_publish{};
-  uint64_t m_seq{};
   int32_t m_sample_rate{};
 
   std::atomic<uint64_t> m_publish_interval{4096};
   ossia::triple_buffer<frame> m_buffer;
-
-  // UI thread only.
-  frame m_read;
 };
 }
