@@ -65,7 +65,33 @@ class ReceiveSocket
     : public detail::UdpListeningReceiveSocket<detail::Implementation>
 {
 public:
-  using UdpListeningReceiveSocket::UdpListeningReceiveSocket;
+  ReceiveSocket(const IpEndpointName& localEndpoint, PacketListener* listener)
+      : UdpListeningReceiveSocket{localEndpoint, listener}
+  {
+    EnlargeReceiveBuffer();
+  }
+
+  void EnlargeReceiveBuffer()
+  {
+    const auto fd = this->impl_.Socket();
+    int current{};
+#if defined(_WIN32)
+    int len = sizeof(current);
+#else
+    socklen_t len = sizeof(current);
+#endif
+    if(getsockopt(fd, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<char*>(&current), &len)
+       != 0)
+      current = 0;
+    for(int size = 4 * 1024 * 1024; size > current && size >= 256 * 1024; size /= 2)
+    {
+      if(setsockopt(
+             fd, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&size),
+             sizeof(size))
+         == 0)
+        return;
+    }
+  }
 
   //! The port the socket is bound to: the one the system picked when it was
   //! bound to port 0.
