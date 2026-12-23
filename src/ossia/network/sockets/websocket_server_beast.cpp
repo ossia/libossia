@@ -4,6 +4,7 @@
 #include <ossia/network/exceptions.hpp>
 #include <ossia/network/sockets/websocket_frame_layer.hpp>
 #include <ossia/network/sockets/websocket_server_beast.hpp>
+#include <ossia/network/sockets/websocket_write_queue.hpp>
 
 #include <boost/asio/any_completion_handler.hpp>
 #include <boost/asio/dispatch.hpp>
@@ -17,6 +18,7 @@
 #include <atomic>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace ossia::net
@@ -183,6 +185,7 @@ public:
       , m_close_timer{m_executor}
       , m_state{std::move(st)}
   {
+    m_frames.reserve(max_frames_per_write);
     boost::system::error_code ec;
     auto& sock = beast::get_lowest_layer(m_ws).socket();
     sock.set_option(tcp::no_delay{true}, ec);
@@ -214,10 +217,18 @@ public:
     if(m_stopped.load(std::memory_order_relaxed))
       return;
 
-    if(!reserve(data.size()))
+    const std::size_t cost = data.size() + detail::ws_send_queue::frame_overhead;
+    if(!reserve(cost))
       return;
 
-    if(enqueue(text, data))
+    if(!enqueue(text, data))
+    {
+      m_queued.fetch_sub(cost, std::memory_order_relaxed);
+      overflow();
+      return;
+    }
+
+    if(!m_flush_scheduled.exchange(true, std::memory_order_seq_cst))
       boost::asio::post(m_executor, [self = shared_from_this()] { self->flush(); });
   }
 
@@ -252,7 +263,7 @@ public:
   const std::shared_ptr<beast_server_state>& state() const noexcept { return m_state; }
 
 private:
-  enum class phase
+  enum class phase : uint8_t
   {
     http,
     upgrading,
@@ -529,17 +540,25 @@ private:
       ossia::logger().error("Error in request");
     }
 
-    if(!reply.data.empty() && reserve(reply.data.size()))
+    const std::size_t cost = reply.data.size() + detail::ws_send_queue::frame_overhead;
+    if(!reply.data.empty() && reserve(cost))
     {
-      enqueue(reply.type != server_reply::data_type::binary, reply.data);
-      flush();
+      if(enqueue(reply.type != server_reply::data_type::binary, reply.data))
+      {
+        flush();
+      }
+      else
+      {
+        m_queued.fetch_sub(cost, std::memory_order_relaxed);
+        overflow();
+      }
     }
 
     if(m_message.capacity() > max_kept_capacity)
       std::string{}.swap(m_message);
   }
 
-  //! Any thread; true if a flush must be posted
+  //! Any thread; false if the queue is full
   bool enqueue(bool text, std::string_view data)
   {
     const std::size_t n = data.size();
@@ -565,11 +584,7 @@ private:
       header_size = 10;
     }
 
-    ossia::lock_t lock{m_pending_mutex};
-    m_pending.append(header, header_size);
-    m_pending.append(data);
-    m_pending_payload += n;
-    return !std::exchange(m_flush_scheduled, true);
+    return m_queue.push({header, header_size}, data);
   }
 
   void flush()
@@ -580,26 +595,24 @@ private:
     if(!m_out_next.empty())
       m_out.swap(m_out_next);
     m_raw.swap(m_raw_next);
+    m_flush_scheduled.exchange(false, std::memory_order_seq_cst);
+    if(m_phase == phase::open && m_ws.is_open() && !m_write_error)
     {
-      ossia::lock_t lock{m_pending_mutex};
-      m_flush_scheduled = false;
-      if(m_phase == phase::open && m_ws.is_open() && !m_write_error)
+      while(m_frames.size() < max_frames_per_write)
       {
-        if(m_out.empty())
-          m_out.swap(m_pending);
-        else
-          m_out.append(m_pending);
-        m_out_payload = m_pending_payload;
+        auto* f = m_queue.pop();
+        if(!f)
+          break;
+        m_out_payload += f->cost;
+        m_frames.push_back(f);
       }
-      else
-      {
-        m_queued.fetch_sub(m_pending_payload, std::memory_order_relaxed);
-      }
-      m_pending.clear();
-      m_pending_payload = 0;
+    }
+    else
+    {
+      m_queued.fetch_sub(m_queue.drop_all(), std::memory_order_relaxed);
     }
 
-    if(m_out.empty())
+    if(m_out.empty() && m_frames.empty())
     {
       for(auto& op : m_raw)
         complete_raw(std::move(op.handler), {}, 0);
@@ -608,8 +621,9 @@ private:
     }
 
     m_writing = true;
+    detail::ws_gather(m_iov, m_out, m_frames);
     boost::asio::async_write(
-        beast::get_lowest_layer(m_ws), boost::asio::buffer(m_out),
+        beast::get_lowest_layer(m_ws), std::span<const boost::asio::const_buffer>{m_iov},
         write_completion{shared_from_this()});
   }
 
@@ -653,6 +667,9 @@ private:
     m_out.clear();
     if(m_out.capacity() > max_kept_capacity)
       std::string{}.swap(m_out);
+    for(auto* f : m_frames)
+      m_queue.recycle(f);
+    m_frames.clear();
 
     for(auto& op : m_raw)
       complete_raw(std::move(op.handler), ec, ec ? 0 : op.size);
@@ -733,13 +750,8 @@ private:
 
   void drop_pending()
   {
-    ossia::lock_t lock{m_pending_mutex};
-    m_queued.fetch_sub(m_pending_payload, std::memory_order_relaxed);
-    m_pending.clear();
-    m_pending_payload = 0;
-    m_flush_scheduled = false;
-    if(m_pending.capacity() > max_kept_capacity)
-      std::string{}.swap(m_pending);
+    m_queued.fetch_sub(m_queue.drop_all(), std::memory_order_relaxed);
+    m_flush_scheduled.store(false, std::memory_order_seq_cst);
   }
 
   void abort()
@@ -804,12 +816,13 @@ private:
   static constexpr std::size_t max_kept_capacity = 1024 * 1024;
   static constexpr int max_inline_batch = 64;
 
-  ossia::mutex_t m_pending_mutex;
-  std::string m_pending TS_GUARDED_BY(m_pending_mutex);
-  std::size_t m_pending_payload TS_GUARDED_BY(m_pending_mutex){};
-  bool m_flush_scheduled TS_GUARDED_BY(m_pending_mutex){};
+  static constexpr std::size_t max_frames_per_write = 1024;
+
+  detail::ws_send_queue m_queue{256, 1 << 20};
 
   std::string m_out;
+  std::vector<detail::ws_frame*> m_frames;
+  std::vector<boost::asio::const_buffer> m_iov;
   std::size_t m_out_payload{};
   std::vector<raw_write> m_raw;
   std::string m_out_next;
@@ -817,10 +830,11 @@ private:
   beast::error_code m_write_error;
 
   std::atomic_size_t m_queued{};
-  std::atomic_bool m_stopped{};
-  std::atomic_bool m_overflowed{};
   std::chrono::steady_clock::time_point m_beast_read;
   phase m_phase{phase::http};
+  std::atomic_bool m_flush_scheduled{};
+  std::atomic_bool m_stopped{};
+  std::atomic_bool m_overflowed{};
   bool m_writing{};
   bool m_notified_open{};
 };

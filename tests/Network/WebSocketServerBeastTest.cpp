@@ -407,6 +407,80 @@ TEST_CASE("ws_server_outbound_queue_is_bounded", "[ws_server][limits]")
   CHECK(wait_until([&] { return closed == 1; }, 10s));
 }
 
+TEST_CASE("ws_server_small_messages_to_a_client_that_does_not_read", "[ws_server][limits]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto log = std::make_shared<server_log>();
+  std::optional<ws_connection_handle> hdl;
+  std::atomic_int closed{};
+  auto server = make_server(ctx, log);
+  server->set_open_handler([&](ws_connection_handle h) {
+    hdl = h;
+    log->opened++;
+  });
+  server->set_close_handler([&](ws_connection_handle) { closed++; });
+  websocket_server_limits lim;
+  lim.write_queue_max = 4 * 1024 * 1024;
+  lim.close_timeout = 100ms;
+  server->set_limits(lim);
+  server->listen(0);
+
+  ws_peer peer;
+  REQUIRE(peer.connect(server->local_port()));
+  REQUIRE(wait_until([&] { return log->opened == 1; }));
+
+  const std::string small(20, 'x');
+  int sent = 0;
+  for(; sent < 1'000'000 && closed == 0; sent++)
+  {
+    server->send_binary_message(*hdl, small);
+    if(sent % 1000 == 999)
+      std::this_thread::sleep_for(5ms);
+  }
+
+  CHECK(wait_until([&] { return closed == 1; }, 10s));
+  CAPTURE(sent);
+  CHECK(sent < 250000);
+}
+
+TEST_CASE("ws_server_burst_of_small_messages_is_sent", "[ws_server][limits]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  auto log = std::make_shared<server_log>();
+  std::optional<ws_connection_handle> hdl;
+  auto server = make_server(ctx, log);
+  server->set_open_handler([&](ws_connection_handle h) {
+    hdl = h;
+    log->opened++;
+  });
+  server->set_close_handler([&](ws_connection_handle) { log->closed++; });
+  server->listen(0);
+
+  ws_peer peer;
+  REQUIRE(peer.connect(server->local_port()));
+  REQUIRE(wait_until([&] { return log->opened == 1; }));
+
+  constexpr int count = 100000;
+  std::atomic_bool release{false};
+  boost::asio::post(ctx->context, [&] {
+    while(!release)
+      std::this_thread::yield();
+  });
+  for(int i = 0; i < count; i++)
+    server->send_message(*hdl, "message number " + std::to_string(i));
+  release = true;
+
+  for(int i = 0; i < count; i++)
+  {
+    auto r = peer.read();
+    REQUIRE(r);
+    REQUIRE(*r == "message number " + std::to_string(i));
+  }
+  CHECK(log->closed == 0);
+}
+
 TEST_CASE("ws_server_stop_races_clients", "[ws_server][lifetime]")
 {
   for(int round = 0; round < 10; round++)

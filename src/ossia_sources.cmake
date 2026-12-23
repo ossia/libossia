@@ -245,6 +245,7 @@ set(API_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/sockets/websocket_server_beast.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/sockets/websocket_server_interface.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/sockets/websocket_simple_beast.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/sockets/websocket_write_queue.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/sockets/writers.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/value/destination.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/value/detail/value_conversion_impl.hpp"

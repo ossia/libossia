@@ -1,5 +1,6 @@
 #include <ossia/network/sockets/websocket_client_beast.hpp>
 #include <ossia/network/sockets/websocket_frame_layer.hpp>
+#include <ossia/network/sockets/websocket_write_queue.hpp>
 
 #include <ossia/detail/json.hpp>
 #include <ossia/detail/mutex.hpp>
@@ -21,6 +22,7 @@
 #include <functional>
 #include <limits>
 #include <mutex>
+#include <span>
 #include <vector>
 
 namespace ossia::net
@@ -108,6 +110,7 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
         , timer{strand}
         , ws{strand}
     {
+      frames.reserve(max_frames_per_write);
     }
 
     tcp::resolver resolver;
@@ -122,6 +125,9 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
       std::size_t size{};
     };
     std::string out;
+    std::vector<detail::ws_frame*> frames;
+    std::size_t frames_payload{};
+    std::vector<boost::asio::const_buffer> iov;
     std::vector<raw_write> raw;
     std::string out_next;
     std::vector<raw_write> raw_next;
@@ -145,10 +151,10 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
   // Any thread
   std::atomic_bool open{false};
   std::atomic_bool stopped{false};
+  std::atomic_bool prefer_ipv4{false};
   std::atomic<std::chrono::milliseconds::rep> connect_timeout_ms{
       default_connect_timeout.count()};
   std::atomic<std::size_t> read_message_max{default_read_message_max};
-  std::atomic_bool prefer_ipv4{false};
 
   void request_connect(ws_parsed_uri uri, std::string full_uri)
   {
@@ -223,20 +229,35 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
       header_size = 10;
     }
 
-    bool post_flush{};
+    const std::size_t cost = n + detail::ws_send_queue::frame_overhead;
+    const auto before = m_queued.fetch_add(cost, std::memory_order_relaxed);
+    if((before != 0 && before + cost > write_queue_max)
+       || !m_queue.push({header, header_size + 4}, data))
     {
-      ossia::lock_t lock{m_pending_mutex};
-      m_pending.append(header, header_size + 4);
-      m_pending.append(data);
-      post_flush = !std::exchange(m_flush_scheduled, true);
+      m_queued.fetch_sub(cost, std::memory_order_relaxed);
+      overflow();
+      return;
     }
-    if(post_flush)
+    if(!m_flush_scheduled.exchange(true, std::memory_order_seq_cst))
       boost::asio::post(strand, [self = shared_from_this()] {
         if(self->current)
           self->flush(self->current);
         else
           self->drop_pending();
       });
+  }
+
+  void overflow()
+  {
+    if(m_overflowed.exchange(true))
+      return;
+    boost::asio::post(strand, [self = shared_from_this()] {
+      self->m_overflowed = false;
+      if(!self->current || self->state != phase::open)
+        return;
+      ossia::logger().warn("WebSocket: {} does not read: disconnected", self->target);
+      abort_attempt(*self->current);
+    });
   }
 
   void detach() noexcept
@@ -551,25 +572,30 @@ private:
       out.swap(a->out_next);
     a->raw.swap(a->raw_next);
 
-    std::size_t masked_from = out.size();
+    auto& frames = a->frames;
     if(is_current(a))
     {
-      ossia::lock_t lock{m_pending_mutex};
-      m_flush_scheduled = false;
+      m_flush_scheduled.exchange(false, std::memory_order_seq_cst);
       if(may_send(*a))
       {
-        if(out.empty())
-          out.swap(m_pending);
-        else
-          out.append(m_pending);
+        while(frames.size() < max_frames_per_write)
+        {
+          auto* f = m_queue.pop();
+          if(!f)
+            break;
+          a->frames_payload += f->cost;
+          frames.push_back(f);
+        }
       }
-      m_pending.clear();
-      if(m_pending.capacity() > max_kept_capacity)
-        std::string{}.swap(m_pending);
+      else
+      {
+        m_queued.fetch_sub(m_queue.drop_all(), std::memory_order_relaxed);
+      }
     }
-    mask_frames(out, masked_from);
+    for(auto* f : frames)
+      mask_frames(reinterpret_cast<unsigned char*>(f->data.data()), f->data.size());
 
-    if(out.empty())
+    if(out.empty() && frames.empty())
     {
       for(auto& op : a->raw)
         complete_raw(strand, std::move(op.handler), {}, 0);
@@ -580,8 +606,9 @@ private:
     }
 
     a->writing = true;
+    detail::ws_gather(a->iov, out, frames);
     boost::asio::async_write(
-        beast::get_lowest_layer(a->ws), boost::asio::buffer(out),
+        beast::get_lowest_layer(a->ws), std::span<const boost::asio::const_buffer>{a->iov},
         write_completion{shared_from_this(), a});
   }
 
@@ -623,6 +650,10 @@ private:
     a->out.clear();
     if(a->out.capacity() > max_kept_capacity)
       std::string{}.swap(a->out);
+    for(auto* f : a->frames)
+      m_queue.recycle(f);
+    a->frames.clear();
+    m_queued.fetch_sub(std::exchange(a->frames_payload, 0), std::memory_order_relaxed);
 
     for(auto& op : a->raw)
       complete_raw(strand, std::move(op.handler), ec, ec ? 0 : op.size);
@@ -656,10 +687,9 @@ private:
     boost::asio::post(ex, beast::bind_handler(std::move(h), ec, n));
   }
 
-  void mask_frames(std::string& out, std::size_t pos)
+  void mask_frames(unsigned char* p, const std::size_t end)
   {
-    auto* p = reinterpret_cast<unsigned char*>(out.data());
-    const std::size_t end = out.size();
+    std::size_t pos = 0;
     while(pos < end)
     {
       std::size_t header = 2;
@@ -688,11 +718,8 @@ private:
 
   void drop_pending()
   {
-    ossia::lock_t lock{m_pending_mutex};
-    m_pending.clear();
-    m_flush_scheduled = false;
-    if(m_pending.capacity() > max_kept_capacity)
-      std::string{}.swap(m_pending);
+    m_queued.fetch_sub(m_queue.drop_all(), std::memory_order_relaxed);
+    m_flush_scheduled.store(false, std::memory_order_seq_cst);
   }
 
   void begin_close()
@@ -776,9 +803,11 @@ private:
 
   static constexpr std::size_t max_kept_capacity = 1024 * 1024;
 
-  ossia::mutex_t m_pending_mutex;
-  std::string m_pending TS_GUARDED_BY(m_pending_mutex);
-  bool m_flush_scheduled TS_GUARDED_BY(m_pending_mutex){};
+  static constexpr std::size_t max_frames_per_write = 1024;
+  static constexpr std::size_t write_queue_max = 64 * 1024 * 1024;
+
+  detail::ws_send_queue m_queue{256, 1 << 20};
+  std::atomic_size_t m_queued{};
 
   // Strand only
   websocket::detail::generator m_mask_generator{websocket::detail::make_prng(true)};
@@ -786,6 +815,8 @@ private:
   std::recursive_mutex m_owner_mutex;
   std::atomic_bool m_detached{};
   std::atomic_bool m_released{};
+  std::atomic_bool m_flush_scheduled{};
+  std::atomic_bool m_overflowed{};
   websocket_client_beast* m_owner{};
   ws_client_message_handler m_on_message;
   int m_callback_depth{};

@@ -453,6 +453,24 @@ TEST_CASE("ws client: reconnect while a read is pending", "[ws][client][reconnec
   CHECK(c.sig.fail == 0);
 }
 
+TEST_CASE("ws client: a server that does not read is left once 64 MiB wait for it", "[ws][client]")
+{
+  ws_test_peer deaf{ws_test_peer::mode::deaf};
+  boost::asio::io_context ctx;
+  recording_client c{ctx};
+
+  c.client.connect(url(deaf.port()));
+  REQUIRE(pump_until(ctx, [&] { return c.sig.open == 1; }));
+  const std::string chunk(1024 * 1024, 'x');
+  for(int i = 0; i < 80 && c.client.connected(); i++)
+  {
+    c.client.send_binary_message(chunk);
+    pump_for(ctx, 1ms);
+  }
+  CHECK(pump_until(ctx, [&] { return c.sig.close + c.sig.fail >= 1; }));
+  CHECK(!c.client.connected());
+}
+
 TEST_CASE("ws client: reconnect while a write is in flight", "[ws][client][reconnect]")
 {
   ws_test_peer deaf{ws_test_peer::mode::deaf};
