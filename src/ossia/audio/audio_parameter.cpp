@@ -59,20 +59,14 @@ void audio_parameter::clone_value(audio_vector& res_vec) const
   }
 }
 
-int audio_parameter::hardware_channel(std::size_t chan) const noexcept
-{
-  return int(chan);
-}
-
 double audio_parameter::read_gain(std::size_t chan) const noexcept
 {
   double g = stage == gain_stage::pull ? gain() : 1.;
   if(upstream)
     g *= upstream->gain();
   if(hardware_inputs)
-    if(const int c = hardware_channel(chan); ossia::valid_index(c, *hardware_inputs))
-      if(const auto* trim = (*hardware_inputs)[c]; trim && trim != this)
-        g *= trim->gain();
+    if(ossia::valid_index(chan, *hardware_inputs))
+      g *= (*hardware_inputs)[chan]->gain();
   return g;
 }
 
@@ -485,30 +479,6 @@ void virtual_audio_parameter::read_tick(
 }
 
 virtual_audio_parameter::~virtual_audio_parameter()
-{
-  auto& proto
-      = static_cast<ossia::audio_protocol&>(get_node().get_device().get_protocol());
-  proto.unregister_parameter(*this);
-}
-
-mapped_audio_parameter::mapped_audio_parameter(
-    bool output, audio_mapping m, net::node_base& n)
-    : audio_parameter{n}
-    , mapping(std::move(m))
-    , is_output{output}
-{
-  stage = output ? gain_stage::push : gain_stage::pull;
-  audio.resize(mapping.size());
-  auto& proto = static_cast<ossia::audio_protocol&>(n.get_device().get_protocol());
-  proto.register_parameter(*this);
-}
-
-int mapped_audio_parameter::hardware_channel(std::size_t chan) const noexcept
-{
-  return !is_output && chan < mapping.size() ? mapping[chan] : -1;
-}
-
-mapped_audio_parameter::~mapped_audio_parameter()
 {
   auto& proto
       = static_cast<ossia::audio_protocol&>(get_node().get_device().get_protocol());
