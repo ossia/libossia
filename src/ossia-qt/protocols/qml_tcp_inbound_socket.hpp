@@ -25,7 +25,7 @@
 
 namespace ossia::qt
 {
-class OSSIA_EXPORT qml_tcp_connection
+class OSSIA_TEST_EXPORT qml_tcp_connection
     : public QObject
     , public Nano::Observer
 {
@@ -284,7 +284,7 @@ private:
   std::shared_ptr<state> m_state;
 };
 
-class OSSIA_EXPORT qml_tcp_inbound_socket
+class OSSIA_TEST_EXPORT qml_tcp_inbound_socket
     : public QObject
     , public Nano::Observer
 {
