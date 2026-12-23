@@ -27,6 +27,7 @@ if(IOS OR EMSCRIPTEN)
   set(OSSIA_PROTOCOL_WEBSOCKETS FALSE CACHE INTERNAL "")
   set(OSSIA_PROTOCOL_SERIAL FALSE CACHE INTERNAL "")
   set(OSSIA_PROTOCOL_ARTNET FALSE CACHE INTERNAL "")
+  set(OSSIA_ENABLE_LINK FALSE CACHE INTERNAL "")
   set(OSSIA_PROTOCOL_MQTT5 FALSE CACHE INTERNAL "")
   set(OSSIA_PROTOCOL_COAP FALSE CACHE INTERNAL "")
   set(OSSIA_PROTOCOL_MQTT5 FALSE CACHE INTERNAL "")
@@ -52,6 +53,7 @@ endif()
 
 if(NOT OSSIA_DATAFLOW)
   set(OSSIA_EDITOR OFF)
+  set(OSSIA_ENABLE_LINK FALSE)
 endif()
 
 # This one is put first because it is *long* to build
@@ -153,9 +155,40 @@ if(OSSIA_PROTOCOL_WIIMOTE)
   set(OSSIA_PROTOCOLS ${OSSIA_PROTOCOLS} Wiimote)
 endif()
 
+if(OSSIA_ENABLE_LINK)
+  set(_link "${OSSIA_3RDPARTY_FOLDER}/link")
+  if(EXISTS "${_link}/include/ableton/LinkAudio.hpp")
+    target_sources(ossia PRIVATE ${OSSIA_LINK_SRCS} ${OSSIA_LINK_HEADERS})
+
+    set(_link_defs)
+    if(APPLE)
+      list(APPEND _link_defs LINK_PLATFORM_UNIX=1 LINK_PLATFORM_MACOSX=1)
+    elseif(WIN32)
+      list(APPEND _link_defs LINK_PLATFORM_WINDOWS=1 INCL_EXTRA_HTON_FUNCTIONS=1 _WIN32_WINNT=0x0601)
+    else()
+      list(APPEND _link_defs LINK_PLATFORM_UNIX=1 LINK_PLATFORM_LINUX=1)
+      if(NOT ANDROID)
+        target_link_libraries(ossia PRIVATE atomic)
+      endif()
+    endif()
+    set_source_files_properties(${OSSIA_LINK_SRCS} PROPERTIES
+      COMPILE_DEFINITIONS "${_link_defs}"
+      INCLUDE_DIRECTORIES "${_link}/include;${CMAKE_CURRENT_SOURCE_DIR}/ossia/sync/link_asio"
+      SKIP_UNITY_BUILD_INCLUSION ON
+      SKIP_PRECOMPILE_HEADERS ON)
+  else()
+    message(STATUS "ossia: Ableton Link not found in ${_link}, Link disabled")
+    set(OSSIA_ENABLE_LINK FALSE CACHE INTERNAL "" FORCE)
+  endif()
+endif()
+
 if (OSSIA_PROTOCOL_ARTNET)
   target_sources(ossia PRIVATE ${OSSIA_ARTNET_SRCS} ${OSSIA_ARTNET_HEADERS})
   set(OSSIA_PROTOCOLS ${OSSIA_PROTOCOLS} artnet)
+endif()
+
+if(OSSIA_DATAFLOW OR OSSIA_PROTOCOL_MIDI OR OSSIA_ENABLE_LINK OR OSSIA_PROTOCOL_ARTNET)
+  target_sources(ossia PRIVATE ${OSSIA_SYNC_CORE_SRCS})
 endif()
 
 if (OSSIA_PROTOCOL_LIBMAPPER)

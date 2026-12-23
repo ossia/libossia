@@ -133,3 +133,6 @@
 [submodule "3rdparty/hidapi"]
 	path = 3rdparty/hidapi
 	url = https://github.com/libusb/hidapi
+[submodule "3rdparty/link"]
+	path = 3rdparty/link
+	url = https://github.com/Ableton/link.git

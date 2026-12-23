@@ -128,8 +128,14 @@ struct OSSIA_EXPORT execution_state : public Nano::Observer
   double modelToSamplesRatio{1.};
   double samplesToModelRatio{1.};
   int64_t samples_since_start{};
+
+  //! Audio thread: the next buffer_tick starts the score this many frames
+  //! into its buffer; the frames before are left untouched
+  int32_t pending_start_frame{};
   double start_date{}; // in ns, for vst
   double cur_date{};
+  //! steady_clock nanoseconds at this buffer's first frame
+  int64_t host_time_ns{};
 
 #if !defined(OSSIA_TESTING)
 private:

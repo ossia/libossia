@@ -41,6 +41,8 @@ struct OSSIA_EXPORT exec_state_facade
   [[nodiscard]] int64_t samplesSinceStart() const noexcept;
   [[nodiscard]] double startDate() const noexcept;
   [[nodiscard]] double currentDate() const noexcept;
+  //! steady_clock nanoseconds at the buffer's first frame
+  [[nodiscard]] int64_t hostTime() const noexcept;
   [[nodiscard]] ossia::net::node_base* find_node(std::string_view name) const noexcept;
 
   struct sample_timings

@@ -6,6 +6,8 @@
 #include <ossia/protocols/midi/midi_device.hpp>
 #include <ossia/protocols/midi/midi_protocol.hpp>
 
+#include <chrono>
+
 #include <libremidi/backends/alsa_seq/config.hpp>
 #include <libremidi/libremidi.hpp>
 #include <libremidi/message.hpp>
@@ -165,7 +167,10 @@ int64_t midi_protocol::get_timestamp() const noexcept
 
 bool midi_protocol::pull(parameter_base& address)
 {
-  midi_parameter& adrs = dynamic_cast<midi_parameter&>(address);
+  auto p = dynamic_cast<midi_parameter*>(&address);
+  if(!p)
+    return false;
+  midi_parameter& adrs = *p;
   if(m_info.type != midi_info::Type::Input)
     return false;
 
@@ -370,7 +375,10 @@ bool midi_protocol::observe(parameter_base& address, bool enable)
   if(m_info.type != midi_info::Type::Input)
     return false;
 
-  midi_parameter& adrs = dynamic_cast<midi_parameter&>(address);
+  auto p = dynamic_cast<midi_parameter*>(&address);
+  if(!p)
+    return false;
+  midi_parameter& adrs = *p;
   auto& adrinfo = adrs.info();
   switch(adrinfo.type)
   {
@@ -670,6 +678,15 @@ void midi_protocol::midi_callback(libremidi::message&& mess)
     return;
   }
 
+  if(mess.bytes[0] >= 0xF0 && !system_listeners.empty())
+  {
+    const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                         std::chrono::steady_clock::now().time_since_epoch())
+                         .count();
+    system_listeners.dispatch(
+        std::span<const uint8_t>(mess.bytes.data(), mess.bytes.size()), now);
+  }
+
   if(m_registers)
   {
     // System-exclusive arrives as all the SysEx7 packets it is made of.
@@ -905,6 +922,12 @@ void midi_protocol::push_value(const libremidi::message& m)
 {
   if(m_output)
     m_output->send_message(m);
+}
+
+void midi_protocol::push_bytes(std::span<const uint8_t> bytes) noexcept
+{
+  if(m_output)
+    m_output->send_message(bytes);
 }
 
 void midi_protocol::push_value(const libremidi::ump& m)
