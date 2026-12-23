@@ -2,7 +2,9 @@
 #include <ossia/math/safe_math.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <limits>
 
 namespace ossia::telemetry
 {
@@ -68,25 +70,43 @@ template <typename Sample>
 void accumulate_channel(
     meter_levels& m, std::size_t c, const Sample* samples, std::size_t n) noexcept
 {
-  float p = m.peak[c];
-  double s = 0.;
-  bool clip = false;
-  for(std::size_t i = 0; i < n; i++)
+  // Several sums side by side, without a branch: the compiler vectorizes them
+  // whatever the floating-point options. The finite samples are told apart by
+  // their bits, which -ffast-math leaves alone.
+  using bits = std::conditional_t<sizeof(Sample) == 8, uint64_t, uint32_t>;
+  static constexpr bits magnitude = std::numeric_limits<bits>::max() >> 1;
+  static constexpr bits largest
+      = std::bit_cast<bits>(Sample(std::numeric_limits<float>::max()));
+  static constexpr std::size_t lanes = 8;
+
+  float p[lanes]{};
+  double s[lanes]{};
+  uint32_t clip[lanes]{};
+  const auto add = [&](std::size_t l, const Sample& v) {
+    const bool finite = (std::bit_cast<bits>(v) & magnitude) <= largest;
+    const float x = finite ? std::abs(float(v)) : 0.f;
+    p[l] = p[l] > x ? p[l] : x;
+    s[l] += double(x) * x;
+    clip[l] |= uint32_t(!finite) | uint32_t(x >= 1.f);
+  };
+
+  std::size_t i = 0;
+  for(; i + lanes <= n; i += lanes)
+    for(std::size_t l = 0; l < lanes; l++)
+      add(l, samples[i + l]);
+  for(; i < n; i++)
+    add(i % lanes, samples[i]);
+
+  for(std::size_t l = 1; l < lanes; l++)
   {
-    const float x = std::abs(float(samples[i]));
-    if(!ossia::safe_isfinite(x))
-    {
-      clip = true;
-      continue;
-    }
-    p = std::max(p, x);
-    s += double(x) * x;
-    clip |= x >= 1.f;
+    p[0] = std::max(p[0], p[l]);
+    s[0] += s[l];
+    clip[0] |= clip[l];
   }
-  m.peak[c] = p;
-  m.sum_squares[c] += s;
+  m.peak[c] = std::max(m.peak[c], p[0]);
+  m.sum_squares[c] += s[0];
   m.channel_frames[c] += n;
-  if(clip)
+  if(clip[0])
     m.clipped[c / 32] |= 1u << (c % 32);
 }
 }
@@ -127,6 +147,15 @@ void meter_levels::accumulate(
   frames += n;
 }
 
+void meter_levels::accumulate_silence(std::size_t count, std::size_t n) noexcept
+{
+  grow_to(*this, count);
+  for(std::size_t c = 0; c < channels && c < count; c++)
+    channel_frames[c] += n;
+  ticks++;
+  frames += n;
+}
+
 float meter_levels::rms(std::size_t chan) const noexcept
 {
   if(chan >= channels || chan >= max_meter_channels || channel_frames[chan] == 0)
@@ -157,7 +186,6 @@ arena::arena(
     , m_benchDelta(bench_capacity)
     , m_playheadSources(playhead_capacity)
     , m_buffer{make_frame(meter_capacity, bench_capacity, playhead_capacity)}
-    , m_read{make_frame(meter_capacity, bench_capacity, playhead_capacity)}
 {
 }
 
@@ -266,7 +294,6 @@ void arena::stage(bool with_unread) noexcept
     slot.running = src.tap && src.tap->running;
   }
 
-  f.publish_seq = ++m_seq;
   f.frames = m_frames;
   f.window_frames = (with_unread ? m_unreadFrames : 0) + m_frames_since_publish;
   f.window_ns = (with_unread ? m_unread_ns : 0.) + m_ns_since_publish;

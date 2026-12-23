@@ -16,7 +16,6 @@
 
 #include <array>
 #include <atomic>
-#include <limits>
 #include <memory>
 #include <thread>
 
@@ -295,6 +294,13 @@ TEST_CASE("The level holds however long it is not read", "[telemetry]")
     sum->merge(*part);
   }
   CHECK(sum->rms(0) == Catch::Approx(0.5));
+  CHECK(sum->ticks == uint64_t(1) << 40);
+
+  ossia::telemetry::bench_levels time;
+  time.add(1);
+  for(int i = 0; i < 40; i++)
+    time.merge(ossia::telemetry::bench_levels{time});
+  CHECK(time.runs == uint64_t(1) << 40);
 }
 
 TEST_CASE("Time not read yet is folded into the next frame", "[telemetry][bench]")
@@ -429,4 +435,27 @@ TEST_CASE("Nothing is lost while the interface reads as the audio runs", "[telem
   CHECK(ticks == N);
   CHECK(ns == N);
   CHECK(window == N * frames);
+}
+
+TEST_CASE("Every channel of the widest cards is metered", "[telemetry]")
+{
+  constexpr int channels = 1024;
+  constexpr int n = 13;
+  std::vector<std::vector<float>> data(channels, std::vector<float>(n, 0.25f));
+  data[1000][11] = -2.f;
+  ossia::safe_set_nan(data[1023][3]);
+  std::vector<const float*> chans;
+  for(const auto& c : data)
+    chans.push_back(c.data());
+
+  auto levels = std::make_unique<ossia::telemetry::meter_levels>();
+  levels->accumulate(chans.data(), channels, n);
+  CHECK(levels->channels == channels);
+  CHECK(levels->peak[999] == 0.25f);
+  CHECK(levels->rms(999) == Catch::Approx(0.25));
+  CHECK(!levels->is_clipped(999));
+  CHECK(levels->peak[1000] == 2.f);
+  CHECK(levels->is_clipped(1000));
+  CHECK(levels->peak[1023] == 0.25f);
+  CHECK(levels->is_clipped(1023));
 }

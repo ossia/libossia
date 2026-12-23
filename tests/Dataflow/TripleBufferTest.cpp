@@ -119,3 +119,18 @@ TEST_CASE("A value replaces the previous one only if it was not read", "[triple_
   CHECK(!b.publish_if_unread());
   CHECK(!b.consume());
 }
+
+TEST_CASE("The same for a trivially copyable value", "[triple_buffer]")
+{
+  ossia::triple_buffer<int> b{0};
+  b.produce(1);
+  b.write_buffer() = 2;
+  CHECK(b.publish_if_unread());
+  CHECK(b.consume());
+  CHECK(b.read_buffer() == 2);
+
+  b.write_buffer() = 3;
+  CHECK(!b.publish_if_unread());
+  CHECK(!b.consume());
+  CHECK(b.read() == 2);
+}
