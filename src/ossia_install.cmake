@@ -289,19 +289,19 @@ install(DIRECTORY "${OSSIA_3RDPARTY_FOLDER}/weakjack"
         MESSAGE_NEVER
         ${3RDPARTY_INSTALL_PATTERN}
 )
-find_program(BOOST_BCP "bcp")
-if(BOOST_BCP)
-   # install a subset of boost thanks to bcp
-   install(CODE "execute_process(COMMAND bcp --boost=${Boost_INCLUDE_DIR} boost/any.hpp boost/charconv/detail/fast_float/fast_float.hpp boost/container/flat_map.hpp boost/container/flat_set.hpp boost/container/small_vector.hpp boost/container/static_vector.hpp boost/lexical_cast.hpp boost/algorithm/string/replace.hpp boost/endian/conversion.hpp boost/predef.h boost/variant2.hpp ${CMAKE_INSTALL_PREFIX}/include)")
+if(OSSIA_MUST_INSTALL_BOOST)
+  install(DIRECTORY "${OSSIA_3RDPARTY_FOLDER}/${BOOST_VERSION}/boost"
+          DESTINATION include
+          COMPONENT Devel
+          MESSAGE_NEVER
+          ${3RDPARTY_INSTALL_PATTERN}
+  )
 else()
-  if(OSSIA_MUST_INSTALL_BOOST)
-    install(DIRECTORY "${OSSIA_3RDPARTY_FOLDER}/${BOOST_VERSION}/boost"
-            DESTINATION include
-            COMPONENT Devel
-            MESSAGE_NEVER
-            ${3RDPARTY_INSTALL_PATTERN}
-    )
-  endif(OSSIA_MUST_INSTALL_BOOST)
+  find_program(BOOST_BCP "bcp")
+  if(BOOST_BCP)
+     # install a subset of boost thanks to bcp
+     install(CODE "execute_process(COMMAND bcp --boost=${Boost_INCLUDE_DIR} boost/any.hpp boost/charconv/detail/fast_float/fast_float.hpp boost/container/flat_map.hpp boost/container/flat_set.hpp boost/container/small_vector.hpp boost/container/static_vector.hpp boost/lexical_cast.hpp boost/algorithm/string/replace.hpp boost/endian/conversion.hpp boost/predef.h boost/variant2.hpp ${CMAKE_INSTALL_PREFIX}/include)")
+  endif()
 endif()
 endif(NOT OSSIA_CPP_ONLY AND NOT OSSIA_C_ONLY)
 
