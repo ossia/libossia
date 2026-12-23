@@ -91,37 +91,109 @@ bool multiplex_protocol::echo_incoming_message(
 // protocols, or the two threads would wait for each other.
 void multiplex_protocol::stop()
 {
-  std::vector<protocol_base*> protocols;
+  protocol_list stopping;
+  uint64_t clears{};
   {
-    lock_guard guard(m_protocols_mutex);
-    ++m_stopping;
-    protocols.reserve(m_protocols.size());
-    for(auto& proto : m_protocols)
-      protocols.push_back(proto.get());
+    std::lock_guard lifecycle{m_lifecycle_mutex};
+    {
+      lock_guard guard(m_protocols_mutex);
+      stopping.swap(m_protocols);
+    }
+    if(stopping.empty())
+      return;
+    m_stopping++;
+    clears = m_clears;
   }
-  for(auto* proto : protocols)
+
+  for(auto& proto : stopping)
     proto->stop();
 
-  std::vector<std::unique_ptr<protocol_base>> retired;
-  lock_guard guard(m_protocols_mutex);
-  if(--m_stopping == 0)
-    retired.swap(m_retired);
+  // Back where they were, stopped and still exposed until removed, unless
+  // they were removed meanwhile
+  protocol_list removed;
+  {
+    std::lock_guard lifecycle{m_lifecycle_mutex};
+    if(m_clears != clears)
+    {
+      removed.swap(stopping);
+    }
+    else
+    {
+      for(auto it = stopping.begin(); it != stopping.end();)
+      {
+        auto r = ossia::find(m_removed_while_stopping, it->get());
+        if(r != m_removed_while_stopping.end())
+        {
+          m_removed_while_stopping.erase(r);
+          removed.push_back(std::move(*it));
+          it = stopping.erase(it);
+        }
+        else
+        {
+          ++it;
+        }
+      }
+      protocol_list added;
+      {
+        lock_guard guard(m_protocols_mutex);
+        added.swap(m_protocols);
+      }
+      append(m_protocols, stopping);
+      append(m_protocols, added);
+    }
+    if(--m_stopping == 0)
+      m_removed_while_stopping.clear();
+  }
+  // Destroyed here, outside the locks
+}
+
+// Grows the list outside the lock: only the moves happen under it
+void multiplex_protocol::append(protocol_list& list, protocol_list& added)
+{
+  std::size_t size{};
+  {
+    lock_guard guard(m_protocols_mutex);
+    if(list.capacity() >= list.size() + added.size())
+    {
+      for(auto& p : added)
+        list.push_back(std::move(p));
+      added.clear();
+      return;
+    }
+    size = list.size();
+  }
+
+  protocol_list grown;
+  grown.reserve(std::max(2 * size, size + added.size()));
+  {
+    lock_guard guard(m_protocols_mutex);
+    for(auto& p : list)
+      grown.push_back(std::move(p));
+    for(auto& p : added)
+      grown.push_back(std::move(p));
+    list.swap(grown);
+  }
+  added.clear();
 }
 
 void multiplex_protocol::set_device(device_base& dev)
 {
-  m_device = &dev;
-  lock_guard guard(m_protocols_mutex);
-  for(auto& p : m_protocols_to_register)
+  protocol_list pending;
   {
-    p->set_device(*m_device);
+    std::lock_guard lifecycle{m_lifecycle_mutex};
+    m_device = &dev;
+    lock_guard guard(m_protocols_mutex);
+    pending.swap(m_protocols_to_register);
+  }
+  for(auto& p : pending)
+  {
+    p->set_device(dev);
 
     // Expose all the addresses with callbacks
-    observe_rec(*p, m_device->get_root_node());
-
-    m_protocols.push_back(std::move(p));
+    observe_rec(*p, dev.get_root_node());
   }
-  m_protocols_to_register.clear();
+  std::lock_guard lifecycle{m_lifecycle_mutex};
+  append(m_protocols, pending);
 }
 
 void multiplex_protocol::expose_to(std::unique_ptr<protocol_base> p)
@@ -138,58 +210,68 @@ void multiplex_protocol::expose_to(std::unique_ptr<protocol_base> p)
       return;
     }
 
-    lock_guard guard(m_protocols_mutex);
-    if(m_device)
+    protocol_list added;
+    device_base* dev{};
     {
-      p->set_device(*m_device);
-
-      // Expose all the addresses with callbacks
-      observe_rec(*p, m_device->get_root_node());
-
-      m_protocols.push_back(std::move(p));
+      std::lock_guard lifecycle{m_lifecycle_mutex};
+      dev = m_device;
+      if(!dev)
+      {
+        added.push_back(std::move(p));
+        append(m_protocols_to_register, added);
+        return;
+      }
     }
-    else
-    {
-      m_protocols_to_register.push_back(std::move(p));
-    }
+
+    p->set_device(*dev);
+
+    // Expose all the addresses with callbacks
+    observe_rec(*p, dev->get_root_node());
+
+    added.push_back(std::move(p));
+    std::lock_guard lifecycle{m_lifecycle_mutex};
+    append(m_protocols, added);
   }
 }
 
 void multiplex_protocol::stop_expose_to(const protocol_base& p)
 {
-  std::vector<std::unique_ptr<protocol_base>> removed;
-  auto take = [&](auto& protocols) {
-    for(auto it = protocols.begin(); it != protocols.end();)
+  std::unique_ptr<protocol_base> removed[2];
+  {
+    std::lock_guard lifecycle{m_lifecycle_mutex};
     {
-      if(it->get() == &p)
+      lock_guard guard(m_protocols_mutex);
+      int i = 0;
+      for(auto* list : {&m_protocols_to_register, &m_protocols})
       {
-        removed.push_back(std::move(*it));
-        it = protocols.erase(it);
-      }
-      else
-      {
-        ++it;
+        auto it
+            = ossia::find_if(*list, [&](const auto& ptr) { return ptr.get() == &p; });
+        if(it != list->end())
+        {
+          removed[i] = std::move(*it);
+          list->erase(it);
+        }
+        i++;
       }
     }
-  };
-  lock_guard guard(m_protocols_mutex);
-  take(m_protocols_to_register);
-  take(m_protocols);
-  retire(removed);
+    // Being stopped: removed once stopped
+    if(!removed[0] && !removed[1] && m_stopping > 0)
+      m_removed_while_stopping.push_back(&p);
+  }
+  // Destroyed here, outside the locks
 }
 
 void ossia::net::multiplex_protocol::clear()
 {
-  std::vector<std::unique_ptr<protocol_base>> removed;
-  lock_guard guard(m_protocols_mutex);
-  removed.swap(m_protocols);
-  retire(removed);
-}
-
-void multiplex_protocol::retire(std::vector<std::unique_ptr<protocol_base>>& removed)
-{
-  if(m_stopping > 0)
-    for(auto& p : removed)
-      m_retired.push_back(std::move(p));
+  protocol_list removed;
+  {
+    std::lock_guard lifecycle{m_lifecycle_mutex};
+    {
+      lock_guard guard(m_protocols_mutex);
+      removed.swap(m_protocols);
+    }
+    m_clears++;
+  }
+  // Destroyed here, outside the locks
 }
 }
