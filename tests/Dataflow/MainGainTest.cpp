@@ -332,12 +332,11 @@ TEST_CASE("/in/main scales every input read", "[audio][main][gain]")
   l.fill(1.f);
   r.fill(1.f);
   std::array<float*, 2> inputs{l.data(), r.data()};
+  proto->main_audio_in->set_value(0.5f);
+  proto->audio_ins[1]->set_value(0.5f);
   proto->setup_buffers(
       {.inputs = inputs.data(), .outputs = nullptr, .n_in = 2, .n_out = 0,
        .frames = frames});
-
-  proto->main_audio_in->set_value(0.5f);
-  proto->audio_ins[1]->set_value(0.5f);
 
   auto read = [](const ossia::audio_parameter& p) {
     ossia::audio_vector v;
@@ -380,6 +379,7 @@ TEST_CASE("/in/N trims its channel for every reader", "[audio][main][gain]")
   l.fill(1.f);
   r.fill(1.f);
   std::array<float*, 2> inputs{l.data(), r.data()};
+  proto->audio_ins[1]->set_value(0.5f);
   proto->setup_buffers(
       {.inputs = inputs.data(), .outputs = nullptr, .n_in = 2, .n_out = 0,
        .frames = frames});
