@@ -790,6 +790,35 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "ws client: a burst of small messages queued while its strand is busy is sent",
+    "[ws][client][frames][send]")
+{
+  constexpr int count = 100000;
+  scripted_server server{""};
+  asio::io_context ctx;
+  recording_client c{ctx};
+  c.connect(server.port());
+  REQUIRE(pump_until(ctx, [&] { return c.open > 0; }));
+
+  for(int i = 0; i < count; i++)
+    c.client.send_message("message number " + std::to_string(i));
+
+  auto received = [&] { return server.received_count(); };
+  std::thread runner{[&] {
+    pump_while_progress(ctx, [&] { return server.client_gone.load(); }, received);
+  }};
+  wait_for_progress(received, std::size_t(count));
+  c.client.stop();
+  runner.join();
+
+  const auto frames = server.received();
+  CHECK(c.fail == 0);
+  REQUIRE(frames.size() >= std::size_t(count));
+  for(int i = 0; i < count; i++)
+    REQUIRE(frames[i].payload == "message number " + std::to_string(i));
+}
+
+TEST_CASE(
     "ws client: pongs go out between whole frames while messages are sent",
     "[ws][client][frames][send]")
 {
