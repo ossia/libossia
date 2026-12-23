@@ -95,12 +95,14 @@ struct var_size_prefix_framing
         if(!lock)
           return;
 
-        read_data(std::move(f), ec, sz);
+        read_data(std::move(f), *receiving, ec, sz);
       });
     }
 
     template <typename F>
-    void read_data(F&& f, boost::system::error_code ec, std::size_t sz)
+    void read_data(
+        F&& f, const receive_guard::state& receiving, boost::system::error_code ec,
+        std::size_t sz)
     {
       if(!f.validate_stream(ec))
         return;
@@ -116,6 +118,9 @@ struct var_size_prefix_framing
         }
       }
 
+      // The callback may stop or destroy its decoder
+      if(!receiving.on)
+        return;
       this->receive(std::move(f));
     }
   };

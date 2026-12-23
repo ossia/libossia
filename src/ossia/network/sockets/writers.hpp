@@ -48,7 +48,7 @@ private:
  * same lock, so they wait for data being handed on, on another thread, and
  * none is handed on after them; a handler that runs after the reader is gone
  * touches nothing of it. Recursive: what the data is handed to may stop its
- * own reader (the rest of what the same read brought may still be handed on).
+ * own reader: the reader then hands nothing more on, and is not read again.
  * Not to be stopped or destroyed with a lock that what the data is handed to
  * takes.
  *

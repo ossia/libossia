@@ -66,6 +66,9 @@ struct no_framing
           return;
 
         f(m_readbuf, sz);
+        // The callback may stop or destroy its decoder
+        if(!receiving->on)
+          return;
         receive(std::move(f));
       });
     }

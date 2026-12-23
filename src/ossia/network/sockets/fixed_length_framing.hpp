@@ -51,6 +51,9 @@ struct fixed_length_decoder
         }
       }
 
+      // The callback may stop or destroy its decoder
+      if(!receiving->on)
+        return;
       this->receive(std::move(f));
     });
   }
