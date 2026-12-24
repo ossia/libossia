@@ -125,6 +125,23 @@ TEST_CASE("oscquery_asio_server_destroyed_with_ws_client", "[oscquery][lifetime]
   CHECK(log.after_gone == 0);
 }
 
+TEST_CASE("oscquery_asio_server_client_idle_timeout_drops_a_silent_client", "[oscquery][limits]")
+{
+  // The client reads nothing, so it answers no ping
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  signal_log log;
+  const auto ws_port = free_port();
+  auto proto = std::make_unique<asio_server>(ctx, 0, ws_port);
+  proto->set_client_idle_timeout(300ms);
+  connect_signals(*proto, log);
+  generic_device dev{std::move(proto), "dev"};
+
+  ws_peer peer;
+  REQUIRE(peer.connect(ws_port));
+  CHECK(wait_until([&] { return log.count_disconnected() == 1; }, 3s));
+}
+
 TEST_CASE("oscquery_ws_port_in_use_is_reported", "[oscquery][listen]")
 {
   auto ctx = std::make_shared<network_context>();

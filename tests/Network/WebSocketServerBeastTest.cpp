@@ -1208,3 +1208,106 @@ TEST_CASE("ws_server_busy_client_is_not_idle", "[ws_server][limits]")
   CHECK(wait_until([&] { return closed > 0; }, 15s));
   CHECK(handled == sent);
 }
+
+TEST_CASE("ws_server_idle_client_that_answers_pings_is_kept", "[ws_server][limits]")
+{
+  // Nothing comes from the client but the pongs to the server's pings, for
+  // four idle timeouts
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  std::atomic_int closed{};
+  websocket_server_beast server{ctx};
+  websocket_server_limits lim;
+  lim.ws_idle_timeout = 1000ms;
+  server.set_limits(lim);
+  server.set_message_handler(
+      [](const ws_connection_handle&, ws_opcode, const std::string&) {
+    return server_reply{};
+  });
+  server.set_close_handler([&](ws_connection_handle) { closed++; });
+  server.listen(0);
+
+  ws_peer peer;
+  REQUIRE(peer.connect(server.local_port()));
+  boost::beast::flat_buffer buffer;
+  bool read_ended = false;
+  peer.io.restart();
+  peer.ws.async_read(buffer, [&](boost::system::error_code, std::size_t) {
+    read_ended = true;
+  });
+  peer.io.run_for(4000ms);
+  CHECK(!read_ended);
+  CHECK(closed == 0);
+
+  boost::system::error_code ec;
+  boost::beast::get_lowest_layer(peer.ws).close(ec);
+  peer.io.run_for(500ms);
+}
+
+TEST_CASE("ws_server_without_idle_timeout_keeps_a_silent_client", "[ws_server][limits]")
+{
+  CHECK(websocket_server_limits{}.ws_idle_timeout == 300000ms);
+
+  // The client reads nothing, so answers no ping: without a limit it stays
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  std::atomic_int closed{};
+  websocket_server_beast server{ctx};
+  server.set_message_handler(
+      [](const ws_connection_handle&, ws_opcode, const std::string&) {
+    return server_reply{};
+  });
+  server.set_close_handler([&](ws_connection_handle) { closed++; });
+  websocket_server_limits no_limit;
+  no_limit.ws_idle_timeout = 0ms;
+  no_limit.ws_ping_interval = 100ms;
+  server.set_limits(no_limit);
+  server.listen(0);
+  CHECK(server.limits().ws_idle_timeout == 0ms);
+
+  ws_peer peer;
+  REQUIRE(peer.connect(server.local_port()));
+  std::this_thread::sleep_for(1500ms);
+  CHECK(closed == 0);
+}
+
+TEST_CASE("ws_server_without_idle_timeout_pings_and_keeps_its_clients", "[ws_server][limits]")
+{
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  std::atomic_int closed{};
+  websocket_server_beast server{ctx};
+  websocket_server_limits lim;
+  lim.ws_idle_timeout = 0ms;
+  lim.ws_ping_interval = 200ms;
+  server.set_limits(lim);
+  server.set_message_handler(
+      [](const ws_connection_handle&, ws_opcode, const std::string&) {
+    return server_reply{};
+  });
+  server.set_close_handler([&](ws_connection_handle) { closed++; });
+  server.listen(0);
+
+  ws_peer peer;
+  REQUIRE(peer.connect(server.local_port()));
+  int pings = 0;
+  peer.ws.control_callback([&](boost::beast::websocket::frame_type kind, auto) {
+    if(kind == boost::beast::websocket::frame_type::ping)
+      pings++;
+  });
+  boost::beast::flat_buffer buffer;
+  bool read_ended = false;
+  peer.io.restart();
+  peer.ws.async_read(buffer, [&](boost::system::error_code, std::size_t) {
+    read_ended = true;
+  });
+  peer.io.run_for(1500ms);
+  INFO("pings: " << pings);
+  CHECK(pings >= 4);
+  CHECK(!read_ended);
+  CHECK(closed == 0);
+
+  boost::system::error_code ec;
+  boost::beast::get_lowest_layer(peer.ws).close(ec);
+  peer.io.run_for(500ms);
+}

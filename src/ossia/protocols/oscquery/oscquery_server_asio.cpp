@@ -459,6 +459,16 @@ void oscquery_server_protocol_base::wait_for_handlers()
   m_websocketServer->wait_idle();
 }
 
+void oscquery_server_protocol_base::set_client_idle_timeout(std::chrono::milliseconds t)
+{
+  if(auto ws = dynamic_cast<ossia::net::websocket_server_beast*>(m_websocketServer.get()))
+  {
+    auto limits = ws->limits();
+    limits.ws_idle_timeout = std::max(t, std::chrono::milliseconds{});
+    ws->set_limits(limits);
+  }
+}
+
 void oscquery_server_protocol_base::set_force_ws(bool forceWS) noexcept
 {
   m_forceWS.store(forceWS, std::memory_order_relaxed);

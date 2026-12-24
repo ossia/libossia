@@ -21,8 +21,14 @@ struct websocket_server_limits
   std::chrono::milliseconds http_response_timeout{30000};
   //! WebSocket opening handshake
   std::chrono::milliseconds ws_handshake_timeout{5000};
-  //! Without traffic; a ping is sent after half of it
+  //! Without anything from the client, a pong included; a ping is sent after
+  //! half of it. 0: never (see ws_ping_interval).
   std::chrono::milliseconds ws_idle_timeout{300000};
+  //! Without an idle timeout, the server still pings each client at this
+  //! interval, and disconnects nobody for not answering: routers and wireless
+  //! links keep the connection, and TCP ends one whose peer is gone.
+  //! 0: no pings.
+  std::chrono::milliseconds ws_ping_interval{30000};
   //! For the peer to answer a close frame, or to close after an HTTP reply
   std::chrono::milliseconds close_timeout{1000};
   //! Largest incoming WebSocket message
@@ -53,6 +59,7 @@ public:
 
   //! Before listen()
   void set_limits(const websocket_server_limits& l);
+  const websocket_server_limits& limits() const noexcept;
 
   //! Before listen(); when false, an HTTP request that is not a WebSocket
   //! upgrade gets 426 and does not reach the message handler
