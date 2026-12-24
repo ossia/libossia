@@ -146,10 +146,8 @@ struct recabler
           clear_cables(*old_in);
         }
 
-        delete old_in;
         k++;
       }
-      old_inputs.clear();
     }
 
     {
@@ -166,12 +164,17 @@ struct recabler
           clear_cables(*old_out);
         }
 
-        delete old_out;
         k++;
       }
-
-      old_outputs.clear();
     }
+
+    // Removing a cable goes through all the ports of its two nodes.
+    for(auto* old_in : old_inputs)
+      delete old_in;
+    old_inputs.clear();
+    for(auto* old_out : old_outputs)
+      delete old_out;
+    old_outputs.clear();
 
     using namespace std;
     swap(node->root_inputs(), inls);
