@@ -84,6 +84,17 @@ struct visitors
       });
   }
 
+  //! On a loaded machine the visitors may miss every short window: the first
+  //! round waits until one of them has connected
+  void wait_for_a_visit(int round)
+  {
+    if(round != 0)
+      return;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while(visits == 0 && std::chrono::steady_clock::now() < end)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+
   ~visitors()
   {
     running = false;
@@ -147,6 +158,7 @@ void shared_context(int n_threads)
 
       v.port = port;
       std::this_thread::sleep_for(std::chrono::microseconds(200 + (i * 37) % 800));
+      v.wait_for_a_visit(i);
       v.port = 0;
       server.stop();
       still_bound += still_listening(port);
@@ -170,6 +182,7 @@ TEST_CASE("a Beast WebSocket server stops while clients connect", "[websocket]")
 
     v.port = port;
     std::this_thread::sleep_for(std::chrono::microseconds(200 + (i * 37) % 800));
+    v.wait_for_a_visit(i);
     v.port = 0;
     server.stop();
     network.join(); // run() returns once every connection has closed
