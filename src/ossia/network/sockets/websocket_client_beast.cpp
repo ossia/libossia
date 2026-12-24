@@ -108,6 +108,7 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
     explicit attempt(const strand_type& strand)
         : resolver{strand}
         , timer{strand}
+        , keepalive{strand}
         , ws{strand}
     {
       frames.reserve(max_frames_per_write);
@@ -115,6 +116,7 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
 
     tcp::resolver resolver;
     boost::asio::steady_timer timer;
+    boost::asio::steady_timer keepalive;
     stream_type ws;
     beast::flat_buffer buffer;
     std::string message;
@@ -133,6 +135,10 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
     std::vector<raw_write> raw_next;
     beast::error_code write_error;
     std::uint64_t epoch{};
+    std::chrono::steady_clock::time_point last_received{}, next_ping{};
+    std::chrono::milliseconds ping_interval{}, idle_timeout{};
+    uint64_t bytes_seen{};
+    bool ping_in_flight{};
     bool writing{};
     bool close_sent{};
     bool starting_read{};
@@ -156,6 +162,10 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
   std::atomic<std::chrono::milliseconds::rep> connect_timeout_ms{
       default_connect_timeout.count()};
   std::atomic<std::size_t> read_message_max{default_read_message_max};
+  std::atomic<std::chrono::milliseconds::rep> ping_interval_ms{
+      default_ping_interval.count()};
+  std::atomic<std::chrono::milliseconds::rep> idle_timeout_ms{
+      default_idle_timeout.count()};
 
   void request_connect(ws_parsed_uri uri, std::string full_uri)
   {
@@ -297,6 +307,7 @@ private:
   {
     a.resolver.cancel();
     a.timer.cancel();
+    a.keepalive.cancel();
     beast::get_lowest_layer(a.ws).close();
   }
 
@@ -420,6 +431,7 @@ private:
     });
     a->ws.next_layer().start_frames();
     state = phase::open;
+    start_keepalive(a);
     if(!stopped)
     {
       a->epoch = ++m_epochs;
@@ -429,6 +441,82 @@ private:
 
     if(is_current(a) && (state == phase::open || state == phase::closing))
       do_read(a);
+  }
+
+  void start_keepalive(const attempt_ptr& a)
+  {
+    using ms = std::chrono::milliseconds;
+    const auto idle = ms{idle_timeout_ms.load()};
+    if(idle.count() <= 0)
+      return;
+    auto ping = ms{ping_interval_ms.load()};
+    if(ping.count() <= 0 || ping >= idle)
+    {
+      ossia::logger().warn(
+          "WebSocket: a ping interval of {} ms does not fit an idle timeout of {} ms, "
+          "{} ms is used",
+          ping.count(), idle.count(), (idle / 2).count());
+      ping = idle / 2;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    a->ping_interval = ping;
+    a->idle_timeout = idle;
+    a->bytes_seen = a->ws.next_layer().bytes_received();
+    a->last_received = now;
+    a->next_ping = now + ping;
+    arm_keepalive(a);
+  }
+
+  void arm_keepalive(const attempt_ptr& a)
+  {
+    a->keepalive.expires_at(std::min(a->next_ping, a->last_received + a->idle_timeout));
+    a->keepalive.async_wait(
+        [w = weak_from_this(), wa = std::weak_ptr<attempt>{a}](beast::error_code ec) {
+      if(ec)
+        return;
+      auto self = w.lock();
+      auto a = wa.lock();
+      if(self && a)
+        self->on_keepalive(a);
+    });
+  }
+
+  void on_keepalive(const attempt_ptr& a)
+  {
+    if(!is_current(a) || state != phase::open)
+      return;
+
+    const auto now = std::chrono::steady_clock::now();
+    if(const auto bytes = a->ws.next_layer().bytes_received(); bytes != a->bytes_seen)
+    {
+      a->bytes_seen = bytes;
+      a->last_received = now;
+    }
+
+    if(now - a->last_received >= a->idle_timeout)
+    {
+      ossia::logger().warn(
+          "WebSocket: nothing from {} for {} ms, the connection is closed", target,
+          a->idle_timeout.count());
+      beast::error_code ignored;
+      beast::get_lowest_layer(a->ws).close(ignored);
+      return;
+    }
+
+    if(now >= a->next_ping)
+    {
+      if(!a->ping_in_flight)
+      {
+        a->ping_in_flight = true;
+        a->ws.async_ping(
+            {}, [wa = std::weak_ptr<attempt>{a}](beast::error_code) {
+          if(auto a = wa.lock())
+            a->ping_in_flight = false;
+        });
+      }
+      a->next_ping = now + a->ping_interval;
+    }
+    arm_keepalive(a);
   }
 
   void fail(const char* step, beast::error_code ec)
@@ -920,6 +1008,16 @@ void websocket_client_beast::send_binary_message(std::string_view request)
 void websocket_client_beast::set_connect_timeout(std::chrono::milliseconds t) noexcept
 {
   m_session->connect_timeout_ms = t.count();
+}
+
+void websocket_client_beast::set_ping_interval(std::chrono::milliseconds t) noexcept
+{
+  m_session->ping_interval_ms = std::max(t.count(), std::chrono::milliseconds::rep{});
+}
+
+void websocket_client_beast::set_idle_timeout(std::chrono::milliseconds t) noexcept
+{
+  m_session->idle_timeout_ms = std::max(t.count(), std::chrono::milliseconds::rep{});
 }
 
 void websocket_client_beast::set_read_message_max(std::size_t bytes) noexcept
