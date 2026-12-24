@@ -308,3 +308,46 @@ TEST_CASE(
   if(c.thread.joinable())
     c.thread.join();
 }
+
+TEST_CASE(
+    "test_oscquery_asio_handshake_after_stop",
+    "test_oscquery_asio_handshake_after_stop")
+{
+  // A client connected before stop() but upgrading after it is not answered
+  auto ctx = std::make_shared<ossia::net::network_context>();
+  auto proto = new ossia::oscquery_asio::oscquery_server_protocol{ctx, 1726, 5726};
+  generic_device dev{std::unique_ptr<protocol_base>(proto), "A"};
+  std::thread t{[ctx] { ctx->run(); }};
+  struct joiner
+  {
+    std::shared_ptr<ossia::net::network_context>& ctx;
+    std::thread& t;
+    ~joiner()
+    {
+      ctx->context.stop();
+      if(t.joinable())
+        t.join();
+    }
+  } join{ctx, t};
+
+  boost::asio::io_context io;
+  boost::asio::ip::tcp::socket sock{io};
+  sock.connect({boost::asio::ip::make_address("127.0.0.1"), 5726});
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  proto->stop();
+
+  const std::string handshake
+      = "GET / HTTP/1.1\r\nHost: 127.0.0.1:5726\r\nUpgrade: websocket\r\n"
+        "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        "Sec-WebSocket-Version: 13\r\n\r\n";
+  boost::system::error_code ec;
+  boost::asio::write(sock, boost::asio::buffer(handshake), ec);
+  std::string answer;
+  char buf[512];
+  while(!ec)
+  {
+    auto n = sock.read_some(boost::asio::buffer(buf), ec);
+    answer.append(buf, n);
+  }
+  CHECK(answer.find(" 101 ") == std::string::npos);
+}
