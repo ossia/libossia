@@ -8,13 +8,16 @@
 #include <ossia/network/context.hpp>
 #include <ossia/network/generic/generic_device.hpp>
 #include <ossia/network/generic/generic_parameter.hpp>
+#include <ossia/network/local/local.hpp>
 #include <ossia/network/zeroconf/zeroconf.hpp>
 #include <ossia/protocols/oscquery/oscquery_server_asio.hpp>
 
 #include "include_catch.hpp"
 #include "OSCQueryHttpTestUtils.hpp"
 
+#include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/ip/udp.hpp>
+#include <boost/asio/ip/v6_only.hpp>
 
 #include <chrono>
 #include <memory>
@@ -169,3 +172,97 @@ TEST_CASE("test_oscquery_port_zero_mdns", "[oscquery][port-zero][mdns]")
   CHECK(zero_port == d_zero.proto->get_ws_port());
 }
 
+namespace
+{
+// A device not exposed yet, and a server given its ports, attached by hand
+struct detached_server
+{
+  detached_server(uint16_t osc, uint16_t ws)
+      : device{std::make_unique<ossia::net::multiplex_protocol>(), "retry"}
+      , proto{std::make_unique<ossia::oscquery_asio::oscquery_server_protocol>(
+            ctx, osc, ws)}
+  {
+    f = ossia::net::create_node(device.get_root_node(), "/f")
+            .create_parameter(ossia::val_type::FLOAT);
+    net = std::thread{[c = ctx] { c->run(); }};
+  }
+
+  ~detached_server()
+  {
+    ctx->context.stop();
+    net.join();
+    proto.reset();
+  }
+
+  // Applied once the server receives /f on its OSC port
+  bool receives_f()
+  {
+    send_f(proto->get_osc_port());
+    for(int i = 0; i < 200; i++)
+    {
+      if(f->value() == ossia::value{0.75f})
+        return true;
+      std::this_thread::sleep_for(10ms);
+    }
+    return false;
+  }
+
+  std::shared_ptr<ossia::net::network_context> ctx
+      = std::make_shared<ossia::net::network_context>();
+  ossia::net::generic_device device;
+  std::unique_ptr<ossia::oscquery_asio::oscquery_server_protocol> proto;
+  ossia::net::parameter_base* f{};
+  std::thread net;
+};
+
+template <typename Socket>
+void bind_any(Socket& s, uint16_t port)
+{
+  using proto = typename Socket::protocol_type;
+  s.open(proto::v6());
+  s.set_option(boost::asio::ip::v6_only(false));
+  s.bind({proto::v6(), port});
+}
+}
+
+TEST_CASE("test_oscquery_retry_after_ws_port_busy", "[oscquery][port-zero]")
+{
+  boost::asio::io_context io;
+  auto busy = std::make_unique<boost::asio::ip::tcp::acceptor>(io);
+  bind_any(*busy, 0);
+  busy->listen();
+  const uint16_t ws = busy->local_endpoint().port();
+
+  detached_server s{0, ws};
+  CHECK_THROWS(s.proto->set_device(s.device));
+
+  busy.reset();
+  REQUIRE_NOTHROW(s.proto->set_device(s.device));
+  CHECK(s.proto->get_ws_port() == ws);
+  CHECK(s.proto->get_osc_port() > 0);
+  CHECK(s.receives_f());
+
+  const auto reply = ossia_test::http_get(ws, "/?HOST_INFO");
+  REQUIRE(reply.status == 200);
+  rapidjson::Document doc;
+  doc.Parse(reply.body.c_str());
+  REQUIRE(doc.IsObject());
+  CHECK(doc["OSC_PORT"].GetInt() == s.proto->get_osc_port());
+}
+
+TEST_CASE("test_oscquery_retry_after_osc_port_busy", "[oscquery][port-zero]")
+{
+  boost::asio::io_context io;
+  auto busy = std::make_unique<boost::asio::ip::udp::socket>(io);
+  bind_any(*busy, 0);
+  const uint16_t osc = busy->local_endpoint().port();
+
+  detached_server s{osc, 0};
+  CHECK_THROWS(s.proto->set_device(s.device));
+
+  busy.reset();
+  REQUIRE_NOTHROW(s.proto->set_device(s.device));
+  CHECK(s.proto->get_osc_port() == osc);
+  CHECK(s.proto->get_ws_port() > 0);
+  CHECK(s.receives_f());
+}
