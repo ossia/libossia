@@ -1,10 +1,10 @@
 #pragma once
 
+#include <ossia/detail/call_gate.hpp>
 #include <ossia/detail/mutex.hpp>
 #include <ossia/protocols/oscquery/oscquery_fwd.hpp>
 
 #include <atomic>
-#include <condition_variable>
 #include <mutex>
 #include <vector>
 
@@ -14,10 +14,7 @@ class oscquery_mirror_asio_protocol;
 struct oscquery_shared_async_state
 {
   oscquery_mirror_asio_protocol& self;
-  std::mutex mutex;
-  std::condition_variable idle;
-  int running{};
-  std::atomic_bool active{true};
+  ossia::call_gate gate;
   std::atomic_bool host_info_received{};
   std::atomic_bool osc_streaming_wanted{};
   std::atomic_bool osc_streaming_requested{};

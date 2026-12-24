@@ -3,10 +3,12 @@
 #include <ossia/network/context.hpp>
 #include <ossia/network/generic/generic_device.hpp>
 #include <ossia/network/generic/generic_parameter.hpp>
+#include <ossia/network/local/local.hpp>
 #include <ossia/network/oscquery/oscquery_server.hpp>
 #include <ossia/protocols/oscquery/oscquery_server_asio.hpp>
 
 #include <boost/asio/ip/udp.hpp>
+#include <boost/asio/ip/v6_only.hpp>
 
 #include "BeastServerTestUtils.hpp"
 #include "include_catch.hpp"
@@ -382,6 +384,207 @@ TEST_CASE("oscquery_asio_listen_retry_after_port_in_use", "[oscquery][listen]")
     udp.send_to(boost::asio::buffer(osc_val_42), to);
     return param->value() == ossia::value{42};
   }, 3s));
+}
+
+TEST_CASE(
+    "oscquery_asio_parameter_callback_stops_the_server_while_osc_arrives",
+    "[oscquery][lifetime]")
+{
+  auto ctx = std::make_shared<network_context>();
+  std::atomic_bool first_call{true};
+  std::atomic_bool stopped{false};
+  context_runner first{ctx}, second{ctx};
+  generic_device dev{std::make_unique<asio_server>(ctx, 0, 0), "dev"};
+  auto& p = static_cast<asio_server&>(dev.get_protocol());
+  auto param = dev.create_child("val")->create_parameter(ossia::val_type::INT);
+  const auto osc_port = (uint16_t)p.get_osc_port();
+  param->add_callback([&p, &first_call, &stopped, osc_port](const ossia::value&) {
+    if(!first_call.exchange(false))
+      return;
+    boost::asio::io_context io;
+    boost::asio::ip::udp::socket udp{io, boost::asio::ip::udp::v4()};
+    udp.send_to(
+        boost::asio::buffer(osc_val_42),
+        {boost::asio::ip::make_address("127.0.0.1"), osc_port});
+    std::this_thread::sleep_for(300ms);
+    p.stop();
+    stopped = true;
+  });
+
+  ws_peer peer;
+  REQUIRE(peer.connect(p.get_ws_port()));
+  REQUIRE(peer.write(osc_val_42, false));
+  CHECK(wait_until([&] { return stopped.load(); }, 5s));
+}
+
+TEST_CASE("oscquery_asio_multiplex_stop_while_an_echo_waits", "[oscquery][lifetime]")
+{
+  auto ctx = std::make_shared<network_context>();
+  std::atomic_bool in_callback{false};
+  context_runner runner{ctx};
+  auto mux = std::make_unique<ossia::net::multiplex_protocol>();
+  auto& m = *mux;
+  generic_device dev{std::move(mux), "dev"};
+  dev.set_echo(true);
+  auto server = std::make_unique<asio_server>(ctx, 0, 0);
+  auto& srv = *server;
+  m.expose_to(std::move(server));
+  const auto osc_port = (uint16_t)srv.get_osc_port();
+  REQUIRE(osc_port != 0);
+  auto param = dev.create_child("val")->create_parameter(ossia::val_type::INT);
+  param->add_callback([&](const ossia::value&) {
+    in_callback = true;
+    std::this_thread::sleep_for(300ms);
+  });
+
+  boost::asio::io_context io;
+  boost::asio::ip::udp::socket udp{io, boost::asio::ip::udp::v4()};
+  udp.send_to(
+      boost::asio::buffer(osc_val_42),
+      {boost::asio::ip::make_address("127.0.0.1"), osc_port});
+  REQUIRE(wait_until([&] { return in_callback.load(); }, 5s));
+  CHECK(returns_within([&] { m.stop(); }, 5s));
+}
+
+namespace
+{
+void send_val_42(uint16_t port)
+{
+  boost::asio::io_context io;
+  boost::asio::ip::udp::socket udp{io, boost::asio::ip::udp::v4()};
+  udp.send_to(
+      boost::asio::buffer(osc_val_42),
+      {boost::asio::ip::make_address("127.0.0.1"), port});
+}
+}
+
+TEST_CASE(
+    "oscquery_asio_udp_callback_stops_the_server_while_a_ws_message_waits",
+    "[oscquery][lifetime]")
+{
+  auto ctx = std::make_shared<network_context>();
+  std::atomic_bool first_call{true}, in{false}, stopped{false};
+  context_runner first{ctx}, second{ctx};
+  generic_device dev{std::make_unique<asio_server>(ctx, 0, 0), "dev"};
+  auto& p = static_cast<asio_server&>(dev.get_protocol());
+  auto param = dev.create_child("val")->create_parameter(ossia::val_type::INT);
+  ws_peer peer;
+  REQUIRE(peer.connect(p.get_ws_port()));
+  param->add_callback([&](const ossia::value&) {
+    if(!first_call.exchange(false))
+      return;
+    in = true;
+    std::this_thread::sleep_for(300ms);
+    p.stop();
+    stopped = true;
+  });
+  send_val_42((uint16_t)p.get_osc_port());
+  REQUIRE(wait_until([&] { return in.load(); }, 5s));
+  REQUIRE(peer.write(osc_val_42, false));
+  CHECK(wait_until([&] { return stopped.load(); }, 5s));
+}
+
+TEST_CASE(
+    "oscquery_asio_destructor_waits_for_a_ws_handler_that_stopped_the_server",
+    "[oscquery][lifetime]")
+{
+  auto ctx = std::make_shared<network_context>();
+  std::atomic_bool in{false};
+  auto after = std::make_shared<std::atomic_bool>(false);
+  auto slow = [&in, after](const ossia::net::parameter_base&) {
+    in = true;
+    std::this_thread::sleep_for(300ms);
+    *after = true;
+  };
+  context_runner runner{ctx};
+  auto dev = std::make_unique<generic_device>(std::make_unique<asio_server>(ctx, 0, 0), "dev");
+  auto& p = static_cast<asio_server&>(dev->get_protocol());
+  auto param = dev->create_child("val")->create_parameter(ossia::val_type::INT);
+  ws_peer peer;
+  REQUIRE(peer.connect(p.get_ws_port()));
+  param->add_callback([&p](const ossia::value&) { p.stop(); });
+  dev->on_message.connect(slow);
+  REQUIRE(peer.write(osc_val_42, false));
+  REQUIRE(wait_until([&] { return in.load(); }, 5s));
+  dev.reset();
+  CHECK(after->load());
+}
+
+TEST_CASE(
+    "oscquery_asio_multiplex_stopped_from_a_callback_and_another_thread",
+    "[oscquery][lifetime]")
+{
+  auto ctx = std::make_shared<network_context>();
+  std::atomic_bool in{false}, done{false};
+  context_runner runner{ctx};
+  auto mux = std::make_unique<ossia::net::multiplex_protocol>();
+  auto& m = *mux;
+  generic_device dev{std::move(mux), "dev"};
+  auto server = std::make_unique<asio_server>(ctx, 0, 0);
+  auto& srv = *server;
+  m.expose_to(std::move(server));
+  auto param = dev.create_child("val")->create_parameter(ossia::val_type::INT);
+  param->add_callback([&](const ossia::value&) {
+    in = true;
+    std::this_thread::sleep_for(300ms);
+    m.stop();
+    done = true;
+  });
+  send_val_42((uint16_t)srv.get_osc_port());
+  REQUIRE(wait_until([&] { return in.load(); }, 5s));
+  CHECK(returns_within([&] { m.stop(); }, 5s));
+  CHECK(wait_until([&] { return done.load(); }, 5s));
+}
+
+TEST_CASE(
+    "oscquery_asio_on_message_stops_the_server_while_another_client_waits",
+    "[oscquery][lifetime]")
+{
+  auto ctx = std::make_shared<network_context>();
+  std::atomic_bool first_message{true}, in{false}, done{false};
+  asio_server* server{};
+  auto on_message = [&](const ossia::net::parameter_base&) {
+    if(!first_message.exchange(false))
+      return;
+    in = true;
+    std::this_thread::sleep_for(300ms);
+    server->stop();
+    done = true;
+  };
+  context_runner first{ctx}, second{ctx};
+  generic_device dev{std::make_unique<asio_server>(ctx, 0, 0), "dev"};
+  auto& p = static_cast<asio_server&>(dev.get_protocol());
+  server = &p;
+  dev.create_child("val")->create_parameter(ossia::val_type::INT);
+  dev.on_message.connect(on_message);
+
+  ws_peer a, b;
+  REQUIRE(a.connect(p.get_ws_port()));
+  REQUIRE(b.connect(p.get_ws_port()));
+  REQUIRE(a.write(osc_val_42, false));
+  REQUIRE(wait_until([&] { return in.load(); }, 5s));
+  REQUIRE(b.write(osc_val_42, false));
+  CHECK(wait_until([&] { return done.load(); }, 5s));
+}
+
+TEST_CASE("oscquery_asio_osc_port_is_free_after_the_server_is_destroyed", "[oscquery][lifetime]")
+{
+  auto ctx = std::make_shared<network_context>();
+  uint16_t port{};
+  {
+    generic_device dev{std::make_unique<asio_server>(ctx, 0, 0), "dev"};
+    port = (uint16_t)static_cast<asio_server&>(dev.get_protocol()).get_osc_port();
+  }
+  REQUIRE(port != 0);
+
+  boost::asio::io_context io;
+  boost::asio::ip::udp::socket udp{io};
+  boost::system::error_code ec;
+  udp.open(boost::asio::ip::udp::v6(), ec);
+  REQUIRE(!ec);
+  udp.set_option(boost::asio::ip::v6_only(false), ec);
+  udp.bind({boost::asio::ip::address_v6::any(), port}, ec);
+  CHECK(!ec);
 }
 
 TEST_CASE("oscquery_asio_parameter_callback_stops_the_server", "[oscquery][lifetime]")

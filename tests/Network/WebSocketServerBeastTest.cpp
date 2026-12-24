@@ -481,6 +481,34 @@ TEST_CASE("ws_server_burst_of_small_messages_is_sent", "[ws_server][limits]")
   CHECK(log->closed == 0);
 }
 
+TEST_CASE("ws_server_stopped_by_a_handler_while_another_client_waits", "[ws_server][lifetime]")
+{
+  auto ctx = std::make_shared<network_context>();
+  std::atomic_bool first_message{true}, in{false}, done{false};
+  context_runner first{ctx}, second{ctx};
+  websocket_server_beast server{ctx};
+  server.set_message_handler(
+      [&](const ws_connection_handle&, ws_opcode, const std::string&) {
+    if(first_message.exchange(false))
+    {
+      in = true;
+      std::this_thread::sleep_for(300ms);
+      server.stop();
+      done = true;
+    }
+    return server_reply{};
+  });
+  server.listen(0);
+
+  ws_peer p, q;
+  REQUIRE(p.connect(server.local_port()));
+  REQUIRE(q.connect(server.local_port()));
+  REQUIRE(p.write("x"));
+  REQUIRE(wait_until([&] { return in.load(); }, 5s));
+  REQUIRE(q.write("y"));
+  CHECK(wait_until([&] { return done.load(); }, 5s));
+}
+
 TEST_CASE("ws_server_stop_races_clients", "[ws_server][lifetime]")
 {
   for(int round = 0; round < 10; round++)

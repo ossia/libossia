@@ -54,10 +54,16 @@ public:
   const auto& get_protocols() const { return m_protocols; }
 
 private:
+  void retire(std::vector<std::unique_ptr<ossia::net::protocol_base>>& removed)
+      TS_REQUIRES(m_protocols_mutex);
+
   std::vector<std::unique_ptr<ossia::net::protocol_base>>
       m_protocols TS_GUARDED_BY(m_protocols_mutex);
   std::vector<std::unique_ptr<ossia::net::protocol_base>>
       m_protocols_to_register TS_GUARDED_BY(m_protocols_mutex);
+  std::vector<std::unique_ptr<ossia::net::protocol_base>>
+      m_retired TS_GUARDED_BY(m_protocols_mutex);
+  int m_stopping TS_GUARDED_BY(m_protocols_mutex){};
   ossia::audio_spin_mutex m_protocols_mutex;
   ossia::net::device_base* m_device{};
 };

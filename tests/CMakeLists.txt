@@ -24,6 +24,7 @@ ossia_add_test(FiltersTest  "${CMAKE_CURRENT_SOURCE_DIR}/Math/FiltersTest.cpp")
 ossia_add_test(ParseNumberTest "${CMAKE_CURRENT_SOURCE_DIR}/Misc/ParseNumberTest.cpp")
 ossia_add_test(ThreadStackTest "${CMAKE_CURRENT_SOURCE_DIR}/Misc/ThreadStackTest.cpp")
 ossia_add_test(SystemAllocTest "${CMAKE_CURRENT_SOURCE_DIR}/Misc/SystemAllocTest.cpp")
+ossia_add_test(CallGateTest "${CMAKE_CURRENT_SOURCE_DIR}/Misc/CallGateTest.cpp")
 if(UNIX AND NOT APPLE)
   # With an allocator interposed on the C library's, as LD_PRELOAD does: the
   # system allocator must then be that one, which other modules free with.

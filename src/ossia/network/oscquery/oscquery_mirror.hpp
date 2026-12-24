@@ -3,6 +3,7 @@
 #include <ossia/detail/json_fwd.hpp>
 #include <ossia/detail/thread.hpp>
 #include <ossia/detail/lockfree_queue.hpp>
+#include <ossia/detail/mutex.hpp>
 #include <ossia/network/base/listening.hpp>
 #include <ossia/network/base/protocol.hpp>
 #include <ossia/network/oscquery/host_info.hpp>
@@ -198,8 +199,8 @@ private:
   int m_osc_port{};
 
   std::unique_ptr<http_client_context> m_http;
-  host_info m_host_info;
-  mutable std::mutex m_host_info_mutex;
+  mutable ossia::mutex_t m_host_info_mutex;
+  host_info m_host_info TS_GUARDED_BY(m_host_info_mutex);
 
   ossia::net::message_origin_identifier m_id;
 

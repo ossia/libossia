@@ -87,9 +87,21 @@ bool multiplex_protocol::echo_incoming_message(
 
 void multiplex_protocol::stop()
 {
-  lock_guard guard(m_protocols_mutex);
-  for(auto& proto : m_protocols)
+  std::vector<protocol_base*> protocols;
+  {
+    lock_guard guard(m_protocols_mutex);
+    ++m_stopping;
+    protocols.reserve(m_protocols.size());
+    for(auto& proto : m_protocols)
+      protocols.push_back(proto.get());
+  }
+  for(auto* proto : protocols)
     proto->stop();
+
+  std::vector<std::unique_ptr<protocol_base>> retired;
+  lock_guard guard(m_protocols_mutex);
+  if(--m_stopping == 0)
+    retired.swap(m_retired);
 }
 
 void multiplex_protocol::set_device(device_base& dev)
@@ -141,15 +153,39 @@ void multiplex_protocol::expose_to(std::unique_ptr<protocol_base> p)
 
 void multiplex_protocol::stop_expose_to(const protocol_base& p)
 {
+  std::vector<std::unique_ptr<protocol_base>> removed;
+  auto take = [&](auto& protocols) {
+    for(auto it = protocols.begin(); it != protocols.end();)
+    {
+      if(it->get() == &p)
+      {
+        removed.push_back(std::move(*it));
+        it = protocols.erase(it);
+      }
+      else
+      {
+        ++it;
+      }
+    }
+  };
   lock_guard guard(m_protocols_mutex);
-  ossia::remove_erase_if(
-      m_protocols_to_register, [&](const auto& ptr) { return ptr.get() == &p; });
-  ossia::remove_erase_if(m_protocols, [&](const auto& ptr) { return ptr.get() == &p; });
+  take(m_protocols_to_register);
+  take(m_protocols);
+  retire(removed);
 }
 
 void ossia::net::multiplex_protocol::clear()
 {
+  std::vector<std::unique_ptr<protocol_base>> removed;
   lock_guard guard(m_protocols_mutex);
-  m_protocols.clear();
+  removed.swap(m_protocols);
+  retire(removed);
+}
+
+void multiplex_protocol::retire(std::vector<std::unique_ptr<protocol_base>>& removed)
+{
+  if(m_stopping > 0)
+    for(auto& p : removed)
+      m_retired.push_back(std::move(p));
 }
 }

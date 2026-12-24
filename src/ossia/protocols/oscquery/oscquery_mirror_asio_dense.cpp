@@ -498,7 +498,7 @@ bool oscquery_mirror_asio_protocol_dense::on_text_message(
   using json_parser = ossia::oscquery::json_parser;
   using message_type = ossia::oscquery::message_type;
   using host_info = ossia::oscquery::host_info;
-  std::lock_guard work{run.work};
+  ossia::lock_t work{run.work};
 #if defined(OSSIA_BENCHMARK)
   auto t1 = std::chrono::high_resolution_clock::now();
 #endif

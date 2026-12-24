@@ -1,4 +1,5 @@
 #pragma once
+#include <ossia/detail/call_gate.hpp>
 #include <ossia/detail/logger.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
@@ -7,10 +8,7 @@
 #include <boost/asio/use_future.hpp>
 
 #include <atomic>
-#include <condition_variable>
 #include <memory>
-#include <mutex>
-#include <thread>
 
 namespace ossia
 {
@@ -77,7 +75,7 @@ public:
   void start(F f)
   {
     // Handlers of a stopped run may still be queued: they keep the old state.
-    if(!m_state || m_state->is_stopped())
+    if(!m_state || m_state->calls.closed())
       m_state = std::make_shared<state>(m_executor);
     m_state->delay = m_delay.count();
     arm(m_state, std::move(f));
@@ -87,16 +85,10 @@ public:
   {
     if(!m_state)
       return;
-    bool was_stopped{};
-    {
-      std::unique_lock lock{m_state->mutex};
-      was_stopped = std::exchange(m_state->stopped, true);
-      m_state->idle.wait(lock, [st = m_state.get()] {
-        return !st->calling || st->caller == std::this_thread::get_id();
-      });
-    }
+    const bool was_running = m_state->calls.close();
+    m_state->calls.wait();
 
-    if(!was_stopped)
+    if(was_running)
       boost::asio::dispatch(m_executor, [st = m_state] { st->timer.cancel(); });
   }
 
@@ -108,37 +100,9 @@ private:
     {
     }
 
-    bool is_stopped()
-    {
-      std::lock_guard lock{mutex};
-      return stopped;
-    }
-
-    bool enter()
-    {
-      std::lock_guard lock{mutex};
-      if(stopped)
-        return false;
-      calling = true;
-      caller = std::this_thread::get_id();
-      return true;
-    }
-
-    bool leave()
-    {
-      std::lock_guard lock{mutex};
-      calling = false;
-      idle.notify_all();
-      return !stopped;
-    }
-
     boost::asio::steady_timer timer;
     std::atomic<std::chrono::milliseconds::rep> delay{};
-    std::mutex mutex;
-    std::condition_variable idle;
-    bool stopped{false};
-    bool calling{false};
-    std::thread::id caller;
+    ossia::call_gate calls;
   };
 
   template <typename F>
@@ -155,18 +119,13 @@ private:
         return;
       }
 
-      if(!st->enter())
-        return;
-      try
       {
+        ossia::call_gate::scope call{st->calls};
+        if(!call)
+          return;
         ff();
       }
-      catch(...)
-      {
-        st->leave();
-        throw;
-      }
-      if(st->leave())
+      if(!st->calls.closed())
         arm(std::move(st), std::move(ff));
     });
   }

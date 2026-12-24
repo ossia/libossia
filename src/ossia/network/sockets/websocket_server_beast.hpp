@@ -63,6 +63,8 @@ public:
   uint16_t local_port() const noexcept override;
   void run() override;
   void stop() override;
+  void stop_without_waiting() override;
+  void wait_idle() override;
   void close(ws_connection_handle hdl) override;
 
   void set_open_handler(ws_open_handler h) override;

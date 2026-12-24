@@ -1,3 +1,4 @@
+#include <ossia/detail/call_gate.hpp>
 #include <ossia/detail/hash_map.hpp>
 #include <ossia/detail/json.hpp>
 #include <ossia/detail/mutex.hpp>
@@ -37,9 +38,8 @@ struct beast_server_state
   websocket_server_limits limits;
   bool serve_http{true};
 
+  ossia::call_gate calls;
   std::recursive_mutex handlers_mutex;
-  bool alive TS_GUARDED_BY(handlers_mutex){true};
-  int depth TS_GUARDED_BY(handlers_mutex){};
   ws_open_handler on_open TS_GUARDED_BY(handlers_mutex);
   ws_close_handler on_close TS_GUARDED_BY(handlers_mutex);
   ws_server_message_handler on_message TS_GUARDED_BY(handlers_mutex);
@@ -49,38 +49,29 @@ struct beast_server_state
   ossia::hash_map<beast_ws_connection*, std::weak_ptr<beast_ws_connection>>
       connections TS_GUARDED_BY(connections_mutex);
 
-  //! Runs f with the handlers unless the server is stopped; false if it was
+  //! Runs f with the handlers unless the server is stopped; false if it was.
+  //! stop() does not take handlers_mutex, so that a handler waiting for a lock
+  //! that the caller of stop() holds does not block it. A handler waiting for
+  //! handlers_mutex has not entered the gate yet, so stop() does not wait for it.
   template <typename F>
   bool invoke(F&& f)
   {
-    std::unique_lock lock{handlers_mutex};
-    if(!alive)
+    std::lock_guard lock{handlers_mutex};
+    ossia::call_gate::scope call{calls};
+    if(!call)
       return false;
-
-    struct depth_guard
-    {
-      beast_server_state& self;
-      std::unique_lock<std::recursive_mutex>& lock;
-      explicit depth_guard(beast_server_state& s, std::unique_lock<std::recursive_mutex>& l)
-          : self{s}
-          , lock{l}
-      {
-        ++self.depth;
-      }
-      ~depth_guard()
-      {
-        if(--self.depth == 0 && !self.alive)
-          self.release_handlers(lock);
-      }
-    } guard{*this, lock};
-
     f();
     return true;
   }
 
-  //! Drops the handlers and what they captured, outside of the lock
-  void release_handlers(std::unique_lock<std::recursive_mutex>& lock)
+  //! Waits for the handlers running on other threads; drops them and what they
+  //! captured once none runs
+  void wait()
   {
+    calls.wait();
+    if(!calls.idle())
+      return;
+    std::unique_lock lock{handlers_mutex};
     auto o = std::move(on_open);
     auto c = std::move(on_close);
     auto m = std::move(on_message);
@@ -856,12 +847,7 @@ void prefixed_tcp_stream::write_raw(
 
 void beast_server_state::stop()
 {
-  {
-    std::unique_lock lock{handlers_mutex};
-    alive = false;
-    if(depth == 0)
-      release_handlers(lock);
-  }
+  calls.close();
 
   std::vector<std::weak_ptr<beast_ws_connection>> to_close;
   {
@@ -1080,8 +1066,19 @@ void websocket_server_beast::run()
 
 void websocket_server_beast::stop()
 {
+  stop_without_waiting();
+  wait_idle();
+}
+
+void websocket_server_beast::stop_without_waiting()
+{
   m_listener->close();
   m_state->stop();
+}
+
+void websocket_server_beast::wait_idle()
+{
+  m_state->wait();
 }
 
 void websocket_server_beast::close(ws_connection_handle hdl)
@@ -1093,21 +1090,21 @@ void websocket_server_beast::close(ws_connection_handle hdl)
 void websocket_server_beast::set_open_handler(ws_open_handler h)
 {
   std::lock_guard lock{m_state->handlers_mutex};
-  if(m_state->alive)
+  if(!m_state->calls.closed())
     m_state->on_open = std::move(h);
 }
 
 void websocket_server_beast::set_close_handler(ws_close_handler h)
 {
   std::lock_guard lock{m_state->handlers_mutex};
-  if(m_state->alive)
+  if(!m_state->calls.closed())
     m_state->on_close = std::move(h);
 }
 
 void websocket_server_beast::set_message_handler(ws_server_message_handler h)
 {
   std::lock_guard lock{m_state->handlers_mutex};
-  if(m_state->alive)
+  if(!m_state->calls.closed())
     m_state->on_message = std::move(h);
 }
 
