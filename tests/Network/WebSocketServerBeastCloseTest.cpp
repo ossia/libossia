@@ -5,6 +5,7 @@
 #include <ossia/network/generic/generic_parameter.hpp>
 #include <ossia/network/oscquery/oscquery_server.hpp>
 #include <ossia/network/sockets/websocket_server_beast.hpp>
+#include <ossia/network/sockets/websocket_write_queue.hpp>
 
 #include <boost/asio/read_until.hpp>
 
@@ -261,8 +262,11 @@ TEST_CASE("ws_server_sends_no_data_frame_after_its_close_frame", "[ws_server][cl
     const auto h = hs->last();
 
     std::atomic_bool go{true};
+    // Well under the write bound: a client that reads slower than the flood
+    // must not be dropped as too slow before it closes
     std::thread flood{[&] {
-      while(go)
+      constexpr std::size_t cost = 20 + ossia::net::detail::ws_send_queue::frame_overhead;
+      for(std::size_t sent = 0; go && sent < 8 * 1024 * 1024; sent += cost)
         server.send_binary_message(h, std::string(20, 'z'));
     }};
     std::string all;
