@@ -6,9 +6,16 @@
 
 #include <ossia/detail/config.hpp>
 
+#include <ossia/dataflow/execution/local_state_execution_policy.hpp>
+#include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/graph/graph.hpp>
 #include <ossia/dataflow/graph/graph_static.hpp>
+#include <ossia/detail/jthread.hpp>
 #include <ossia/network/base/parameter.hpp>
+
+#include <algorithm>
+#include <barrier>
+#include <numeric>
 
 #include "include_catch.hpp"
 
@@ -1161,3 +1168,68 @@ TEST_CASE("temporal_ordering", "temporal_ordering")
 }
 
 TEST_CASE("hierarchical_ordering", "hierarchical_ordering") { }
+
+#if defined(OSSIA_PARALLEL)
+TEST_CASE("Nodes that run together write their values", "[dataflow][parallel]")
+{
+  using namespace ossia;
+  constexpr int threads = 4, own = 100, rounds = 20;
+  net::generic_device dev{"d"};
+  const auto add = [&](const std::string& name) {
+    return net::create_node(dev, name).create_parameter(val_type::INT);
+  };
+  std::vector<net::parameter_base*> addresses;
+  for(int i = 0; i < threads * own; i++)
+    addresses.push_back(add("/own" + std::to_string(i)));
+  auto shared = add("/shared");
+  std::vector<int> received;
+  shared->add_callback(
+      [&](const ossia::value& v) { received.push_back(ossia::convert<int>(v)); });
+  std::vector<int> each(threads * own);
+  std::iota(each.begin(), each.end(), 0);
+
+  for(int round = 0; round < rounds; round++)
+  {
+    // The addresses are new: the map of what is written grows meanwhile.
+    execution_state state;
+    state.set_policy({.commit = tick_setup_options::Ordered});
+    std::barrier sync{threads};
+    {
+      std::vector<std::jthread> all;
+      for(int t = 0; t < threads; t++)
+        all.emplace_back([&, t] {
+          value_port port;
+          port.mix_method = data_mix_method::mix_append;
+          port.write_value(round * threads + t, 0);
+          value_port to_shared;
+          to_shared.mix_method = data_mix_method::mix_append;
+          to_shared.write_value(0, 0);
+          sync.arrive_and_wait();
+          for(int i = 0; i < own; i++)
+          {
+            state.insert(*addresses[t * own + i], port);
+            to_shared.get_data()[0].value = t * own + i;
+            state.insert(*shared, to_shared);
+          }
+        });
+    }
+
+    // Each message has its own place in the order of the tick.
+    const auto& policy = dynamic_cast<const local_state_execution_policy&>(*state.m_policy);
+    std::vector<int> order;
+    for(const auto& [address, messages] : policy.m_valueState)
+      for(const auto& message : messages)
+        order.push_back(message.second);
+    std::ranges::sort(order);
+    REQUIRE(order.size() == 2 * threads * own);
+    REQUIRE(std::ranges::adjacent_find(order) == order.end());
+
+    received.clear();
+    state.commit();
+    std::ranges::sort(received);
+    REQUIRE(received == each);
+    for(int i = 0; i < threads * own; i++)
+      REQUIRE(addresses[i]->value() == ossia::value{round * threads + i / own});
+  }
+}
+#endif

@@ -102,7 +102,7 @@ static bool resolve_type(
 static void map_value_to_param(
     const ossia::net::parameter_base& param, const ossia::timed_value& v,
     const ossia::value_port& val, int idx,
-    value_vector<std::pair<typed_value, int>>& out, ossia_audio_lock_t& lck)
+    value_vector<std::pair<typed_value, int>>& out)
 {
   auto& tgt_domain = param.get_domain();
 
@@ -113,15 +113,11 @@ static void map_value_to_param(
   const bool map_domain
       = val.index.empty() && !governed && bool(tgt_domain) && bool(val.domain);
 
-  lck.lock();
   auto& ret = out.emplace_back(
                      std::piecewise_construct,
                      std::forward_as_tuple(v, val.index, type),
                      std::forward_as_tuple(idx))
                   .first;
-
-  // FIXME won't work in the merge case for same timestamps, both can write at the same time
-  lck.unlock();
 
   if(map_domain)
   {
@@ -201,11 +197,12 @@ def_case:
 void local_state_execution_policy::insert(
     ossia::net::parameter_base& param, const value_port& val)
 {
+  // Until the end: another node may write to the same address, or a new address
+  // may move the messages of all the others.
   OSSIA_EXEC_STATE_LOCK_WRITE(*this);
   int idx = m_msgIndex;
   auto& st = m_valueState[&param];
   st.reserve(st.size() + val.get_data().size());
-  ossia_write_lock.unlock();
 
   // here reserve is a pessimization if we push only a few values...
   // just letting log2 growth do its job is much better.
@@ -223,7 +220,7 @@ void local_state_execution_policy::insert(
         }
         else
         {
-          map_value_to_param(param, v, val, idx++, st, ossia_write_lock);
+          map_value_to_param(param, v, val, idx++, st);
         }
       }
       break;
@@ -231,7 +228,7 @@ void local_state_execution_policy::insert(
     case ossia::data_mix_method::mix_append: {
       for(const auto& v : val.get_data())
       {
-        map_value_to_param(param, v, val, idx++, st, ossia_write_lock);
+        map_value_to_param(param, v, val, idx++, st);
       }
       break;
     }
@@ -240,7 +237,6 @@ void local_state_execution_policy::insert(
       break;
     }
   }
-  idx = m_msgIndex;
   m_msgIndex += val.get_data().size();
 }
 
