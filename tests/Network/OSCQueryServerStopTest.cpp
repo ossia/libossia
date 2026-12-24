@@ -12,6 +12,7 @@
 #include <ossia/protocols/oscquery/oscquery_server_asio.hpp>
 
 #include <thread>
+#include <vector>
 
 using namespace ossia;
 using namespace ossia::net;
@@ -21,9 +22,16 @@ namespace
 // Whether a device of that name is announced over mDNS (browses 5 s)
 bool announced(const std::string& name)
 {
-  return ossia::any_of(ossia::net::list_oscquery_devices(), [&](const auto& d) {
-    return d.name == name;
-  });
+  std::vector<ossia::net::oscquery_connection_data> devices;
+  try
+  {
+    devices = ossia::net::list_oscquery_devices();
+  }
+  catch(const std::exception& e)
+  {
+    SKIP("mDNS browsing is not available: " << e.what());
+  }
+  return ossia::any_of(devices, [&](const auto& d) { return d.name == name; });
 }
 
 std::string unique_name(const char* what)
@@ -79,4 +87,8 @@ TEST_CASE(
     SKIP("this machine does not see its own mDNS announcements");
   proto->stop();
   REQUIRE(!announced(name));
+
+  // Given its device again, a stopped server is still not announced
+  proto->set_device(dev);
+  CHECK(!announced(name));
 }
