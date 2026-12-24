@@ -238,3 +238,148 @@ TEST_CASE("test_multiplex_changed_while_its_protocols_stop", "[multiplex]")
   changing.join();
   CHECK(f.mux.get_protocols().empty());
 }
+
+namespace
+{
+//! Records what it is told to observe; blocks while observing `block_on`
+struct observing_protocol final : ossia::net::protocol_base
+{
+  explicit observing_protocol(std::atomic_bool& destroyed)
+      : protocol_base{flags{SupportsMultiplex}}
+      , destroyed{destroyed}
+      , released_future{released.get_future().share()}
+  {
+  }
+  ~observing_protocol() override { destroyed = true; }
+
+  bool pull(ossia::net::parameter_base&) override { return false; }
+  bool push(const ossia::net::parameter_base&, const ossia::value&) override
+  {
+    return false;
+  }
+  bool push_raw(const ossia::net::full_parameter_data&) override { return false; }
+  bool observe(ossia::net::parameter_base& p, bool b) override
+  {
+    return observe_quietly(p, b);
+  }
+  bool observe_quietly(ossia::net::parameter_base& p, bool b) override
+  {
+    if(&p == block_on && b)
+    {
+      entered = true;
+      released_future.wait_for(5s);
+    }
+    if(&p == watched)
+      watched_observed = b;
+    return true;
+  }
+  bool update(ossia::net::node_base&) override { return false; }
+
+  std::atomic_bool& destroyed;
+  ossia::net::parameter_base* block_on{};
+  ossia::net::parameter_base* watched{};
+  std::promise<void> released;
+  std::shared_future<void> released_future;
+  std::atomic_bool entered{};
+  std::atomic_bool watched_observed{};
+};
+
+struct two_parameters
+{
+  two_parameters()
+      : device{std::make_unique<ossia::net::multiplex_protocol>(), "mux"}
+      , mux{static_cast<ossia::net::multiplex_protocol&>(device.get_protocol())}
+  {
+    a = device.create_child("a")->create_parameter(ossia::val_type::INT);
+    b = device.create_child("b")->create_parameter(ossia::val_type::INT);
+    b->add_callback([](const ossia::value&) {});
+  }
+
+  ossia::net::generic_device device;
+  ossia::net::multiplex_protocol& mux;
+  ossia::net::parameter_base* a{};
+  ossia::net::parameter_base* b{};
+};
+}
+
+TEST_CASE("test_multiplex_first_listener_while_a_protocol_is_exposed", "[multiplex]")
+{
+  // The protocol being exposed has passed `a`, and is held on `b`: a first
+  // listener of `a` added then reaches it
+  two_parameters f;
+  std::atomic_bool destroyed{};
+  auto p = std::make_unique<observing_protocol>(destroyed);
+  auto& proto = *p;
+  proto.block_on = f.b;
+  proto.watched = f.a;
+
+  std::thread exposing{[&] { f.mux.expose_to(std::move(p)); }};
+  REQUIRE(wait_until([&] { return proto.entered.load(); }));
+
+  std::atomic_bool added{};
+  std::thread adding{[&] {
+    f.a->add_callback([](const ossia::value&) {});
+    added = true;
+  }};
+  CHECK(wait_until([&] { return added.load(); }, 2s));
+
+  proto.released.set_value();
+  exposing.join();
+  adding.join();
+  CHECK(proto.watched_observed);
+}
+
+TEST_CASE("test_multiplex_last_listener_while_a_protocol_is_exposed", "[multiplex]")
+{
+  two_parameters f;
+  auto it = f.a->add_callback([](const ossia::value&) {});
+  std::atomic_bool destroyed{};
+  auto p = std::make_unique<observing_protocol>(destroyed);
+  auto& proto = *p;
+  proto.block_on = f.b;
+  proto.watched = f.a;
+
+  std::thread exposing{[&] { f.mux.expose_to(std::move(p)); }};
+  REQUIRE(wait_until([&] { return proto.entered.load(); }));
+  CHECK(proto.watched_observed);
+
+  std::atomic_bool removed{};
+  std::thread removing{[&] {
+    f.a->remove_callback(it);
+    removed = true;
+  }};
+  CHECK(wait_until([&] { return removed.load(); }, 2s));
+
+  proto.released.set_value();
+  exposing.join();
+  removing.join();
+  CHECK(!proto.watched_observed);
+}
+
+TEST_CASE("test_multiplex_protocol_removed_while_it_is_exposed", "[multiplex]")
+{
+  // Removed, or cleared, while it is told what to observe: it is destroyed
+  // once that is done
+  for(bool by_clear : {false, true})
+  {
+    two_parameters f;
+    std::atomic_bool destroyed{};
+    auto p = std::make_unique<observing_protocol>(destroyed);
+    auto& proto = *p;
+    proto.block_on = f.b;
+
+    std::thread exposing{[&] { f.mux.expose_to(std::move(p)); }};
+    REQUIRE(wait_until([&] { return proto.entered.load(); }));
+
+    if(by_clear)
+      f.mux.clear();
+    else
+      f.mux.stop_expose_to(proto);
+    CHECK(f.mux.get_protocols().empty());
+    CHECK(!destroyed);
+
+    proto.released.set_value();
+    exposing.join();
+    CHECK(destroyed);
+  }
+}
