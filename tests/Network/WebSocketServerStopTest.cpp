@@ -108,13 +108,34 @@ constexpr int rounds = 60;
 constexpr int rounds = 1500;
 #endif
 
+//! Runs a context on threads, and stops and joins them however the test
+//! leaves, a failed REQUIRE or an exception from listen() included
+struct context_threads
+{
+  std::shared_ptr<ossia::net::network_context> ctx
+      = std::make_shared<ossia::net::network_context>();
+  boost::asio::executor_work_guard<boost::asio::io_context::executor_type> work
+      = boost::asio::make_work_guard(ctx->context);
+  std::vector<std::thread> threads;
+
+  explicit context_threads(int n)
+  {
+    for(int i = 0; i < n; i++)
+      threads.emplace_back([this] { ctx->context.run(); });
+  }
+  ~context_threads()
+  {
+    work.reset();
+    ctx->context.stop();
+    for(auto& t : threads)
+      t.join();
+  }
+};
+
 void shared_context(int n_threads)
 {
-  auto ctx = std::make_shared<ossia::net::network_context>();
-  auto work = boost::asio::make_work_guard(ctx->context);
-  std::vector<std::thread> network;
-  for(int i = 0; i < n_threads; i++)
-    network.emplace_back([&] { ctx->context.run(); });
+  context_threads network{n_threads};
+  auto& ctx = network.ctx;
   int still_bound = 0;
   {
     visitors v;
@@ -133,10 +154,6 @@ void shared_context(int n_threads)
     CHECK(v.visits > 0);
   }
   CHECK(still_bound == 0);
-  work.reset();
-  ctx->context.stop();
-  for(auto& t : network)
-    t.join();
 }
 }
 
@@ -172,9 +189,8 @@ TEST_CASE("a Beast WebSocket server stops while 3 threads run its context", "[we
 
 TEST_CASE("a Beast WebSocket server stopped by its own open handler", "[websocket]")
 {
-  auto ctx = std::make_shared<ossia::net::network_context>();
-  auto work = boost::asio::make_work_guard(ctx->context);
-  std::thread network{[&] { ctx->context.run(); }};
+  context_threads network{1};
+  auto& ctx = network.ctx;
   for(int i = 0; i < 300; i++)
   {
     ossia::net::websocket_server_beast server{ctx};
@@ -189,9 +205,6 @@ TEST_CASE("a Beast WebSocket server stopped by its own open handler", "[websocke
     REQUIRE(stopped);
     CHECK_FALSE(still_listening(server.local_port()));
   }
-  work.reset();
-  ctx->context.stop();
-  network.join();
 }
 
 TEST_CASE("a stopped Beast WebSocket server no longer listens", "[websocket]")
