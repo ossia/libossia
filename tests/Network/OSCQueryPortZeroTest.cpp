@@ -20,6 +20,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 using namespace std::chrono_literals;
 
@@ -143,9 +144,19 @@ TEST_CASE("test_oscquery_port_zero_mdns", "[oscquery][port-zero][mdns]")
   exposed_device d_given{given, 1852, 5852};
   exposed_device d_zero{zero, 0, 0};
 
+  std::vector<ossia::net::oscquery_connection_data> devices;
+  try
+  {
+    devices = ossia::net::list_oscquery_devices();
+  }
+  catch(const std::exception& e)
+  {
+    SKIP("mDNS browsing is not available: " << e.what());
+  }
+
   bool sees_given = false;
   int zero_port = -1;
-  for(auto& dev : ossia::net::list_oscquery_devices())
+  for(auto& dev : devices)
   {
     sees_given |= dev.name == given;
     if(dev.name == zero)
@@ -157,3 +168,4 @@ TEST_CASE("test_oscquery_port_zero_mdns", "[oscquery][port-zero][mdns]")
   CHECK(zero_port > 0);
   CHECK(zero_port == d_zero.proto->get_ws_port());
 }
+
