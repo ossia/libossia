@@ -174,6 +174,7 @@ public:
       : m_executor{socket.get_executor()}
       , m_ws{std::move(socket)}
       , m_close_timer{m_executor}
+      , m_ping_timer{m_executor}
       , m_state{std::move(st)}
   {
     m_frames.reserve(max_frames_per_write);
@@ -309,8 +310,16 @@ private:
 
       websocket::stream_base::timeout opt;
       opt.handshake_timeout = limits.ws_handshake_timeout;
-      opt.idle_timeout = limits.ws_idle_timeout;
-      opt.keep_alive_pings = true;
+      if(limits.ws_idle_timeout.count() > 0)
+      {
+        opt.idle_timeout = limits.ws_idle_timeout;
+        opt.keep_alive_pings = true;
+      }
+      else
+      {
+        opt.idle_timeout = websocket::stream_base::none();
+        opt.keep_alive_pings = false;
+      }
       m_ws.set_option(opt);
       m_ws.read_message_max(limits.read_message_max);
 
@@ -442,6 +451,9 @@ private:
 
     m_phase = phase::open;
     m_beast_read = std::chrono::steady_clock::now();
+    if(m_state->limits.ws_idle_timeout.count() <= 0
+       && m_state->limits.ws_ping_interval.count() > 0)
+      arm_ping();
     auto self = shared_from_this();
     m_notified_open = notify("open", [&] {
       if(m_state->on_open)
@@ -463,8 +475,9 @@ private:
     {
       if(n == max_inline_batch)
       {
+        const auto idle = m_state->limits.ws_idle_timeout;
         if(std::chrono::steady_clock::now() - m_beast_read
-           >= m_state->limits.ws_idle_timeout / 4)
+           >= (idle.count() > 0 ? idle / 4 : std::chrono::milliseconds{1000}))
           break;
         boost::asio::post(m_executor, [self = shared_from_this()] { self->do_read_ws(); });
         return;
@@ -739,6 +752,32 @@ private:
     }
   }
 
+  void arm_ping()
+  {
+    m_ping_timer.expires_after(m_state->limits.ws_ping_interval);
+    m_ping_timer.async_wait([w = weak_from_this()](beast::error_code ec) {
+      if(ec)
+        return;
+      if(auto self = w.lock())
+        self->on_ping();
+    });
+  }
+
+  void on_ping()
+  {
+    if(m_phase != phase::open)
+      return;
+    if(!m_ping_in_flight)
+    {
+      m_ping_in_flight = true;
+      m_ws.async_ping({}, [w = weak_from_this()](beast::error_code) {
+        if(auto self = w.lock())
+          self->m_ping_in_flight = false;
+      });
+    }
+    arm_ping();
+  }
+
   void drop_pending()
   {
     m_queued.fetch_sub(m_queue.drop_all(), std::memory_order_relaxed);
@@ -757,6 +796,7 @@ private:
     m_phase = phase::done;
     m_stopped.store(true, std::memory_order_relaxed);
     m_close_timer.cancel();
+    m_ping_timer.cancel();
     drop_pending();
     if(m_writing)
       abort();
@@ -797,6 +837,7 @@ private:
   std::optional<http::request_parser<http::string_body>> m_parser;
   http::response<http::string_body> m_response;
   boost::asio::steady_timer m_close_timer;
+  boost::asio::steady_timer m_ping_timer;
   std::shared_ptr<beast_server_state> m_state;
 
   struct raw_write
@@ -828,6 +869,7 @@ private:
   std::atomic_bool m_overflowed{};
   bool m_writing{};
   bool m_notified_open{};
+  bool m_ping_in_flight{};
 };
 
 template <typename ConstBufferSequence>
@@ -1042,6 +1084,11 @@ websocket_server_beast::~websocket_server_beast()
 void websocket_server_beast::set_limits(const websocket_server_limits& l)
 {
   m_state->limits = l;
+}
+
+const websocket_server_limits& websocket_server_beast::limits() const noexcept
+{
+  return m_state->limits;
 }
 
 void websocket_server_beast::set_serve_http(bool b)

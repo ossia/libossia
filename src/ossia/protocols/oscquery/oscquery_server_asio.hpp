@@ -14,6 +14,7 @@
 #include <nano_signal_slot.hpp>
 
 #include <atomic>
+#include <chrono>
 namespace osc
 {
 template <typename T>
@@ -85,6 +86,15 @@ public:
 
   bool force_ws() const noexcept { return m_forceWS.load(std::memory_order_relaxed); }
   void set_force_ws(bool forceWS) noexcept;
+
+  /**
+   * @brief A WebSocket client from which nothing at all has come for this
+   * long is disconnected; it is pinged after half of it, and a client that
+   * answers pings is kept however long it stays idle. 5 minutes by default; 0:
+   * never, the client then still being pinged.
+   * Before set_device().
+   */
+  void set_client_idle_timeout(std::chrono::milliseconds t);
 
   /**
    * @brief Whether the server applies the ACCESS of its parameters to what
