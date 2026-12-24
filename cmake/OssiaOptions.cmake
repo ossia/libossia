@@ -381,4 +381,5 @@ function(ossia_add_test TESTNAME TESTSRCS)
     target_link_libraries(ossia_${TESTNAME} PUBLIC ${OSSIA_LINK_OPTIONS} ossia Catch2::Catch2WithMain)
 
     add_test(NAME ossia_target_${TESTNAME} COMMAND ossia_${TESTNAME})
+    set_tests_properties(ossia_target_${TESTNAME} PROPERTIES SKIP_RETURN_CODE 4)
 endFunction()
