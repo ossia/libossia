@@ -11,6 +11,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <limits>
 #include <memory>
 
 namespace
@@ -143,6 +144,19 @@ TEST_CASE("An automated gain applies in the tick it arrives", "[dataflow][interv
   Chain c{{1., 1.}};
   c.interval->audio_out.gain_inlet.data.write_value(0.25f, 0);
   check_levels(c.tick(), {0.25, 0.25});
+}
+
+TEST_CASE("An automated gain that is not finite is ignored", "[dataflow][interval][gain]")
+{
+  Chain c{{1., 1.}};
+  for(float bad :
+      {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()})
+  {
+    c.interval->audio_out.gain_inlet.data.write_value(0.25f, 0);
+    c.tick();
+    c.interval->audio_out.gain_inlet.data.write_value(bad, 0);
+    check_levels(c.tick(), {0.25, 0.25});
+  }
 }
 
 TEST_CASE("A unity interval passes its input through", "[dataflow][interval][gain]")

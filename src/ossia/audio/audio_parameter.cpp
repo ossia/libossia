@@ -4,6 +4,7 @@
 
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/detail/math.hpp>
+#include <ossia/math/safe_math.hpp>
 #include <ossia/network/common/complex_type.hpp>
 
 namespace ossia
@@ -111,8 +112,10 @@ value audio_parameter::value() const
 
 ossia::value audio_parameter::set_value(const ossia::value& v)
 {
-  auto flt = ossia::convert<float>(v);
-  auto vol = ossia::clamp(flt, 0.f, 1.f);
+  const auto flt = ossia::convert<float>(v);
+  if(ossia::safe_isnan(flt))
+    return gain();
+  const auto vol = ossia::clamp(flt, 0.f, 1.f);
   if(m_gain.exchange(vol, std::memory_order_relaxed) != vol)
     send(vol);
   return vol;
