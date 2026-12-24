@@ -30,6 +30,8 @@ public:
   static constexpr std::size_t default_read_message_max = 32'000'000;
   static constexpr std::chrono::milliseconds default_connect_timeout{30'000};
   static constexpr std::chrono::milliseconds default_close_timeout{1'000};
+  static constexpr std::chrono::milliseconds default_ping_interval{5'000};
+  static constexpr std::chrono::milliseconds default_idle_timeout{15'000};
 
   websocket_client_beast(boost::asio::io_context& ctx);
 
@@ -55,6 +57,15 @@ public:
 
   /// Bound on resolving, connecting and the opening handshake. Before connect().
   void set_connect_timeout(std::chrono::milliseconds t) noexcept;
+
+  /// The client pings the server at this interval. Above 0 and below the idle
+  /// timeout, or half the idle timeout is used. Before connect().
+  void set_ping_interval(std::chrono::milliseconds t) noexcept;
+
+  /// With nothing at all from the server for this long, any frame or part of
+  /// one counting, the connection closes. 0: never, and no pings. Before
+  /// connect().
+  void set_idle_timeout(std::chrono::milliseconds t) noexcept;
 
   /// Largest message accepted from the server. Before connect().
   void set_read_message_max(std::size_t bytes) noexcept;
