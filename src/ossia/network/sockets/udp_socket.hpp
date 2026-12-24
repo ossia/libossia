@@ -20,6 +20,7 @@
 #include <nano_signal_slot.hpp>
 
 #include <condition_variable>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -89,6 +90,19 @@ public:
     }
     if(ec)
       throw boost::system::system_error{ec};
+    struct close_on_failure
+    {
+      proto::socket& socket;
+      int exceptions = std::uncaught_exceptions();
+      ~close_on_failure()
+      {
+        if(std::uncaught_exceptions() > exceptions)
+        {
+          boost::system::error_code ignore;
+          socket.close(ignore);
+        }
+      }
+    } guard{m_socket};
     if(m_endpoint.address().is_v6())
       m_socket.set_option(boost::asio::ip::v6_only(false), ec);
     if(!m_multicast_group.empty())
