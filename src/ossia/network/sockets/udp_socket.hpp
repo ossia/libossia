@@ -17,6 +17,9 @@
 
 #include <nano_signal_slot.hpp>
 
+#include <memory>
+#include <mutex>
+
 namespace ossia::net
 {
 
@@ -40,11 +43,32 @@ public:
   {
   }
 
-  ~udp_receive_socket() = default;
+  //! Waits for a datagram being handled, or a close() being run, on another
+  //! thread; none of them touches the socket afterwards.
+  ~udp_receive_socket()
+  {
+    std::lock_guard lock{m_receiving->mutex};
+    m_receiving->on = false;
+    m_receiving->alive = false;
+  }
 
   void assign(int sock) { m_socket.assign(boost::asio::ip::udp::v4(), sock); }
+
+  //! No datagram is handed to a callback from now on; waits for one being
+  //! handled on another thread. Not to be called with a lock that callback
+  //! takes. open() receives again.
+  void stop_receiving()
+  {
+    std::lock_guard lock{m_receiving->mutex};
+    m_receiving->on = false;
+  }
+
   void open()
   {
+    {
+      std::lock_guard lock{m_receiving->mutex};
+      m_receiving->on = true;
+    }
 #if defined(__EMSCRIPTEN__)
     // A browser has no way to bind a port.
     return;
@@ -76,11 +100,17 @@ public:
   void close()
   {
     // Posts a lambda that can run after the socket is gone: the usual shutdown
-    // is close() followed by dropping the owner.
+    // is close() followed by dropping the owner, maybe on another thread. It
+    // runs under the mutex of m_receiving, which the destructor takes: a
+    // socket is not destroyed while it is being closed.
     if(m_socket.is_open())
     {
-      boost::asio::post(m_context, [this, alive = m_lifetime.watch()] {
+      boost::asio::post(
+          m_context, [this, alive = m_lifetime.watch(), receiving = m_receiving] {
         if(alive.expired())
+          return;
+        std::lock_guard lock{receiving->mutex};
+        if(!receiving->alive)
           return;
 
         try
@@ -99,8 +129,11 @@ public:
 
   //! The receive handler returns on operation_aborted before touching anything,
   //! and hands the callback a buffer rather than something referencing the
-  //! socket - so it is safe after the socket is gone. That early return is the
-  //! only thing making it so; SocketLifetimeTest checks it under ASan.
+  //! socket - so it is safe after the socket is gone; SocketLifetimeTest checks
+  //! it under ASan. The callback belongs to the owner of the socket: a datagram
+  //! is handed to it under the mutex of m_receiving, and only while receiving,
+  //! so that stop_receiving() and the destruction of the socket wait for a
+  //! datagram being handled on another thread, and none is handled after them.
   template <typename F>
   void receive(F f)
   {
@@ -110,8 +143,12 @@ public:
 #else
     m_socket.async_receive_from(
         boost::asio::mutable_buffer(&m_data[0], std::size(m_data)), m_endpoint,
-        [this, f](auto ec, std::size_t sz) {
+        [this, f, receiving = m_receiving](auto ec, std::size_t sz) {
       if(ec == boost::asio::error::operation_aborted)
+        return;
+      // Nothing of a socket that is gone or stopped is touched
+      std::lock_guard lock{receiving->mutex};
+      if(!receiving->on)
         return;
 
       if(!ec && sz > 0)
@@ -144,6 +181,15 @@ public:
   std::string m_multicast_interface;
   alignas(16) char m_data[65535];
   lifetime_token m_lifetime;
+
+  // Recursive: a callback, or on_close, may stop or destroy its own socket
+  struct receiving_state
+  {
+    std::recursive_mutex mutex;
+    bool on{true};
+    bool alive{true};
+  };
+  std::shared_ptr<receiving_state> m_receiving{std::make_shared<receiving_state>()};
 };
 
 class udp_send_socket
