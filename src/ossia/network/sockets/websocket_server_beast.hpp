@@ -25,7 +25,7 @@ struct websocket_server_limits
   std::chrono::milliseconds ws_idle_timeout{300000};
   //! For the peer to answer a close frame, or to close after an HTTP reply
   std::chrono::milliseconds close_timeout{1000};
-  //! Largest incoming WebSocket message, as websocketpp's default
+  //! Largest incoming WebSocket message
   std::size_t read_message_max{32000000};
   //! Outgoing bytes of a client not yet written, message being written and
   //! handler replies included. A message that would go past it disconnects
