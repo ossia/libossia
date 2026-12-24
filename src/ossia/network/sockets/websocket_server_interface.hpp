@@ -38,8 +38,13 @@ public:
   //! The port listened on, once listen() returned; 0 if unknown
   virtual uint16_t local_port() const noexcept;
   virtual void run() = 0;
-  //! Once it returns no handler runs and every connection is being closed
+  //! Once it returns no handler runs on another thread and every connection is
+  //! being closed
   virtual void stop() = 0;
+  //! Every connection is being closed and no handler starts, but one may still
+  //! run on another thread: wait_idle() waits for it
+  virtual void stop_without_waiting() { stop(); }
+  virtual void wait_idle() { }
   virtual void close(ws_connection_handle hdl) = 0;
 
   virtual void set_open_handler(ws_open_handler) = 0;

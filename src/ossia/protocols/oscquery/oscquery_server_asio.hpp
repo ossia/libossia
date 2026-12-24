@@ -110,6 +110,8 @@ public:
   Nano::Signal<void(const std::string&)> onClientDisconnected;
 
 protected:
+  //! Waits for the WebSocket handlers running on other threads
+  void wait_for_handlers();
   explicit oscquery_server_protocol_base(ossia::net::network_context_ptr ctx) = delete;
 
   // OSC callback
@@ -194,10 +196,8 @@ public:
   int get_osc_port() const noexcept { return m_oscPort; }
 
 private:
-  struct osc_receive_guard;
   uint16_t m_oscPort{};
   std::shared_ptr<osc_receiver_impl> m_oscServer;
-  std::shared_ptr<osc_receive_guard> m_oscGuard;
   bool m_oscOpen{};
   bool m_oscReceiving{};
   bool m_oscStopped{};

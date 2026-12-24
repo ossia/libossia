@@ -545,7 +545,7 @@ void oscquery_mirror_protocol::request_rename_node(
 
 host_info oscquery_mirror_protocol::get_host_info() const noexcept
 {
-  std::lock_guard lock{m_host_info_mutex};
+  ossia::lock_t lock{m_host_info_mutex};
   return m_host_info;
 }
 
@@ -720,7 +720,7 @@ bool oscquery_mirror_protocol::on_WSMessage(
           if(!info.osc_port)
             info.osc_port = std::stoi(m_queryPort);
           {
-            std::lock_guard lock{m_host_info_mutex};
+            ossia::lock_t lock{m_host_info_mutex};
             m_host_info = info;
           }
           // From here on, the local copy: get_host_info() reads m_host_info

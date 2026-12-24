@@ -1,12 +1,12 @@
 #pragma once
 
+#include <ossia/detail/call_gate.hpp>
 #include <ossia/detail/mutex.hpp>
 #include <ossia/network/sockets/udp_socket.hpp>
 #include <ossia/protocols/dense/dense_protocol.hpp>
 #include <ossia/protocols/oscquery/oscquery_fwd.hpp>
 
 #include <atomic>
-#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -23,11 +23,8 @@ struct oscquery_dense_shared_async_state
   }
 
   oscquery_mirror_asio_protocol_dense& self;
-  std::mutex mutex;
-  std::condition_variable idle;
-  int running{};
-  std::atomic_bool active{true};
-  std::mutex work;
+  ossia::call_gate gate;
+  ossia::mutex_t work;
 };
 
 class OSSIA_EXPORT oscquery_mirror_asio_protocol_dense final

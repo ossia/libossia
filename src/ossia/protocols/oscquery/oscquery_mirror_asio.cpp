@@ -65,7 +65,7 @@ oscquery_mirror_asio_protocol::oscquery_mirror_asio_protocol(
       || boost::istarts_with(m_queryHost, "wss://"))
   {
     m_protocol_to_use = unsupported;
-    m_async_state->active = false;
+    m_async_state->gate.close();
     logger().error(
         "OSCQuery mirror: {} needs TLS, which this client does not implement",
         m_queryHost);
@@ -636,7 +636,7 @@ void oscquery_mirror_asio_protocol::on_host_info(
 void oscquery_mirror_asio_protocol::request_osc_streaming(async_state& run)
 {
   const uint16_t local_server_port = m_osc_port;
-  if(!run.active || !run.osc_streaming_wanted || !m_hasWS || local_server_port == 0)
+  if(run.gate.closed() || !run.osc_streaming_wanted || !m_hasWS || local_server_port == 0)
     return;
   if(run.osc_streaming_requested.exchange(true))
     return;

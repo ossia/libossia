@@ -3,6 +3,7 @@
 #include "oscquery_server_asio.hpp"
 
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/call_gate.hpp>
 #include <ossia/detail/mutex.hpp>
 #include <ossia/detail/string_map.hpp>
 #include <ossia/network/base/osc_address.hpp>
@@ -30,55 +31,15 @@
 #include <ossia/network/sockets/websocket_server_beast.hpp>
 #include <ossia/protocols/oscquery/oscquery_client_asio.hpp>
 
-#include <condition_variable>
 #include <mutex>
 #include <optional>
 #include <thread>
 namespace ossia::oscquery_asio
 {
 
-struct oscquery_server_protocol::osc_receiver_impl : ossia::net::udp_receive_socket
+struct oscquery_server_protocol::osc_receiver_impl : ossia::net::udp_guarded_receiver
 {
-  using udp_receive_socket::udp_receive_socket;
-};
-
-struct oscquery_server_protocol::osc_receive_guard
-{
-  std::mutex mutex;
-  std::condition_variable idle;
-  bool alive TS_GUARDED_BY(mutex){true};
-  int running TS_GUARDED_BY(mutex){};
-  std::thread::id runner TS_GUARDED_BY(mutex){};
-
-  bool enter()
-  {
-    std::lock_guard lock{mutex};
-    if(!alive)
-      return false;
-    ++running;
-    runner = std::this_thread::get_id();
-    return true;
-  }
-
-  void leave()
-  {
-    {
-      std::lock_guard lock{mutex};
-      --running;
-    }
-    idle.notify_all();
-  }
-
-  //! Waits for a receive running on another thread; one running on this
-  //! thread is the caller
-  void stop()
-  {
-    std::unique_lock lock{mutex};
-    alive = false;
-    idle.wait(lock, [this] {
-      return running == 0 || runner == std::this_thread::get_id();
-    });
-  }
+  using udp_guarded_receiver::udp_guarded_receiver;
 };
 
 static uintptr_t
@@ -157,6 +118,7 @@ oscquery_server_protocol_base::~oscquery_server_protocol_base()
     dev.on_node_renamed.disconnect<&oscquery_server_protocol_base::on_nodeRenamed>(this);
   }
   stop();
+  wait_for_handlers();
 }
 
 bool oscquery_server_protocol_base::pull(net::parameter_base&)
@@ -475,26 +437,26 @@ void oscquery_server_protocol_base::set_device(net::device_base& dev)
 
 void oscquery_server_protocol_base::stop()
 {
-  if(m_websocketServer)
+  try
   {
-    try
-    {
-      // Closes every connection; no callback of ours runs afterwards
+    if(ossia::net::running_value_callbacks())
+      m_websocketServer->stop_without_waiting();
+    else
       m_websocketServer->stop();
-    }
-    catch(...)
-    {
-      logger().error("Error when stopping WS server");
-    }
-
-    {
-      lock_t lock(m_clientsMutex);
-      m_clients.clear();
-      m_clientCount = 0;
-    }
-
-    m_websocketServer.reset();
   }
+  catch(...)
+  {
+    logger().error("Error when stopping WS server");
+  }
+
+  lock_t lock(m_clientsMutex);
+  m_clients.clear();
+  m_clientCount = 0;
+}
+
+void oscquery_server_protocol_base::wait_for_handlers()
+{
+  m_websocketServer->wait_idle();
 }
 
 void oscquery_server_protocol_base::set_force_ws(bool forceWS) noexcept
@@ -834,7 +796,6 @@ oscquery_server_protocol::oscquery_server_protocol(
     , m_oscServer{std::make_shared<osc_receiver_impl>(
           ossia::net::inbound_socket_configuration{"::", osc_port},
           m_context->context)}
-    , m_oscGuard{std::make_shared<osc_receive_guard>()}
 
 {
 }
@@ -845,8 +806,7 @@ void oscquery_server_protocol::set_device(ossia::net::device_base& dev)
   {
     m_oscServer->open();
     m_oscOpen = true;
-    boost::system::error_code ec;
-    if(auto port = m_oscServer->m_socket.local_endpoint(ec).port(); !ec && port != 0)
+    if(auto port = m_oscServer->local_port(); port != 0)
     {
       m_oscPort = port;
       ossia::get<ossia::net::udp_server_configuration>(m_oscConf[0]).port = port;
@@ -855,21 +815,10 @@ void oscquery_server_protocol::set_device(ossia::net::device_base& dev)
 
   oscquery_server_protocol_base::set_device(dev);
 
-  // The pending receive owns the socket, so that it outlives its handlers when
-  // this protocol is destroyed while the context runs
   if(!m_oscReceiving && !m_oscStopped)
   {
-    m_oscServer->receive([this, socket = m_oscServer, guard = m_oscGuard](
-                             const char* data, std::size_t sz) {
-      if(!guard->enter())
-        return;
-      struct leave_guard
-      {
-        osc_receive_guard& g;
-        ~leave_guard() { g.leave(); }
-      } leave{*guard};
-      process_raw_osc_data(data, sz);
-    });
+    m_oscServer->receive(
+        [this](const char* data, std::size_t sz) { process_raw_osc_data(data, sz); });
     m_oscReceiving = true;
   }
 
@@ -896,18 +845,11 @@ void oscquery_server_protocol::update_zeroconf()
 
 void oscquery_server_protocol::stop()
 {
-  m_oscGuard->stop();
-
-  try
-  {
-    if(m_oscOpen && !m_oscStopped)
-      m_oscServer->close();
-    m_oscStopped = true;
-  }
-  catch(...)
-  {
-    logger().error("Error when stopping osc server");
-  }
+  if(ossia::net::running_value_callbacks())
+    m_oscServer->close_without_waiting();
+  else
+    m_oscServer->close();
+  m_oscStopped = true;
   oscquery_server_protocol_base::stop();
 }
 
@@ -927,5 +869,7 @@ oscquery_server_protocol::~oscquery_server_protocol()
     dev.on_node_renamed.disconnect<&oscquery_server_protocol::on_nodeRenamed>(this);
   }
   stop();
+  m_oscServer->wait_idle();
+  wait_for_handlers();
 }
 }
