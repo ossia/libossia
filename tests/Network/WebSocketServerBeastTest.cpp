@@ -1311,3 +1311,46 @@ TEST_CASE("ws_server_without_idle_timeout_pings_and_keeps_its_clients", "[ws_ser
   boost::beast::get_lowest_layer(peer.ws).close(ec);
   peer.io.run_for(500ms);
 }
+
+TEST_CASE("ws_server_pings_while_clients_leave_and_the_server_stops", "[ws_server][limits]")
+{
+  // Pings every 2 ms, while clients leave abruptly and the server stops,
+  // many times over a context shared with other servers
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  for(int round = 0; round < 40; round++)
+  {
+    auto server = std::make_unique<websocket_server_beast>(ctx);
+    websocket_server_limits lim;
+    lim.ws_idle_timeout = 0ms;
+    lim.ws_ping_interval = 2ms;
+    server->set_limits(lim);
+    server->set_message_handler(
+        [](const ws_connection_handle&, ws_opcode, const std::string&) {
+      return server_reply{};
+    });
+    server->listen(0);
+    const auto port = server->local_port();
+
+    std::vector<std::thread> clients;
+    for(int c = 0; c < 4; c++)
+      clients.emplace_back([port, c, round] {
+        ws_peer peer;
+        if(!peer.connect(port))
+          return;
+        boost::beast::flat_buffer buffer;
+        peer.io.restart();
+        peer.ws.async_read(buffer, [](boost::system::error_code, std::size_t) {});
+        peer.io.run_for(std::chrono::milliseconds(5 + (c * 7 + round) % 20));
+        boost::system::error_code ec;
+        boost::beast::get_lowest_layer(peer.ws).close(ec);
+        peer.io.run_for(2ms);
+      });
+    std::this_thread::sleep_for(std::chrono::milliseconds(3 + round % 15));
+    server->stop();
+    server.reset();
+    for(auto& t : clients)
+      t.join();
+  }
+  SUCCEED();
+}
