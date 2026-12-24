@@ -11,16 +11,21 @@
 #include "include_catch.hpp"
 
 #include <ossia/dataflow/nodes/sound_libav.hpp>
+#include <ossia/dataflow/nodes/sound_utils.hpp>
 #include <ossia/detail/libav.hpp>
 #include <ossia/detail/thread.hpp>
 
+#include <algorithm>
 #include <cmath>
 
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 extern "C" {
@@ -28,6 +33,7 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/log.h>
+#include <libavutil/mem.h>
 }
 
 namespace
@@ -220,6 +226,65 @@ struct Reader
   }
 };
 
+//! Counts how often the files opened in its lifetime are repositioned.
+struct SeekCounter
+{
+  static inline int seeks = 0;
+
+  SeekCounter()
+  {
+    seeks = 0;
+    ossia::libav_custom_open() = &open;
+  }
+  ~SeekCounter() { ossia::libav_custom_open() = nullptr; }
+
+  static int read(void* f, uint8_t* data, int n)
+  {
+    const auto got = std::fread(data, 1, n, static_cast<std::FILE*>(f));
+    return got > 0 ? int(got) : AVERROR_EOF;
+  }
+
+  static int64_t seek(void* opaque, int64_t offset, int whence)
+  {
+    auto f = static_cast<std::FILE*>(opaque);
+    if(!(whence & AVSEEK_SIZE))
+    {
+      seeks++;
+      return std::fseek(f, long(offset), whence & ~AVSEEK_FORCE) == 0 ? std::ftell(f)
+                                                                      : -1;
+    }
+    const long at = std::ftell(f);
+    std::fseek(f, 0, SEEK_END);
+    const long size = std::ftell(f);
+    std::fseek(f, at, SEEK_SET);
+    return size;
+  }
+
+  static AVFormatContext* open(const char* path, void*& owner, void (*&free)(void*))
+  {
+    // Smaller than what a seek skips, or it stays within the buffer unseen
+    constexpr int buffer_size = 256;
+    std::FILE* f = std::fopen(path, "rb");
+    if(!f)
+      return nullptr;
+    AVIOContext* io = avio_alloc_context(
+        static_cast<unsigned char*>(av_malloc(buffer_size)), buffer_size, 0, f, read,
+        nullptr, seek);
+    owner = io;
+    free = [](void* ptr) {
+      auto io = static_cast<AVIOContext*>(ptr);
+      std::fclose(static_cast<std::FILE*>(io->opaque));
+      av_freep(&io->buffer);
+      avio_context_free(&io);
+    };
+    AVFormatContext* format = avformat_alloc_context();
+    format->pb = io;
+    if(avformat_open_input(&format, path, nullptr, nullptr) != 0)
+      return nullptr;
+    return format;
+  }
+};
+
 //! The shift that best aligns b on a (b[i + lag] ~ a[i]), and how well.
 std::pair<int, double>
 best_lag(const std::vector<float>& a, const std::vector<float>& b, int max_lag)
@@ -387,4 +452,215 @@ TEST_CASE(
     }
   }
   CHECK(tested > 0);
+}
+
+TEST_CASE(
+    "The libav streaming node goes back over what it reads forwards",
+    "[sound][libav][backward]")
+{
+  ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+  av_log_set_level(AV_LOG_ERROR);
+  TempDir dir;
+  const Codec& flac = codecs[0];
+  const std::string path = (dir.path / "chirp.flac").string();
+  if(const auto why = encode(path, flac, chirp(flac.rate)); !why.empty())
+    SKIP(why);
+
+  const bool loops = GENERATE(false, true);
+  const int64_t offset = GENERATE(0, 5000, -300);
+  INFO((loops ? "looping" : "once") << ", offset " << offset);
+  Reader r{path, flac.rate};
+  r.node.m_loops = loops;
+  r.node.m_loop_duration_samples = 1000;
+  r.node.m_start_offset_samples = offset;
+
+  // Within a pass, over the start of the loop, over several passes
+  for(const auto [start, count] :
+      {std::pair{900, 512}, {200, 512}, {0, 512}, {3100, 512}, {-1200, 512}, {4000, 2500}})
+  {
+    std::vector<float> backward(count, 12345.f);
+    float* out[1] = {backward.data()};
+    r.node.fetch_audio_backward(start, count, out);
+    const auto forward = r.read(start - count + 1, count);
+    const auto differs
+        = std::mismatch(backward.begin(), backward.end(), forward.rbegin()).first;
+    INFO(count << " frames from " << start);
+    CHECK(differs - backward.begin() == count);
+  }
+}
+
+TEST_CASE(
+    "The libav streaming node does not look again for what is after the end",
+    "[sound][libav][end]")
+{
+  ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+  av_log_set_level(AV_LOG_QUIET);
+  TempDir dir;
+  const Codec& codec = GENERATE(from_range(std::begin(codecs), std::end(codecs)));
+  const auto sig = chirp(codec.rate);
+  const std::string path = (dir.path / (std::string{"end."} + codec.extension)).string();
+  INFO("codec " << codec.encoder);
+  if(const auto why = encode(path, codec, sig); !why.empty())
+    SKIP(why);
+
+  // Shorter than what its header says
+  const bool truncated = GENERATE(false, true);
+  if(truncated)
+    std::filesystem::resize_file(path, std::filesystem::file_size(path) * 7 / 10);
+  INFO((truncated ? "truncated" : "whole"));
+
+  SeekCounter counter;
+  if(ossia::libav_handle h; h.open(path, 0, codec.rate), !h)
+    SKIP("does not open without its end");
+  Reader r{path, codec.rate};
+  const int64_t loop = GENERATE(0, 48, 1000);
+  INFO("loop of " << loop);
+  r.node.m_loops = loop > 0;
+  r.node.m_loop_duration_samples = loop;
+  r.node.m_start_offset_samples = int64_t(sig.size()) + codec.rate / 2;
+
+  const std::vector<float> silence(128, 0.f);
+  CHECK(r.read(0, 128) == silence);
+  const int once = counter.seeks;
+  for(int k = 1; k < 50; k++)
+    REQUIRE(r.read(k * 128, 128) == silence);
+  std::vector<float> back(128, 12345.f);
+  float* out[1] = {back.data()};
+  for(int k = 50; k > 0; k--)
+  {
+    r.node.fetch_audio_backward(k * 128 - 1, 128, out);
+    REQUIRE(back == silence);
+  }
+  // A file which ends on an error is tried again from time to time
+  CHECK(counter.seeks <= (truncated ? 2 * once : once));
+
+  // What is before the end is still there
+  r.node.m_loops = false;
+  r.node.m_start_offset_samples = 0;
+  check_lands(codec, sig, 20000, r.read(20000, 8192));
+}
+
+TEST_CASE(
+    "The libav streaming node finds the last frames of a file",
+    "[sound][libav][end]")
+{
+  ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+  av_log_set_level(AV_LOG_QUIET);
+  TempDir dir;
+  const Codec& flac = codecs[0];
+  // Noise: large blocks, which the search of the demuxer steps over
+  std::vector<float> sig(int(seconds * flac.rate));
+  std::mt19937 random;
+  for(float& s : sig)
+    s = int(random() % 1000) / 1000.f - 0.5f;
+  const std::string path = (dir.path / "last.flac").string();
+  if(const auto why = encode(path, flac, sig); !why.empty())
+    SKIP(why);
+
+  for(int64_t before = 512; before <= 16384; before += 512)
+  {
+    INFO(before << " frames before the end");
+    Reader r{path, flac.rate};
+    const auto got = r.read(int64_t(sig.size()) - before, 512);
+    const auto want = sig.end() - before;
+    CHECK(std::equal(got.begin(), got.end(), want, [](float a, float b) {
+      return std::abs(a - b) < 1e-4f;
+    }));
+  }
+}
+
+TEST_CASE(
+    "The libav streaming node reads what was written after the end it met",
+    "[sound][libav][end]")
+{
+  ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+  av_log_set_level(AV_LOG_QUIET);
+  TempDir dir;
+  const Codec& flac = codecs[0];
+  const auto sig = chirp(flac.rate);
+  const std::string path = (dir.path / "growing.flac").string();
+  if(const auto why = encode(path, flac, sig); !why.empty())
+    SKIP(why);
+
+  std::string content;
+  {
+    std::ifstream f{path, std::ios::binary};
+    content.assign(std::istreambuf_iterator<char>{f}, {});
+  }
+  std::filesystem::resize_file(path, content.size() / 2);
+
+  Reader r{path, flac.rate};
+  const int64_t at = int64_t(sig.size()) - 8192;
+  const std::vector<float> silence(4096, 0.f);
+  CHECK(r.read(at, 4096) == silence);
+  CHECK(r.read(at, 4096) == silence);
+
+  {
+    std::ofstream f{path, std::ios::binary | std::ios::app};
+    f.write(
+        content.data() + content.size() / 2, content.size() - content.size() / 2);
+  }
+  check_lands(flac, sig, at, r.read(at, 4096));
+}
+
+TEST_CASE(
+    "Each pass of a loop of the libav streaming node reads the same samples",
+    "[sound][libav][loop]")
+{
+  ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+  av_log_set_level(AV_LOG_ERROR);
+  TempDir dir;
+  const Codec& flac = codecs[0];
+  const std::string path = (dir.path / "loop.flac").string();
+  if(const auto why = encode(path, flac, chirp(flac.rate)); !why.empty())
+    SKIP(why);
+
+  constexpr int out_rate = 48000;
+  const auto in_memory = chirp(out_rate);
+
+  const int64_t loop = GENERATE(48, 1000, 30000);
+  const int64_t offset = GENERATE(0, 20011, -300);
+  const int64_t from = GENERATE(0, 700);
+  const bool backward = GENERATE(false, true);
+  INFO("loop of " << loop << " at " << offset << ", from " << from);
+  INFO((backward ? "backwards" : "forwards"));
+
+  SeekCounter counter;
+  Reader r{path, out_rate};
+  r.node.m_loops = true;
+  r.node.m_loop_duration_samples = loop;
+  r.node.m_start_offset_samples = offset;
+
+  const int64_t count = 3 * loop;
+  std::vector<float> got(count, 12345.f), want(count, 0.f);
+  int once{};
+  for(int64_t k = 0; k < count; k += 128)
+  {
+    const int64_t n = std::min<int64_t>(128, count - k);
+    float* out[1] = {got.data() + k};
+    float* mem[1] = {want.data() + k};
+    ossia::audio_span<float> src;
+    src.emplace_back(in_memory.data(), in_memory.size());
+    if(backward)
+    {
+      r.node.fetch_audio_backward(from - k, n, out);
+      ossia::read_audio_from_buffer_backward(
+          src, from - k, n, offset, loop, true, mem);
+    }
+    else
+    {
+      r.node.fetch_audio(from + k, n, out);
+      ossia::read_audio_from_buffer(src, from + k, n, offset, loop, true, mem);
+    }
+    if(k < loop)
+      once = counter.seeks;
+  }
+
+  CHECK(std::equal(got.begin() + loop, got.end(), got.begin()));
+  CHECK(counter.seeks == once);
+  double error = 0.;
+  for(int64_t i = 0; i < count; i++)
+    error = std::max(error, std::abs(double(got[i]) - want[i]));
+  // The resampler starts anywhere between two samples: half a sample at 3 kHz
+  CHECK(error < 0.1);
 }
