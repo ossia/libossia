@@ -440,6 +440,7 @@ void oscquery_server_protocol_base::stop()
   // Withdraw the announcement first: clients that look the server up by name
   // stop finding it before its connections close, and a server stopped but
   // not destroyed is no longer announced.
+  m_stopped = true;
   m_zeroconfServerWS = {};
 
   try
@@ -748,6 +749,9 @@ catch(...)
 
 void oscquery_server_protocol_base::update_zeroconf()
 {
+  if(m_stopped)
+    return;
+
   try
   {
     m_zeroconfServerWS = net::make_zeroconf_server(
@@ -842,6 +846,9 @@ void oscquery_server_protocol::set_device(ossia::net::device_base& dev)
 
 void oscquery_server_protocol::update_zeroconf()
 {
+  if(m_stopped)
+    return;
+
   try
   {
     int port = ossia::get<ossia::net::udp_server_configuration>(m_oscConf[0]).port;
@@ -860,6 +867,7 @@ void oscquery_server_protocol::update_zeroconf()
 
 void oscquery_server_protocol::stop()
 {
+  m_stopped = true;
   m_zeroconfServerOSC = {};
   if(ossia::net::running_value_callbacks())
     m_oscServer->close_without_waiting();
