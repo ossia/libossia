@@ -81,6 +81,24 @@ TEST_CASE("/out/main scales the root's output once", "[audio][main][gain]")
       CHECK(s == Catch::Approx(0.5));
 }
 
+TEST_CASE("A gain that is not a number is ignored", "[audio][main][gain]")
+{
+  Card c;
+  c.proto->main_audio_out->set_value(0.5f);
+  c.proto->audio_outs[1]->set_value(0.5f);
+  const ossia::value nan = std::numeric_limits<float>::quiet_NaN();
+  CHECK(c.proto->main_audio_out->set_value(nan) == ossia::value{0.5f});
+  c.proto->audio_outs[1]->push_value(nan);
+
+  const auto write = [&] { c.proto->main_audio_out->push_value(Card::constant(2, 1.)); };
+  c.tick(write);
+  c.tick(write);
+  for(float s : c.out_buffers[0])
+    CHECK(s == Catch::Approx(0.5));
+  for(float s : c.out_buffers[1])
+    CHECK(s == Catch::Approx(0.25));
+}
+
 TEST_CASE("/out/N scales everything its channel gets, after the sum", "[audio][main][gain]")
 {
   Card c;
