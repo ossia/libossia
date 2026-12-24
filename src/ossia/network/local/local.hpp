@@ -62,6 +62,8 @@ private:
       m_protocols_to_register TS_GUARDED_BY(m_protocols_mutex);
   using protocol_list = std::vector<std::unique_ptr<ossia::net::protocol_base>>;
   void append(protocol_list& list, protocol_list& added);
+  void retire(protocol_list& removed);
+  void end_exposing();
 
   // push() takes m_protocols_mutex on the thread of the execution: nothing
   // allocates or waits under it. The lists change under m_lifecycle_mutex,
@@ -73,6 +75,8 @@ private:
   int m_stopping{};
   uint64_t m_clears{};
   std::vector<const ossia::net::protocol_base*> m_removed_while_stopping;
+  int m_exposing{};
+  protocol_list m_retired;
 };
 
 using local_protocol = multiplex_protocol;

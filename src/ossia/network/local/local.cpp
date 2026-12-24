@@ -15,10 +15,9 @@ static void observe_rec(protocol_base& proto, ossia::net::node_base& n)
   {
     if(auto addr = cld->get_parameter())
     {
-      if(!addr->callbacks_empty())
-      {
+      std::lock_guard lck{addr->m_mutx};
+      if(!addr->m_callbacks.empty())
         proto.observe_quietly(*addr, true);
-      }
     }
     observe_rec(proto, *cld);
   }
@@ -143,6 +142,7 @@ void multiplex_protocol::stop()
     }
     if(--m_stopping == 0)
       m_removed_while_stopping.clear();
+    retire(removed);
   }
   // Destroyed here, outside the locks
 }
@@ -182,18 +182,49 @@ void multiplex_protocol::set_device(device_base& dev)
   {
     std::lock_guard lifecycle{m_lifecycle_mutex};
     m_device = &dev;
-    lock_guard guard(m_protocols_mutex);
-    pending.swap(m_protocols_to_register);
+    {
+      lock_guard guard(m_protocols_mutex);
+      pending.swap(m_protocols_to_register);
+    }
+    if(pending.empty())
+      return;
+    m_exposing++;
   }
+  std::vector<protocol_base*> exposed;
+  exposed.reserve(pending.size());
   for(auto& p : pending)
   {
     p->set_device(dev);
-
-    // Expose all the addresses with callbacks
-    observe_rec(*p, dev.get_root_node());
+    exposed.push_back(p.get());
   }
-  std::lock_guard lifecycle{m_lifecycle_mutex};
-  append(m_protocols, pending);
+  {
+    std::lock_guard lifecycle{m_lifecycle_mutex};
+    append(m_protocols, pending);
+  }
+  for(auto* p : exposed)
+    observe_rec(*p, dev.get_root_node());
+  end_exposing();
+}
+
+void multiplex_protocol::end_exposing()
+{
+  protocol_list retired;
+  {
+    std::lock_guard lifecycle{m_lifecycle_mutex};
+    if(--m_exposing == 0)
+      retired.swap(m_retired);
+  }
+}
+
+void multiplex_protocol::retire(protocol_list& removed)
+{
+  if(m_exposing > 0)
+  {
+    for(auto& p : removed)
+      if(p)
+        m_retired.push_back(std::move(p));
+    removed.clear();
+  }
 }
 
 void multiplex_protocol::expose_to(std::unique_ptr<protocol_base> p)
@@ -221,16 +252,20 @@ void multiplex_protocol::expose_to(std::unique_ptr<protocol_base> p)
         append(m_protocols_to_register, added);
         return;
       }
+      m_exposing++;
     }
 
-    p->set_device(*dev);
-
-    // Expose all the addresses with callbacks
-    observe_rec(*p, dev->get_root_node());
+    auto& exposed = *p;
+    exposed.set_device(*dev);
 
     added.push_back(std::move(p));
-    std::lock_guard lifecycle{m_lifecycle_mutex};
-    append(m_protocols, added);
+    {
+      std::lock_guard lifecycle{m_lifecycle_mutex};
+      append(m_protocols, added);
+    }
+
+    observe_rec(exposed, dev->get_root_node());
+    end_exposing();
   }
 }
 
@@ -257,6 +292,10 @@ void multiplex_protocol::stop_expose_to(const protocol_base& p)
     // Being stopped: removed once stopped
     if(!removed[0] && !removed[1] && m_stopping > 0)
       m_removed_while_stopping.push_back(&p);
+    if(m_exposing > 0)
+      for(auto& r : removed)
+        if(r)
+          m_retired.push_back(std::move(r));
   }
   // Destroyed here, outside the locks
 }
@@ -271,6 +310,7 @@ void ossia::net::multiplex_protocol::clear()
       removed.swap(m_protocols);
     }
     m_clears++;
+    retire(removed);
   }
   // Destroyed here, outside the locks
 }
