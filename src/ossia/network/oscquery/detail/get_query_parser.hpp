@@ -179,9 +179,11 @@ public:
             }
           };
 
+          int ws_port = proto.m_websocketServer->local_port();
+          if(ws_port == 0)
+            ws_port = proto.get_ws_port();
           return oscquery::json_writer::query_host_info(
-              proto.get_device().get_name(), transports(), local_client_ip,
-              proto.get_ws_port());
+              proto.get_device().get_name(), transports(), local_client_ip, ws_port);
         }
       }
       return {};

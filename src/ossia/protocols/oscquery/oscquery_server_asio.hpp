@@ -171,7 +171,7 @@ protected:
   mutex_t m_clientsMutex;
 
   // The local ports
-  uint16_t m_wsPort{};
+  std::atomic<uint16_t> m_wsPort{};
   bool m_wsListens{};
 
   // Will only send changes through WS
