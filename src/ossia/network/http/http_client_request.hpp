@@ -1,6 +1,7 @@
 #pragma once
 #include <ossia/detail/config.hpp>
 
+#include <ossia/detail/case_insensitive.hpp>
 #include <ossia/detail/fmt.hpp>
 #include <ossia/detail/logger.hpp>
 #include <ossia/detail/parse_relax.hpp>
@@ -19,26 +20,12 @@ namespace ossia::net
 {
 using tcp = boost::asio::ip::tcp;
 
-inline bool http_iequals(std::string_view a, std::string_view b) noexcept
-{
-  if(a.size() != b.size())
-    return false;
-  for(std::size_t i = 0; i < a.size(); ++i)
-  {
-    const char x = (a[i] >= 'A' && a[i] <= 'Z') ? a[i] + ('a' - 'A') : a[i];
-    const char y = (b[i] >= 'A' && b[i] <= 'Z') ? b[i] + ('a' - 'A') : b[i];
-    if(x != y)
-      return false;
-  }
-  return true;
-}
-
 // Verbs are case-sensitive on the wire, but a script may well send "head":
 // comparing ASCII-case-insensitively keeps a bodiless reply from being taken
 // for a truncated one.
 inline bool http_verb_is(std::string_view verb, std::string_view upper) noexcept
 {
-  return http_iequals(verb, upper);
+  return ossia::case_insensitive_equal{}(verb, upper);
 }
 
 //! The value of a header line if its field name is `name`, whatever its case
@@ -46,7 +33,7 @@ inline std::optional<std::string_view>
 http_header_value(std::string_view line, std::string_view name) noexcept
 {
   if(line.size() <= name.size() || line[name.size()] != ':'
-     || !http_iequals(line.substr(0, name.size()), name))
+     || !ossia::case_insensitive_equal{}(line.substr(0, name.size()), name))
     return std::nullopt;
   auto value = line.substr(name.size() + 1);
   while(!value.empty() && (value.front() == ' ' || value.front() == '\t'))
@@ -77,7 +64,7 @@ inline bool http_last_coding_is_chunked(std::string_view codings) noexcept
     codings.remove_prefix(1);
   while(!codings.empty() && (codings.back() == ' ' || codings.back() == '\t'))
     codings.remove_suffix(1);
-  return http_iequals(codings, "chunked");
+  return ossia::case_insensitive_equal{}(codings, "chunked");
 }
 
 //! Largest body a chunked response may carry
@@ -135,13 +122,13 @@ public:
     for(const auto& [key, value] : headers)
     {
       fmt::format_to(fmt::appender(m_request), "{}: {}\r\n", key, value);
-      if(http_iequals(key, "Accept"))
+      if(ossia::case_insensitive_equal{}(key, "Accept"))
         hasAccept = true;
-      else if(http_iequals(key, "Connection"))
+      else if(ossia::case_insensitive_equal{}(key, "Connection"))
         hasConnection = true;
-      else if(http_iequals(key, "Content-Length"))
+      else if(ossia::case_insensitive_equal{}(key, "Content-Length"))
         hasContentLength = true;
-      else if(http_iequals(key, "Content-Type"))
+      else if(ossia::case_insensitive_equal{}(key, "Content-Type"))
         hasContentType = true;
     }
 
