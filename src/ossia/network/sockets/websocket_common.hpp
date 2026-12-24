@@ -15,7 +15,6 @@ enum class ws_opcode
 };
 
 /// Type-erased connection handle for WebSocket connections.
-/// Both websocketpp and beast use weak_ptr<void> for this purpose.
 using ws_connection_handle = std::weak_ptr<void>;
 
 /// Parsed pieces of a ws://, wss://, http:// or https:// URI.
