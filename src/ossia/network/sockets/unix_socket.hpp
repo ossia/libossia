@@ -202,7 +202,8 @@ public:
   void close()
   {
     boost::asio::post(m_context, [this, alive = m_lifetime.watch()] {
-      if(alive.expired())
+      ossia::call_gate::scope in{*alive};
+      if(!in)
         return;
 
       try

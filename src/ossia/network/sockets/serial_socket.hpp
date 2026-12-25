@@ -120,7 +120,8 @@ public:
         proto::stop_bits(static_cast<proto::stop_bits::type>(m_conf.stop_bits)));
 
     boost::asio::post(m_context, [this, alive = m_lifetime.watch()] {
-      if(alive.expired())
+      ossia::call_gate::scope in{*alive};
+      if(!in)
         return;
       on_open();
     });
@@ -141,7 +142,8 @@ public:
     {
       m_port.cancel();
       boost::asio::post(m_context, [this, alive = m_lifetime.watch()] {
-        if(alive.expired())
+        ossia::call_gate::scope in{*alive};
+        if(!in)
           return;
         m_port.close();
         on_close();

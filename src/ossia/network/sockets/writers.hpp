@@ -1,4 +1,5 @@
 #pragma once
+#include <ossia/detail/call_gate.hpp>
 #include <ossia/detail/config.hpp>
 
 #include <boost/asio/buffer.hpp>
@@ -15,27 +16,38 @@ namespace ossia::net
  *
  * Closing a descriptor does not make asio forget the operations pending on it:
  * they complete with operation_aborted on a later poll(), often after the owner
- * is gone. Handlers capture `this`, so they take a weak reference to this token
- * and give up once it has expired.
+ * is gone, and possibly on another thread than the one that destroys it.
+ * Handlers capture `this`, so they hold the gate of this token for as long as
+ * they use it, and give up once it is closed. Closing it waits for the
+ * handlers inside on other threads.
  *
- * Held by value in the tracked object, hence non-copyable.
+ * Held by value in the tracked object, hence non-copyable. Declare it after
+ * what its handlers use, so that it closes first.
  */
 struct lifetime_token
 {
+  using watch_type = std::shared_ptr<ossia::call_gate>;
+
   lifetime_token() = default;
   lifetime_token(const lifetime_token&) = delete;
   lifetime_token(lifetime_token&&) = delete;
   lifetime_token& operator=(const lifetime_token&) = delete;
   lifetime_token& operator=(lifetime_token&&) = delete;
+  ~lifetime_token() { reset(); }
 
-  [[nodiscard]] std::weak_ptr<void> watch() const noexcept { return m_token; }
+  [[nodiscard]] watch_type watch() const noexcept { return m_gate; }
 
-  //! Expire every watch. Members die after the destructor body, so a socket
-  //! closing itself there still looks alive unless this is called first.
-  void reset() noexcept { m_token.reset(); }
+  //! Close every watch and wait for the handlers inside. Members die after the
+  //! destructor body, so a socket closing itself there still looks alive
+  //! unless this is called first.
+  void reset() noexcept
+  {
+    m_gate->close();
+    m_gate->wait();
+  }
 
 private:
-  std::shared_ptr<void> m_token{std::make_shared<char>()};
+  watch_type m_gate{std::make_shared<ossia::call_gate>()};
 };
 
 template <typename T>

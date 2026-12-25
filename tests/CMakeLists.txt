@@ -77,6 +77,7 @@ if(NOT WIN32)
   ossia_add_test(OSC_Unix_SizeTest   "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSC_Unix_SizeTest.cpp")
   ossia_add_test(OSC_TCP_CobsTest   "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSC_TCP_CobsTest.cpp")
   ossia_add_test(OSC_Unix_CobsTest  "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSC_Unix_CobsTest.cpp")
+  ossia_add_test(StreamTeardownTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/StreamTeardownTest.cpp")
   ossia_add_test(FramingTest         "${CMAKE_CURRENT_SOURCE_DIR}/Network/FramingTest.cpp")
   # Destroying a socket with a read still pending. Meant to be run under ASan.
   ossia_add_test(SocketLifetimeTest  "${CMAKE_CURRENT_SOURCE_DIR}/Network/SocketLifetimeTest.cpp")

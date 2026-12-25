@@ -144,7 +144,8 @@ public:
     if(m_socket.is_open())
     {
       boost::asio::post(m_context, [this, alive = m_lifetime.watch()] {
-        if(alive.expired())
+        ossia::call_gate::scope in{*alive};
+        if(!in)
           return;
 
         boost::system::error_code ec;
@@ -388,7 +389,8 @@ public:
     if(m_socket.is_open())
     {
       boost::asio::post(m_context, [this, alive = m_lifetime.watch()] {
-        if(alive.expired())
+        ossia::call_gate::scope in{*alive};
+        if(!in)
           return;
 
         boost::system::error_code ec;

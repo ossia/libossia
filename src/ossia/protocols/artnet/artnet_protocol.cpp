@@ -135,7 +135,8 @@ void artnet_input_protocol::apply_channel_map(const channel_map& map)
   boost::asio::post(
       m_socket.m_socket.get_executor(),
       [this, map, alive = m_socket.m_lifetime.watch()] {
-    if(!alive.expired())
+    ossia::call_gate::scope in{*alive};
+    if(in)
       m_cache = map;
   });
 }

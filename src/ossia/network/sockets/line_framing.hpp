@@ -84,7 +84,8 @@ struct line_framing_decoder
          f = std::move(f)](boost::system::error_code ec, std::size_t sz) mutable {
       // The socket may be gone since this read was armed; see lifetime_token.
       // `buf` is held only to keep the read buffer alive that long.
-      if(alive.expired())
+      ossia::call_gate::scope in{*alive};
+      if(!in)
         return;
 
       // Errors are the stream's business: validate_stream is what turns an EOF

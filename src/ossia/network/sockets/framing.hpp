@@ -66,7 +66,10 @@ public:
   void listen(F f)
   {
     this->m_acceptor.async_accept(
-        [this, f = std::move(f)](std::error_code ec, socket socket) {
+        [this, alive = m_lifetime.watch(), f = std::move(f)](std::error_code ec, socket socket) {
+      ossia::call_gate::scope in{*alive};
+      if(!in)
+        return;
       if(!ec)
       {
         m_sockets.push_back(std::make_unique<listener>(std::move(socket), f));
@@ -84,6 +87,7 @@ public:
   std::vector<std::unique_ptr<listener>> m_sockets;
   multi_socket_writer<std::unique_ptr<listener>> m_writer;
   encoder m_encoder;
+  lifetime_token m_lifetime;
 };
 
 template <typename Base, typename Framing>

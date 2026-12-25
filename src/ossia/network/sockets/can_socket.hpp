@@ -147,7 +147,8 @@ public:
   {
     open();
     boost::asio::post(m_context, [this, alive = watch()] {
-      if(alive.expired())
+      ossia::call_gate::scope in{*alive};
+      if(!in)
         return;
       on_open();
     });
@@ -159,7 +160,8 @@ public:
     {
       m_socket.cancel();
       boost::asio::post(m_context, [this, alive = watch()] {
-        if(alive.expired())
+        ossia::call_gate::scope in{*alive};
+        if(!in)
           return;
         close_impl();
         on_close();
@@ -235,7 +237,7 @@ private:
   // has expired: closing a descriptor does not make asio forget the operations
   // that were pending on it. See lifetime_token.
   lifetime_token m_lifetime;
-  std::weak_ptr<void> watch() const noexcept { return m_lifetime.watch(); }
+  lifetime_token::watch_type watch() const noexcept { return m_lifetime.watch(); }
 
   // CANFD_MTU (72) is the largest datagram that can be received here, as we
   // never enable CAN_RAW_XL_FRAMES; the buffer is sized for a CAN XL frame
@@ -326,7 +328,8 @@ private:
         boost::asio::buffer(m_readbuf),
         [this, alive = watch(),
          f = std::move(f)](boost::system::error_code ec, std::size_t sz) mutable {
-      if(alive.expired())
+      ossia::call_gate::scope in{*alive};
+      if(!in)
         return;
 
       if(!f.validate_stream(ec))

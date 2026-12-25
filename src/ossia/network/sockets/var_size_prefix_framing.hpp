@@ -58,7 +58,8 @@ struct var_size_prefix_framing
           [this, alive = m_lifetime.watch(),
            f = std::move(f)](boost::system::error_code ec, std::size_t sz) mutable {
         // The socket may be gone since this read was armed; see lifetime_token.
-        if(alive.expired())
+        ossia::call_gate::scope in{*alive};
+        if(!in)
           return;
 
         read_size(std::move(f), ec, sz);
@@ -90,7 +91,8 @@ struct var_size_prefix_framing
           [this, alive = m_lifetime.watch(),
            f = std::move(f)](boost::system::error_code ec, std::size_t sz) mutable {
         // The socket may be gone since this read was armed; see lifetime_token.
-        if(alive.expired())
+        ossia::call_gate::scope in{*alive};
+        if(!in)
           return;
 
         read_data(std::move(f), ec, sz);

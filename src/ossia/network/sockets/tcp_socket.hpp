@@ -127,7 +127,8 @@ public:
                         const boost::system::error_code& ec, auto&&...) {
       // The client may have been destroyed while the connect was in flight;
       // see lifetime_token.
-      if(alive.expired() || ec == boost::asio::error::operation_aborted)
+      ossia::call_gate::scope in{*alive};
+      if(!in || ec == boost::asio::error::operation_aborted)
         return;
 
       if(m_socket.is_open() && !ec)
@@ -151,7 +152,8 @@ public:
   void close()
   {
     boost::asio::post(m_context, [this, alive = m_lifetime.watch()] {
-      if(alive.expired())
+      ossia::call_gate::scope in{*alive};
+      if(!in)
         return;
 
       try
