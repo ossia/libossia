@@ -5,6 +5,8 @@
 #include <ossia/network/sockets/websocket_server_beast.hpp>
 #include <ossia/network/sockets/websocket_simple_beast.hpp>
 
+#include <boost/asio/read.hpp>
+
 #include "BeastServerTestUtils.hpp"
 #include "include_catch.hpp"
 
@@ -192,6 +194,55 @@ TEST_CASE("ws_server_http_slow_reader", "[ws_server][http]")
 
   s.close();
   server.reset();
+}
+
+TEST_CASE("ws_server_http_reply_is_bounded_by_silence", "[ws_server][http]")
+{
+  constexpr std::size_t size = 64 * 1024 * 1024;
+  auto ctx = std::make_shared<network_context>();
+  context_runner runner{ctx};
+  websocket_server_beast server{ctx};
+  websocket_server_limits lim;
+  lim.http_response_timeout = 1000ms;
+  server.set_limits(lim);
+  server.set_message_handler([](const ws_connection_handle&, ws_opcode, const std::string&) {
+    server_reply r;
+    r.type = server_reply::data_type::json;
+    r.data.assign(size, 'x');
+    return r;
+  });
+  server.listen(0);
+
+  boost::asio::io_context io;
+  tcp::socket s{io};
+  s.open(tcp::v4());
+  s.set_option(tcp::socket::receive_buffer_size(64 * 1024));
+  s.connect({boost::asio::ip::make_address("127.0.0.1"), server.local_port()});
+  boost::asio::write(s, boost::asio::buffer(get_request("/")));
+
+  std::vector<char> part(size / 40);
+  std::size_t got = 0;
+  boost::system::error_code ec;
+  auto read_part = [&] { got += boost::asio::read(s, boost::asio::buffer(part), ec); };
+
+  SECTION("a client that keeps reading gets the whole reply")
+  {
+    // 4 s in all, four times the limit
+    while(!ec)
+    {
+      read_part();
+      std::this_thread::sleep_for(100ms);
+    }
+    CHECK(got > size);
+  }
+  SECTION("a client that stops reading does not")
+  {
+    read_part();
+    std::this_thread::sleep_for(3s);
+    while(!ec)
+      read_part();
+    CHECK(got < size);
+  }
 }
 
 TEST_CASE("ws_server_http_idle_connection_times_out", "[ws_server][http]")

@@ -17,7 +17,7 @@ struct websocket_server_limits
 {
   //! From the TCP connection to a complete HTTP request
   std::chrono::milliseconds http_request_timeout{5000};
-  //! To write an HTTP reply
+  //! Without the client reading anything of an HTTP reply
   std::chrono::milliseconds http_response_timeout{30000};
   //! WebSocket opening handshake
   std::chrono::milliseconds ws_handshake_timeout{5000};
