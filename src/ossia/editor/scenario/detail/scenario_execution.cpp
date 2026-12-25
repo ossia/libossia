@@ -534,9 +534,11 @@ void scenario::state_impl(const ossia::token_request& tk)
              && m_overticks.contains(&itv.get_end_event().get_time_sync());
     };
     // The running intervals of the syncs in `component`, or outside of it,
-    // with those launched earlier in this tick.
-    const auto running_in = [&](const sync_set& component, bool inside) {
-      ossia::small_vector<time_interval*, 4> res;
+    // with those launched earlier in this tick. Valid until the next call.
+    const auto running_in
+        = [&](const sync_set& component, bool inside) -> const auto& {
+      auto& res = m_running_in;
+      res.clear();
       for(auto running : m_runningIntervals)
         if(component.contains(&running->get_start_event().get_time_sync()) == inside)
           res.push_back(running);
@@ -569,7 +571,8 @@ void scenario::state_impl(const ossia::token_request& tk)
         if(running != &itv && running->exclusive_group == itv.exclusive_group)
           play_until(*running, into);
       // Members launched earlier in this tick play up to here.
-      ossia::small_vector<time_interval*, 2> late;
+      auto& late = m_group_members;
+      late.clear();
       for(const auto& l : late_starts)
         if(l.interval != &itv && l.interval->exclusive_group == itv.exclusive_group)
           late.push_back(l.interval);
@@ -579,14 +582,6 @@ void scenario::state_impl(const ossia::token_request& tk)
         stop_interval(*other, into);
       }
       stop_group_members(itv, into);
-    };
-    // The intervals a sync starts when it fires.
-    const auto next_of = [](time_sync& sync) {
-      ossia::small_vector<time_interval*, 4> res;
-      for(auto& ev : sync.get_time_events())
-        for(auto& itv : ev->next_time_intervals())
-          res.push_back(itv.get());
-      return res;
     };
 
     for(auto& n : m_rootNodes)
@@ -619,7 +614,7 @@ void scenario::state_impl(const ossia::token_request& tk)
         continue;
       }
 
-      const auto playing = running_in(component_of(*n), true);
+      const auto& playing = running_in(component_of(*n), true);
       if(playing.empty())
       {
         // Nothing of it plays: the request starts it.
@@ -674,8 +669,9 @@ void scenario::state_impl(const ossia::token_request& tk)
           if(m_exclusive)
             for(auto other : running_in(component_of(*n), false))
               play_until(*other, into);
-          for(auto itv : next_of(*n))
-            stop_group_of(*itv, into);
+          for(auto& ev : n->get_time_events())
+            for(auto& itv : ev->next_time_intervals())
+              stop_group_of(*itv, into);
           m_pendingEvents.clear();
           res = process_this(
               *n, m_pendingEvents, m_maxReachedEvents, started, m_runningIntervals,
@@ -730,8 +726,9 @@ void scenario::state_impl(const ossia::token_request& tk)
       if(m_exclusive)
       {
         auto& start_sync = itv->get_start_event().get_time_sync();
-        for(auto other : running_in(component_of(start_sync), false))
-          play_until(*other, into);
+        if(!tick_played)
+          for(auto other : running_in(component_of(start_sync), false))
+            play_until(*other, into);
         reset_all_components_except(start_sync, into);
       }
       stop_group_of(*itv, into);

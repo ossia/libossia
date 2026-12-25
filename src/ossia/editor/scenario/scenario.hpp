@@ -399,6 +399,8 @@ private:
   };
   //! Intervals launched inside the current tick.
   std::vector<late_start> m_late_starts;
+  std::vector<time_interval*> m_running_in;    // used as cache
+  std::vector<time_interval*> m_group_members; // used as cache
   //! Requests waiting on an interval that ended in this tick, and where.
   ossia::small_vector<std::pair<quantized_interval, ossia::time_value>, 2> m_follows;
   ossia::small_vector<quantized_interval, 2> m_itv_to_stop;

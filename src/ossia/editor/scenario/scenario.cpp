@@ -39,11 +39,19 @@ scenario::scenario()
   m_ready_cascaded.reserve(m_nodes.capacity());
   m_started.reserve(m_intervals.capacity());
   m_launched.reserve(m_intervals.capacity());
-  m_cascade_group_starts.reserve(64);
-  m_itv_to_start.reserve(64);
-  m_itv_to_stop.reserve(64);
-  m_due_starts.reserve(64);
-  m_late_starts.reserve(64);
+  // How many clips can be launched, stopped or finished in one tick without
+  // allocating. Fixed: clips can be added on the audio thread.
+  constexpr std::size_t clips = 256;
+  m_itv_to_start.reserve(clips);
+  m_itv_to_stop.reserve(clips);
+  m_due_starts.reserve(clips);
+  m_late_starts.reserve(clips);
+  m_running_in.reserve(clips);
+  m_group_members.reserve(clips);
+  m_follows.reserve(clips);
+  m_stopped_between_loops.reserve(clips);
+  m_abandoned_fades.reserve(clips);
+  m_cascade_group_starts.reserve(clips);
   // m_rootNodes.reserve(1024);
 
   m_runningIntervals.reserve(1024);
@@ -80,7 +88,6 @@ void scenario::start()
   m_ready_cascaded.reserve(m_nodes.capacity());
   m_started.reserve(m_intervals.capacity());
   m_launched.reserve(m_intervals.capacity());
-  m_cascade_group_starts.reserve(64);
   m_rootNodes = get_roots();
   // Not after a seek, which began the execution or goes on with it.
   if(!m_looping && m_last_date.infinite())
@@ -779,7 +786,8 @@ void scenario::stop_group_members(time_interval& itv, ossia::time_value into)
 {
   auto& own = itv.get_start_event().get_time_sync();
   // Collected first: stopping them changes the running set.
-  ossia::small_vector<time_interval*, 4> members;
+  auto& members = m_group_members;
+  members.clear();
   for(auto running : m_runningIntervals)
     if(running != &itv && running->exclusive_group == itv.exclusive_group)
       members.push_back(running);
