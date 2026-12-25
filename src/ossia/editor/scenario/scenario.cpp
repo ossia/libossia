@@ -181,7 +181,11 @@ void scenario::stop()
       record(cst, scenario_execution_event::stopped);
       mark_end_discontinuous{}(cst);
     }
-    cst.stop();
+    // What did not play is not started again by a seek: it must not get a stop.
+    if(!m_seeking)
+      cst.stop();
+    else if(cst.running())
+      stop_on_seek(cst);
   }
 
   for(const std::shared_ptr<ossia::time_sync>& node : m_nodes)

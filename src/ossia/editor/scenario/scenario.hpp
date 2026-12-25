@@ -282,6 +282,9 @@ private:
   void stop_all_intervals();
   //! After a seek: stops what no longer plays, and tells what now does.
   void stop_no_longer_running(const interval_set& before, const interval_set& after);
+  //! Stops an interval on a seek: in the scenarios it holds as well, only
+  //! what plays is stopped.
+  void stop_on_seek(time_interval& itv);
   void prepare_offset();
   //! In exclusive groups: whether a later start of the group stopped `itv`
   //! before the date of a seek, as playing up to there would have.
@@ -290,6 +293,7 @@ private:
   void restore_durations();
   ossia::time_value m_last_date{ossia::Infinite};
   bool m_looping{};
+  bool m_seeking{};
   bool m_running{};
 
   //! Durations overridden by an offset, restored on the next offset or stop.
