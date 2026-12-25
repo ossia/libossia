@@ -24,12 +24,6 @@ struct oscquery_protocol_common
     send_visitor vis{addr, ossia::net::osc_address(addr), {socket}};
     val.apply(vis);
   }
-  template <typename Protocol, typename Addr>
-  static void
-  osc_send_message(Protocol& proto, const Addr& addr, const ossia::value& val)
-  {
-    osc_send_message(proto, proto.osc_sender(), addr, val);
-  }
 
   template <typename Protocol, typename Socket, typename Addr>
   static void ws_send_binary_message(
@@ -75,14 +69,14 @@ struct oscquery_protocol_common
       // Push to server
       const bool critical = addr.get_critical();
       const bool has_ws = proto.ws_connected();
-      const bool has_osc = proto.osc_connected();
-      if((!critical || !has_ws) && has_osc)
+      auto* osc = proto.current_osc_sender();
+      if((!critical || !has_ws) && osc)
       { /*
          if (m_logger.outbound_logger)
          {
            m_logger.outbound_logger->info("Out: {} {}", addr.address, val);
          }*/
-        osc_send_message(proto, addr, val);
+        osc_send_message(proto, *osc, addr, val);
         return true;
       }
       else if(has_ws)
@@ -136,19 +130,23 @@ struct oscquery_protocol_client : oscquery_protocol_common<OscVersion>
     {
       const bool critical = bundle->critical;
       const bool has_ws = proto.ws_connected();
-      const bool has_osc = proto.osc_connected();
-      if((!critical || !has_ws) && has_osc)
+      auto* osc = proto.current_osc_sender();
+      bool sent = false;
+      if((!critical || !has_ws) && osc)
       {
-        proto.osc_sender().write(bundle->data.data(), bundle->data.size());
-        ossia::buffer_pool::instance().release(std::move(bundle->data));
+        osc->write(bundle->data.data(), bundle->data.size());
+        sent = true;
       }
       else if(has_ws)
       {
         if(auto ws = proto.ws_client())
+        {
           ws->send_binary_message({bundle->data.data(), bundle->data.size()});
-        ossia::buffer_pool::instance().release(std::move(bundle->data));
+          sent = true;
+        }
       }
-      return true;
+      ossia::buffer_pool::instance().release(std::move(bundle->data));
+      return sent;
     }
     return false;
   }
