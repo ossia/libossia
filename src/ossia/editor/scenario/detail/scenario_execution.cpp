@@ -438,7 +438,6 @@ void scenario::state_impl(const ossia::token_request& tk)
     m_retry_syncs.clear();
     m_stopped_between_loops.clear();
 
-    m_retry_syncs.reserve(8);
     m_endNodes.reserve(m_nodes.size());
     m_overticks.reserve(m_nodes.size());
 

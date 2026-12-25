@@ -33,7 +33,6 @@ scenario::scenario()
   m_overticks.reserve(m_nodes.capacity());
   m_itv_end_map.reserve(m_intervals.capacity());
   m_endNodes.reserve(m_nodes.capacity());
-  m_retry_syncs.reserve(8);
   // Caches the tick fills: never grown on the audio thread
   m_ready_overticks.reserve(m_nodes.capacity());
   m_ready_cascaded.reserve(m_nodes.capacity());
@@ -55,6 +54,7 @@ scenario::scenario()
   m_finishing.reserve(clips);
   m_consumed_overticks.reserve(clips);
   m_handed_ticks.reserve(clips);
+  m_retry_syncs.reserve(clips);
   m_backward_overticks.reserve(clips);
   m_startNodes.reserve(clips);
   m_startNodesToProcess.reserve(clips);
@@ -91,7 +91,6 @@ void scenario::start()
   m_component_visit_cache.reserve(m_nodes.size());
   m_component_visit_stack.reserve(m_nodes.size());
   m_other_syncs.reserve(m_nodes.size());
-  m_retry_syncs.reserve(8);
   // Caches the tick fills: never grown on the audio thread
   m_ready_overticks.reserve(m_nodes.capacity());
   m_ready_cascaded.reserve(m_nodes.capacity());
