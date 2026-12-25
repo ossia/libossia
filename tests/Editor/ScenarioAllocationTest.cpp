@@ -43,6 +43,13 @@ using namespace ossia;
 
 namespace
 {
+struct looping_content final : time_process
+{
+  void state(const token_request&) override { }
+  void offset_impl(ossia::time_value) override { }
+  void transport_impl(ossia::time_value) override { }
+};
+
 struct scene
 {
   std::shared_ptr<scenario> sc = std::make_shared<scenario>();
@@ -73,11 +80,11 @@ struct scene
     }
   }
 
-  void tick(int64_t from, int64_t to)
+  void tick(int64_t from, int64_t to, double speed = 1.)
   {
     sc->node->requested_tokens.clear();
     token_request tk{
-        ossia::time_value{from}, ossia::time_value{to}, ossia::time_value{1000000}, 0_tv, 1.,
+        ossia::time_value{from}, ossia::time_value{to}, ossia::time_value{1000000}, 0_tv, speed,
         time_signature{4, 4}, 120.};
     // A quarter of 1000 flicks
     tk.musical_start_position = from / 1000.;
@@ -231,5 +238,40 @@ TEST_CASE("a quantized trigger with many clips does not allocate", "[scenario][l
   CHECK(s.allocated_by([&] { s.tick(1200, 2100); }) == 0);
   for(auto& c : s.clips)
     CHECK_FALSE(c->running());
+  s.sc->stop();
+}
+
+TEST_CASE("stopping a clip does not allocate", "[scenario][launch]")
+{
+  require_counted_library();
+  const auto mode = GENERATE(
+      interval_stop_mode::stop, interval_stop_mode::finish,
+      interval_stop_mode::loop_end);
+  const bool dated = GENERATE(false, true);
+  const auto fade = GENERATE(0_tv, 400_tv);
+  CAPTURE(int(mode), dated, fade.impl);
+  scene s{1};
+  auto& clip = *s.clips[0];
+  // A loop which ends long before the clip does
+  auto content = std::make_shared<looping_content>();
+  content->set_loops(true);
+  content->set_loop_duration(1000_tv);
+  clip.add_time_process(content);
+  s.sc->start();
+  s.tick(0, 300);
+  s.sc->request_start_interval_at(clip, 300_tv);
+  s.tick(300, 600);
+  REQUIRE(clip.running());
+
+  CHECK(s.allocated_by([&] {
+    if(dated)
+      s.sc->request_stop_interval_at(clip, 700_tv, mode);
+    else
+      s.sc->request_stop_interval(clip, 0., mode);
+    s.sc->set_request_fade(clip, fade);
+  }) == 0);
+  for(int64_t date : {600, 900, 1200, 1500})
+    CHECK(s.allocated_by([&] { s.tick(date, date + 300); }) == 0);
+  CHECK_FALSE(clip.running());
   s.sc->stop();
 }
