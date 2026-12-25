@@ -303,3 +303,51 @@ TEST_CASE("playing backwards does not allocate", "[scenario][launch]")
   CHECK(s.clips[0]->running());
   s.sc->stop();
 }
+
+TEST_CASE("a launch in an exclusive scenario does not allocate", "[scenario][launch]")
+{
+  require_counted_library();
+  scene s{20};
+  s.sc->set_execution_mode(scenario_execution_mode::exclusive);
+  s.sc->start();
+  s.tick(0, 300);
+  for(int i = 0; i < 2; i++)
+  {
+    s.sc->request_start_interval(*s.clips[i], 0.);
+    CHECK(s.allocated_by([&] { s.tick(300 + 300 * i, 600 + 300 * i); }) == 0);
+    REQUIRE(s.clips[i]->running());
+  }
+  CHECK_FALSE(s.clips[0]->running());
+  s.sc->stop();
+}
+
+TEST_CASE("a launch after one of many clips does not allocate", "[scenario][launch]")
+{
+  require_counted_library();
+  scene s{2};
+  s.sc->set_execution_mode(scenario_execution_mode::exclusive);
+  // As the first clip, all from its start: they play together
+  auto& first = s.clips[0]->get_start_event().get_time_sync();
+  constexpr int count = 129;
+  while(s.clips.size() <= count)
+  {
+    auto end = std::make_shared<time_sync>();
+    s.sc->add_time_sync(end);
+    const ossia::time_value d{100000};
+    s.clips.push_back(
+        time_interval::create({}, *s.add_event(first), *s.add_event(*end), d, d, d));
+    s.sc->add_time_interval(s.clips.back());
+  }
+  s.sc->start();
+  s.tick(0, 300);
+  auto& follower = *s.clips[1];
+  for(auto& c : s.clips)
+    if(c.get() != &follower)
+      s.sc->request_start_interval_at(
+          *c, ossia::time_value{400}, ossia::time_value{c == s.clips[0] ? 99900 : 0});
+  s.sc->request_start_interval_after(follower, *s.clips[0]);
+  CHECK(s.allocated_by([&] { s.tick(300, 600); }) == 0);
+  CHECK(follower.running());
+  s.sc->stop();
+}
+

@@ -65,6 +65,7 @@ scenario::scenario()
   m_waitingNodes.reserve(1024);
   m_component_visit_cache.reserve(1024);
   m_component_visit_stack.reserve(1024);
+  m_other_syncs.reserve(1024);
 #endif
 }
 
@@ -89,6 +90,7 @@ void scenario::start()
   m_endNodes.reserve(m_nodes.size());
   m_component_visit_cache.reserve(m_nodes.size());
   m_component_visit_stack.reserve(m_nodes.size());
+  m_other_syncs.reserve(m_nodes.size());
   m_retry_syncs.reserve(8);
   // Caches the tick fills: never grown on the audio thread
   m_ready_overticks.reserve(m_nodes.capacity());
@@ -705,7 +707,8 @@ void scenario::reset_all_components_except(ossia::time_sync& n, ossia::time_valu
   // Then:
   // reset_component(n)
 
-  sync_set nodes_to_process;
+  auto& nodes_to_process = m_other_syncs;
+  nodes_to_process.clear();
   // 1. Compute the set of nodes to process
   {
     const auto& cache = component_of(n);
