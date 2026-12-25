@@ -59,7 +59,7 @@ scenario::scenario()
   m_startNodes.reserve(clips);
   m_startNodesToProcess.reserve(clips);
   m_events.reserve(2 * clips);
-  // m_rootNodes.reserve(1024);
+  m_rootNodes.reserve(1024);
 
   m_runningIntervals.reserve(1024);
   m_waitingNodes.reserve(1024);
