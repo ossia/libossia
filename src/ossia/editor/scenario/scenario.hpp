@@ -338,6 +338,7 @@ private:
   // Backward playback support
   overtick_map m_backward_overticks;
   sync_set m_startNodes;
+  sync_set m_startNodesToProcess; // used as cache
   // scenario_graph m_sg;    // used as cache
 
   sync_set m_component_visit_cache;
