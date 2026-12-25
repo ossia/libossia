@@ -55,6 +55,7 @@ scenario::scenario()
   m_finishing.reserve(clips);
   m_consumed_overticks.reserve(clips);
   m_handed_ticks.reserve(clips);
+  m_events.reserve(2 * clips);
   // m_rootNodes.reserve(1024);
 
   m_runningIntervals.reserve(1024);

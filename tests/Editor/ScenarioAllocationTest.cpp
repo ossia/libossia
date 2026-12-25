@@ -165,7 +165,10 @@ TEST_CASE("adding clips while playing does not allocate", "[scenario][launch]")
 TEST_CASE("launching a whole scene does not allocate", "[scenario][launch]")
 {
   require_counted_library();
+  const bool recording = GENERATE(false, true);
+  INFO((recording ? "recording events" : "not recording events"));
   scene s{200};
+  s.sc->set_record_events(recording, 100);
   s.sc->start();
   s.tick(0, 300);
   s.tick(300, 600);
