@@ -133,12 +133,28 @@ void scenario::stop_no_longer_running(
         record(*itv, scenario_execution_event::stopped);
         mark_end_discontinuous{}(*itv);
       }
-      itv->stop();
+      stop_on_seek(*itv);
     }
   }
   for(time_interval* itv : after)
     if(before.find(itv) == before.end())
       record(*itv, scenario_execution_event::started);
+}
+
+void scenario::stop_on_seek(time_interval& itv)
+{
+#if defined(__cpp_rtti)
+  const auto set_seeking = [&itv](bool b) {
+    for(const auto& proc : itv.get_time_processes())
+      if(auto sc = dynamic_cast<scenario*>(proc.get()))
+        sc->m_seeking = b;
+  };
+  set_seeking(true);
+  itv.stop();
+  set_seeking(false);
+#else
+  itv.stop();
+#endif
 }
 
 bool scenario::replaced_in_group(const time_interval& itv) const noexcept
@@ -204,7 +220,9 @@ void scenario::transport_impl(ossia::time_value offset)
     // the seek stopped, and the run counts, are kept.
     const bool playing = !m_last_date.infinite();
     const bool running = m_running;
+    m_seeking = true;
     stop();
+    m_seeking = false;
     if(playing)
       m_last_date = 0_tv;
     start();
@@ -312,6 +330,10 @@ void scenario::transport_impl(ossia::time_value offset)
 
 void scenario::offset_impl(ossia::time_value offset)
 {
+  // The start is not waited for anymore when it has happened: play again from it
+  if(offset == 0_tv)
+    return transport_impl(offset);
+
   // reset internal offset list and state
 
   // a temporary list to order all past events to build the
