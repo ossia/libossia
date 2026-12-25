@@ -1,0 +1,225 @@
+// What the launches of a scene do in the tick: nothing of it may allocate, as
+// the tick runs on the audio thread.
+
+#include <ossia/detail/config.hpp>
+
+#include <ossia/dataflow/graph_node.hpp>
+#include <ossia/dataflow/token_request.hpp>
+#include <ossia/detail/small_vector.hpp>
+#include <ossia/editor/expression/expression.hpp>
+#include <ossia/editor/scenario/scenario.hpp>
+#include <ossia/editor/scenario/time_event.hpp>
+#include <ossia/editor/scenario/time_interval.hpp>
+#include <ossia/editor/scenario/time_sync.hpp>
+
+#include "include_catch.hpp"
+
+#include <cstdlib>
+#include <new>
+#include <vector>
+
+namespace
+{
+thread_local int allocations = 0;
+}
+
+void* operator new(std::size_t n)
+{
+  allocations++;
+  if(void* p = std::malloc(n > 0 ? n : 1))
+    return p;
+  throw std::bad_alloc{};
+}
+void operator delete(void* p) noexcept
+{
+  std::free(p);
+}
+void operator delete(void* p, std::size_t) noexcept
+{
+  std::free(p);
+}
+
+using namespace ossia;
+
+namespace
+{
+struct scene
+{
+  std::shared_ptr<scenario> sc = std::make_shared<scenario>();
+  std::vector<std::shared_ptr<time_interval>> clips;
+
+  static std::shared_ptr<time_event> add_event(time_sync& sync)
+  {
+    auto e = std::make_shared<time_event>(
+        time_event::exec_callback{}, sync, expressions::make_expression_true());
+    sync.insert(sync.get_time_events().end(), e);
+    return e;
+  }
+
+  explicit scene(int count)
+  {
+    for(int i = 0; i < count; i++)
+    {
+      auto start = std::make_shared<time_sync>();
+      auto end = std::make_shared<time_sync>();
+      start->set_start(true);
+      start->set_expression(expressions::make_expression_false());
+      sc->add_time_sync(start);
+      sc->add_time_sync(end);
+      const ossia::time_value d{100000};
+      clips.push_back(
+          time_interval::create({}, *add_event(*start), *add_event(*end), d, d, d));
+      sc->add_time_interval(clips.back());
+    }
+  }
+
+  void tick(int64_t from, int64_t to)
+  {
+    sc->node->requested_tokens.clear();
+    token_request tk{
+        ossia::time_value{from}, ossia::time_value{to}, ossia::time_value{1000000}, 0_tv, 1.,
+        time_signature{4, 4}, 120.};
+    // A quarter of 1000 flicks
+    tk.musical_start_position = from / 1000.;
+    tk.musical_end_position = to / 1000.;
+    sc->state(tk);
+  }
+
+  template <typename F>
+  static int allocated_by(F f)
+  {
+    const int before = allocations;
+    f();
+    return allocations - before;
+  }
+};
+
+//! The constructor of a sync allocates, inside of the library. A DLL has its
+//! own operator new: the counter does not see it, and no check here proves
+//! anything.
+void require_counted_library()
+{
+#if defined(OSSIA_NO_SMALLVECTOR)
+  SKIP("ossia::small_vector is a std::vector here, whose storage is on the heap");
+#endif
+  const int counted = scene::allocated_by([] { time_sync sync; });
+#if defined(_WIN32)
+  if(counted == 0)
+    SKIP("the allocations of the library are not counted");
+#endif
+  REQUIRE(counted > 0);
+}
+}
+
+TEST_CASE("adding clips while playing does not allocate", "[scenario][launch]")
+{
+  require_counted_library();
+  const int count = GENERATE(0, 40, 64, 200);
+  constexpr int added = 32;
+  CAPTURE(count);
+  scene s{count};
+  std::vector<std::shared_ptr<time_sync>> syncs;
+  std::vector<std::shared_ptr<time_interval>> clips;
+  for(int i = 0; i < added; i++)
+  {
+    auto start = syncs.emplace_back(std::make_shared<time_sync>());
+    start->set_start(true);
+    start->set_expression(expressions::make_expression_false());
+    auto end = syncs.emplace_back(std::make_shared<time_sync>());
+    const ossia::time_value d{100000};
+    clips.push_back(
+        time_interval::create({}, *s.add_event(*start), *s.add_event(*end), d, d, d));
+  }
+  // One in a scenario that plays may not have started yet
+  const bool started = GENERATE(false, true);
+  CAPTURE(started);
+  if(started)
+  {
+    s.sc->start();
+    s.tick(0, 300);
+  }
+
+  CHECK(s.allocated_by([&] {
+    for(auto& c : clips)
+      s.sc->add_time_interval(c);
+  }) == 0);
+  for(auto& sync : syncs)
+    s.sc->add_time_sync(sync);
+
+  if(!started)
+  {
+    s.sc->start();
+    s.tick(0, 300);
+  }
+
+  // There is room for a launch of all of them
+  s.clips.insert(s.clips.end(), clips.begin(), clips.end());
+  for(auto& c : s.clips)
+    s.sc->request_start_interval(*c);
+  CHECK(s.allocated_by([&] { s.tick(300, 600); }) == 0);
+  for(auto& c : s.clips)
+    REQUIRE(c->running());
+  s.sc->stop();
+}
+
+TEST_CASE("launching a whole scene does not allocate", "[scenario][launch]")
+{
+  require_counted_library();
+  scene s{200};
+  s.sc->start();
+  s.tick(0, 300);
+  s.tick(300, 600);
+
+  CHECK(s.allocated_by([&] {
+    for(auto& c : s.clips)
+      s.sc->request_start_interval_at(*c, ossia::time_value{700});
+  }) == 0);
+  CHECK(s.allocated_by([&] { s.tick(600, 900); }) == 0);
+  for(auto& c : s.clips)
+    REQUIRE(c->running());
+
+  s.sc->stop();
+}
+
+TEST_CASE("a quantized trigger with many clips does not allocate", "[scenario][launch]")
+{
+  require_counted_library();
+  const bool exclusive_group = GENERATE(false, true);
+  INFO((exclusive_group ? "in one group" : "in no group"));
+  scene s{0};
+  s.sc->set_execution_mode(scenario_execution_mode::exclusive_groups);
+  auto start = std::make_shared<time_sync>();
+  start->set_start(true);
+  start->set_expression(expressions::make_expression_false());
+  start->set_sync_rate(4.);
+  s.sc->add_time_sync(start);
+  for(int i = 0; i < 40; i++)
+  {
+    auto end = std::make_shared<time_sync>();
+    s.sc->add_time_sync(end);
+    const ossia::time_value d{100000};
+    s.clips.push_back(time_interval::create(
+        {}, *s.add_event(*start), *s.add_event(*end), d, d, d));
+    s.clips.back()->exclusive_group = exclusive_group ? 1 : -1;
+    s.sc->add_time_interval(s.clips.back());
+  }
+  s.sc->start();
+  s.tick(0, 300);
+  s.tick(300, 600);
+
+  start->start_trigger_request();
+  CHECK(s.allocated_by([&] { s.tick(600, 900); }) == 0);
+  REQUIRE_FALSE(s.clips[0]->running());
+  CHECK(s.allocated_by([&] { s.tick(900, 1200); }) == 0);
+  int running = 0;
+  for(auto& c : s.clips)
+    running += c->running();
+  CHECK(running == (exclusive_group ? 1 : 40));
+
+  // Again: it stops what plays
+  start->start_trigger_request();
+  CHECK(s.allocated_by([&] { s.tick(1200, 2100); }) == 0);
+  for(auto& c : s.clips)
+    CHECK_FALSE(c->running());
+  s.sc->stop();
+}
