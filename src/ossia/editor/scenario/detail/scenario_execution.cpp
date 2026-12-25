@@ -971,7 +971,7 @@ void scenario::state_impl(const ossia::token_request& tk)
 
     // A sync's remaining tick is handed on once: a loop that comes back to the
     // sync within the tick brings a new, smaller remainder.
-    ossia::small_vector<std::pair<time_sync*, overtick>, 4> consumed;
+    auto& consumed = m_consumed_overticks;
     // A cycle that takes no time never runs out of remaining tick: past this
     // many passes in a row that hand no sync a smaller remainder than it had,
     // the rest of the cascade waits for the next tick. A loop that takes
@@ -981,7 +981,8 @@ void scenario::state_impl(const ossia::token_request& tk)
     const int max_passes = 1 << 16;
     int passes = 0;
     int idle_passes = 0;
-    ossia::small_vector<std::pair<time_sync*, ossia::time_value>, 4> handed;
+    auto& handed = m_handed_ticks;
+    handed.clear();
     do
     {
       if(++passes > max_passes || idle_passes > max_idle_passes)

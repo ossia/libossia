@@ -178,6 +178,13 @@ TEST_CASE("launching a whole scene does not allocate", "[scenario][launch]")
   for(auto& c : s.clips)
     REQUIRE(c->running());
 
+  CHECK(s.allocated_by([&] {
+    for(auto& c : s.clips)
+      s.sc->request_stop_interval(*c, 0., interval_stop_mode::finish);
+  }) == 0);
+  CHECK(s.allocated_by([&] { s.tick(900, 1200); }) == 0);
+  for(auto& c : s.clips)
+    REQUIRE_FALSE(c->running());
   s.sc->stop();
 }
 

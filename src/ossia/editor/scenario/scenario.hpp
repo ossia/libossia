@@ -328,6 +328,9 @@ private:
   // much: a loop comes back to its sync with less each time, one that takes
   // no time does not and waits for the next tick.
   ossia::flat_map<time_sync*, time_value> m_ready_cascaded; // used as cache
+  // What the syncs of a cascade had left to hand on, used as cache
+  std::vector<std::pair<time_sync*, overtick>> m_consumed_overticks;
+  std::vector<std::pair<time_sync*, time_value>> m_handed_ticks;
   ossia::flat_map<time_interval*, time_value> m_itv_end_map;
   sync_set m_retry_syncs; // used as cache
   sync_set m_endNodes;    // used as cache
