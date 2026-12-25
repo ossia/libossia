@@ -496,6 +496,47 @@ TEST_CASE("ws client: reconnect while a write is in flight", "[ws][client][recon
 }
 
 TEST_CASE(
+    "ws client: a send that a reconnection overtakes does not reach the next peer",
+    "[ws][client][reconnect]")
+{
+  const std::string big(24 * 1024 * 1024, 'a');
+  int stale = 0;
+  for(int i = 0; i < 10; i++)
+  {
+    ws_test_peer first;
+    ws_test_peer second;
+    context_thread t;
+    websocket_client_beast c{t.ctx, ws_client_message_handler{}};
+    signal_counter sig;
+    sig.watch(c);
+
+    c.connect(url(first.port()));
+    REQUIRE(wait_until([&] { return sig.open == 1; }));
+
+    std::atomic_bool sending{false};
+    std::thread producer{[&] {
+      sending = true;
+      c.send_message(big);
+    }};
+    while(!sending)
+      ;
+    c.connect(url(second.port()));
+    const bool reopened = wait_until([&] { return sig.open == 2; });
+    producer.join();
+    REQUIRE(reopened);
+
+    c.send_message(std::string("after"));
+    REQUIRE(wait_until([&] {
+      auto m = second.messages();
+      return !m.empty() && m.back() == "after";
+    }));
+    for(auto& m : second.messages())
+      stale += m.size() == big.size();
+  }
+  CHECK(stale == 0);
+}
+
+TEST_CASE(
     "ws client: the peer drops while a write is in flight", "[ws][client][reconnect]")
 {
   ws_test_peer deaf{ws_test_peer::mode::deaf};
