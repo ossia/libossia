@@ -350,6 +350,12 @@ private:
   void record(
       time_interval& itv, scenario_execution_event::kind_t kind,
       ossia::time_value into = {});
+  //! The two things that it does: the requests which this fulfils or cancels,
+  //! and telling who watches.
+  void update_requests(
+      time_interval& itv, scenario_execution_event::kind_t kind, ossia::time_value into);
+  void tell(
+      time_interval& itv, scenario_execution_event::kind_t kind, ossia::time_value into);
 
   //! Intervals asked to finish at a date: their durations until they end.
   ossia::flat_map<time_interval*, std::pair<time_value, time_value>> m_finishing;

@@ -437,6 +437,13 @@ void scenario::restore_finished(time_interval& itv)
 void scenario::record(
     time_interval& itv, scenario_execution_event::kind_t kind, ossia::time_value into)
 {
+  update_requests(itv, kind, into);
+  tell(itv, kind, into);
+}
+
+void scenario::update_requests(
+    time_interval& itv, scenario_execution_event::kind_t kind, ossia::time_value into)
+{
   // What follows an interval that reached its end is started at that point,
   // once the tick's cascade is over.
   if(kind == scenario_execution_event::ended)
@@ -474,6 +481,11 @@ void scenario::record(
             [&](const quantized_interval& q) { return q.interval == &itv; }),
         m_itv_to_stop.end());
   }
+}
+
+void scenario::tell(
+    time_interval& itv, scenario_execution_event::kind_t kind, ossia::time_value into)
+{
   if(!m_record_events && !on_interval_event)
     return;
   const scenario_execution_event e{&itv, kind, into, itv.runs(), ++m_event_seq, m_event_tick};
