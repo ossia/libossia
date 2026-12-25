@@ -55,11 +55,37 @@ public:
   bool ws_connected() const noexcept { return m_hasWS; }
   bool osc_connected() const noexcept { return m_oscSender.load() != nullptr; }
   osc_sender_impl& osc_sender() const noexcept { return *m_oscSender.load(); }
-  //! Any thread; stays valid until the protocol is destroyed
-  ossia::net::websocket_client_interface* ws_client() const noexcept
+  //! The WebSocket client in use, kept alive while the reference exists
+  class ws_client_ref
   {
-    return m_wsClient.load(std::memory_order_acquire);
-  }
+  public:
+    explicit ws_client_ref(const oscquery_mirror_asio_protocol& p) noexcept
+        : m_users{p.m_wsUsers}
+    {
+      m_users.fetch_add(1, std::memory_order_seq_cst);
+      m_client = p.m_wsClient.load(std::memory_order_seq_cst);
+    }
+    ~ws_client_ref() { m_users.fetch_sub(1, std::memory_order_release); }
+    ws_client_ref(const ws_client_ref&) = delete;
+    ws_client_ref& operator=(const ws_client_ref&) = delete;
+
+    explicit operator bool() const noexcept { return m_client; }
+    ossia::net::websocket_client_interface* operator->() const noexcept
+    {
+      return m_client;
+    }
+    ossia::net::websocket_client_interface* get() const noexcept { return m_client; }
+
+  private:
+    std::atomic_int& m_users;
+    ossia::net::websocket_client_interface* m_client{};
+  };
+
+  //! Any thread, without waiting
+  ws_client_ref ws_client() const noexcept { return ws_client_ref{*this}; }
+
+  //! Retired clients still kept for a reference that was taken before they were retired
+  std::size_t spent_clients() const noexcept;
 
   /**
    * @brief Request a new node from the server
@@ -132,6 +158,7 @@ private:
 
   std::shared_ptr<async_state> current_run() const;
   void release(retired r);
+  void free_spent_clients();
 
   // Input
   bool on_text_message(async_state& run, const std::string& message);
@@ -160,6 +187,7 @@ private:
   std::shared_ptr<osc_receiver_impl> m_oscServer TS_GUARDED_BY(m_lifecycleMutex);
   std::unique_ptr<ossia::net::websocket_client_interface> m_websocketClient;
   std::atomic<ossia::net::websocket_client_interface*> m_wsClient{};
+  mutable std::atomic_int m_wsUsers{};
   std::vector<std::unique_ptr<ossia::net::websocket_client_interface>>
       m_spentClients TS_GUARDED_BY(m_lifecycleMutex);
   std::shared_ptr<async_state> m_async_state TS_GUARDED_BY(m_lifecycleMutex);

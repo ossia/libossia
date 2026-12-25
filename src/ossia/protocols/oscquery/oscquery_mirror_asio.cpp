@@ -76,29 +76,32 @@ void oscquery_mirror_asio_protocol::stop()
 {
   const bool in_callback = ossia::net::running_value_callbacks();
   retired r;
-  ossia::net::websocket_client_interface* client{};
   {
-    ossia::lock_t lock{m_lifecycleMutex};
-    if(!in_callback)
-      m_stopped = true;
-    m_osc_port = 0;
-    m_hasWS = false;
-    if(auto receiver = std::exchange(m_oscServer, nullptr))
-      r.receivers.push_back(std::move(receiver));
-    end_async_run(m_async_state);
-    r.runs.push_back(m_async_state);
-    m_http->worker.reset();
-    if(m_websocketClient)
+    const ws_client_ref held{*this};
+    ossia::net::websocket_client_interface* client{};
     {
-      if(in_callback)
-        m_websocketClient->stop_without_waiting();
-      else
-        client = m_websocketClient.get();
+      ossia::lock_t lock{m_lifecycleMutex};
+      if(!in_callback)
+        m_stopped = true;
+      m_osc_port = 0;
+      m_hasWS = false;
+      if(auto receiver = std::exchange(m_oscServer, nullptr))
+        r.receivers.push_back(std::move(receiver));
+      end_async_run(m_async_state);
+      r.runs.push_back(m_async_state);
+      m_http->worker.reset();
+      if(m_websocketClient)
+      {
+        if(in_callback)
+          m_websocketClient->stop_without_waiting();
+        else
+          client = m_websocketClient.get();
+      }
     }
-  }
 
-  if(client)
-    client->stop();
+    if(client)
+      client->stop();
+  }
   release(std::move(r));
 }
 
@@ -129,8 +132,11 @@ void oscquery_mirror_asio_protocol::release(retired r)
       return true;
     });
 
-    ossia::lock_t lock{m_lifecycleMutex};
-    append(m_parked, r);
+    {
+      ossia::lock_t lock{m_lifecycleMutex};
+      append(m_parked, r);
+    }
+    free_spent_clients();
     return;
   }
 
@@ -157,6 +163,24 @@ void oscquery_mirror_asio_protocol::release(retired r)
     ossia::lock_t lock{m_lifecycleMutex};
     append(m_parked, r);
   }
+  free_spent_clients();
+}
+
+void oscquery_mirror_asio_protocol::free_spent_clients()
+{
+  std::vector<std::unique_ptr<ossia::net::websocket_client_interface>> spent;
+  {
+    ossia::lock_t lock{m_lifecycleMutex};
+    if(m_spentClients.empty() || m_wsUsers.load(std::memory_order_seq_cst) != 0)
+      return;
+    spent.swap(m_spentClients);
+  }
+}
+
+std::size_t oscquery_mirror_asio_protocol::spent_clients() const noexcept
+{
+  ossia::lock_t lock{m_lifecycleMutex};
+  return m_spentClients.size();
 }
 
 std::shared_ptr<oscquery_mirror_asio_protocol::async_state>
@@ -451,7 +475,7 @@ void oscquery_mirror_asio_protocol::connect()
     r.runs.push_back(m_async_state);
     m_async_state = std::shared_ptr<oscquery_shared_async_state>(
         new oscquery_shared_async_state{*this});
-    m_wsClient.store(nullptr, std::memory_order_release);
+    m_wsClient.store(nullptr, std::memory_order_seq_cst);
     if(m_websocketClient)
       r.clients.push_back(std::move(m_websocketClient));
 
@@ -513,7 +537,7 @@ void oscquery_mirror_asio_protocol::start_websockets(
   try
   {
     m_websocketClient->connect(m_queryHost);
-    m_wsClient.store(m_websocketClient.get(), std::memory_order_release);
+    m_wsClient.store(m_websocketClient.get(), std::memory_order_seq_cst);
   }
   catch(...)
   {

@@ -5,6 +5,7 @@
 #include <ossia/network/generic/generic_device.hpp>
 #include <ossia/network/generic/generic_parameter.hpp>
 #include <ossia/network/oscquery/oscquery_mirror.hpp>
+#include <ossia/network/sockets/websocket_client_interface.hpp>
 #include <ossia/protocols/oscquery/oscquery_client_asio.hpp>
 #include <ossia/protocols/oscquery/oscquery_mirror_asio.hpp>
 #include <ossia/protocols/oscquery/oscquery_mirror_asio_dense.hpp>
@@ -209,6 +210,39 @@ TEST_CASE("asio mirror: connect() after stop() mirrors again", "[oscquery][mirro
   g.create_parameter(ossia::val_type::INT);
   CHECK(p.update(dev.get_root_node()));
   CHECK(find_node(dev.get_root_node(), "/g"));
+}
+
+TEST_CASE(
+    "asio mirror: reconnections keep only the clients that are still used",
+    "[oscquery][mirror][lifetime]")
+{
+  oscquery_test_server server;
+  auto ctx = std::make_shared<network_context>();
+  auto proto = std::make_unique<mirror_protocol>(ctx, url(server.ws_port()));
+  auto& p = *proto;
+  generic_device dev{std::move(proto), "mirror"};
+  REQUIRE(p.update(dev.get_root_node()));
+
+  for(int i = 0; i < 20; i++)
+  {
+    p.connect();
+    REQUIRE(pump_until(ctx->context, [&] { return p.connected(); }));
+  }
+  CHECK(p.spent_clients() == 0);
+
+  {
+    auto held = p.ws_client();
+    REQUIRE(held);
+    p.connect();
+    REQUIRE(pump_until(ctx->context, [&] { return p.connected(); }));
+    CHECK(p.spent_clients() == 1);
+    held->send_message(std::string("{}"));
+    CHECK_FALSE(held->connected());
+  }
+
+  p.connect();
+  REQUIRE(pump_until(ctx->context, [&] { return p.connected(); }));
+  CHECK(p.spent_clients() == 0);
 }
 
 TEST_CASE(
