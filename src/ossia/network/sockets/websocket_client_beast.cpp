@@ -132,6 +132,7 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
     std::string out_next;
     std::vector<raw_write> raw_next;
     beast::error_code write_error;
+    std::uint64_t epoch{};
     bool writing{};
     bool close_sent{};
     bool starting_read{};
@@ -149,7 +150,7 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
   phase state{phase::idle};
 
   // Any thread
-  std::atomic_bool open{false};
+  std::atomic<std::uint64_t> open_epoch{0};
   std::atomic_bool stopped{false};
   std::atomic_bool prefer_ipv4{false};
   std::atomic<std::chrono::milliseconds::rep> connect_timeout_ms{
@@ -181,7 +182,7 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
   {
     if(!stopped.exchange(true))
       boost::asio::post(strand, [self = shared_from_this()] { self->begin_close(); });
-    open = false;
+    open_epoch = 0;
     detach();
   }
 
@@ -189,7 +190,7 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
   {
     if(!stopped.exchange(true))
       boost::asio::post(strand, [self = shared_from_this()] { self->begin_close(); });
-    open = false;
+    open_epoch = 0;
     m_detached = true;
 
     ws_client_message_handler released;
@@ -203,7 +204,8 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
   //! Any thread; the frame is masked on the strand
   void enqueue_write(bool text, std::string_view data)
   {
-    if(!open)
+    const auto epoch = open_epoch.load();
+    if(!epoch)
       return;
 
     const std::size_t n = data.size();
@@ -232,10 +234,10 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
     const std::size_t cost = n + detail::ws_send_queue::frame_overhead;
     const auto before = m_queued.fetch_add(cost, std::memory_order_relaxed);
     if((before != 0 && before + cost > write_queue_max)
-       || !m_queue.push({header, header_size + 4}, data))
+       || !m_queue.push({header, header_size + 4}, data, epoch))
     {
       m_queued.fetch_sub(cost, std::memory_order_relaxed);
-      overflow();
+      overflow(epoch);
       return;
     }
     if(!m_flush_scheduled.exchange(true, std::memory_order_seq_cst))
@@ -247,13 +249,13 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
       });
   }
 
-  void overflow()
+  void overflow(std::uint64_t epoch)
   {
     if(m_overflowed.exchange(true))
       return;
-    boost::asio::post(strand, [self = shared_from_this()] {
+    boost::asio::post(strand, [self = shared_from_this(), epoch] {
       self->m_overflowed = false;
-      if(!self->current || self->state != phase::open)
+      if(!self->current || self->state != phase::open || self->current->epoch != epoch)
         return;
       ossia::logger().warn("WebSocket: {} does not read: disconnected", self->target);
       abort_attempt(*self->current);
@@ -287,7 +289,7 @@ private:
     if(current)
       abort_attempt(*current);
     current.reset();
-    open = false;
+    open_epoch = 0;
     drop_pending();
   }
 
@@ -420,7 +422,8 @@ private:
     state = phase::open;
     if(!stopped)
     {
-      open = true;
+      a->epoch = ++m_epochs;
+      open_epoch = a->epoch;
       emit(&websocket_client_interface::on_open);
     }
 
@@ -431,7 +434,7 @@ private:
   void fail(const char* step, beast::error_code ec)
   {
     state = phase::closed;
-    open = false;
+    open_epoch = 0;
     drop_pending();
     if(current)
       abort_attempt(*current);
@@ -519,7 +522,7 @@ private:
     {
       const bool was_open = state == phase::open;
       state = phase::closed;
-      open = false;
+      open_epoch = 0;
       abort_attempt(*a);
       drop_pending();
       if(was_open && !stopped)
@@ -583,6 +586,12 @@ private:
           auto* f = m_queue.pop();
           if(!f)
             break;
+          if(f->tag != a->epoch)
+          {
+            m_queued.fetch_sub(f->cost, std::memory_order_relaxed);
+            m_queue.recycle(f);
+            continue;
+          }
           a->frames_payload += f->cost;
           frames.push_back(f);
         }
@@ -810,6 +819,7 @@ private:
   std::atomic_size_t m_queued{};
 
   // Strand only
+  std::uint64_t m_epochs{};
   websocket::detail::generator m_mask_generator{websocket::detail::make_prng(true)};
 
   std::recursive_mutex m_owner_mutex;
@@ -889,7 +899,7 @@ bool websocket_client_beast::stop_without_waiting()
 
 bool websocket_client_beast::connected() const
 {
-  return m_session->open;
+  return m_session->open_epoch != 0;
 }
 
 void websocket_client_beast::send_message(const std::string& request)

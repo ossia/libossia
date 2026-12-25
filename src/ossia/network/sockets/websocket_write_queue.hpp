@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -22,6 +23,7 @@ struct ws_frame
   std::string data;
   std::size_t cost{};
   std::size_t kept{};
+  std::uint64_t tag{};
 };
 
 //! Frames handed from any thread to the one strand that writes them, in the
@@ -63,7 +65,7 @@ public:
   ws_send_queue& operator=(const ws_send_queue&) = delete;
 
   //! Any thread; false when max_frames frames are queued or being written
-  bool push(std::string_view header, std::string_view payload)
+  bool push(std::string_view header, std::string_view payload, std::uint64_t tag = 0)
   {
     ws_frame* f{};
     if(m_free.try_dequeue(f))
@@ -82,6 +84,7 @@ public:
     f->data.assign(header);
     f->data.append(payload);
     f->cost = payload.size() + frame_overhead;
+    f->tag = tag;
     f->next.store(nullptr, std::memory_order_relaxed);
     m_head.exchange(f, std::memory_order_acq_rel)->next.store(f, std::memory_order_release);
     return true;
