@@ -385,3 +385,19 @@ TEST_CASE("many quantized triggers do not allocate", "[scenario][launch]")
     CHECK_FALSE(c->running());
   s.sc->stop();
 }
+
+TEST_CASE("a forward loop to the start of a scene does not allocate", "[scenario][launch]")
+{
+  require_counted_library();
+  scene s{20};
+  s.sc->set_loops(true);
+  s.sc->set_loop_duration(1000_tv);
+  s.sc->start();
+  s.tick(0, 300);
+  for(int64_t date = 300; date < 3000; date += 300)
+  {
+    CAPTURE(date);
+    CHECK(s.allocated_by([&] { s.tick(date, date + 300); }) == 0);
+  }
+  s.sc->stop();
+}

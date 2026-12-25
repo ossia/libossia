@@ -279,6 +279,7 @@ public:
   bool exclusive(bool excl) const noexcept;
 
 private:
+  void update_roots();
   void stop_all_intervals();
   //! After a seek: stops what no longer plays, and tells what now does.
   void stop_no_longer_running(const interval_set& before, const interval_set& after);

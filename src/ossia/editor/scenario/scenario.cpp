@@ -77,6 +77,15 @@ scenario::~scenario()
   }
 }
 
+void scenario::update_roots()
+{
+  // Kept storage: a loop starts the scenario again in the tick
+  m_rootNodes.clear();
+  for(const auto& node : m_nodes)
+    if(node->is_start())
+      m_rootNodes.push_back(node.get());
+}
+
 void scenario::start()
 {
   m_running = true;
@@ -96,7 +105,7 @@ void scenario::start()
   m_ready_cascaded.reserve(m_nodes.capacity());
   m_started.reserve(m_intervals.capacity());
   m_launched.reserve(m_intervals.capacity());
-  m_rootNodes = get_roots();
+  update_roots();
   // Not after a seek, which began the execution or goes on with it.
   if(!m_looping && m_last_date.infinite())
   {
@@ -286,7 +295,7 @@ void scenario::add_time_interval(std::shared_ptr<time_interval> itv)
     if(end_root)
     {
       m_waitingNodes.erase(end_root);
-      m_rootNodes = get_roots();
+      update_roots();
     }
   }
 }
@@ -304,7 +313,7 @@ void scenario::remove_time_interval(const std::shared_ptr<time_interval>& itv)
       {
         m_waitingNodes.insert(&t);
       }
-      m_rootNodes = get_roots();
+      update_roots();
     }
     if(auto it = ossia::find(m_runningIntervals, itv.get());
        it != m_runningIntervals.end())
@@ -363,7 +372,7 @@ void scenario::add_time_sync(std::shared_ptr<time_sync> timeSync)
       if(t.is_start())
       {
         m_waitingNodes.insert(&t);
-        m_rootNodes = get_roots();
+        update_roots();
       }
     }
   }
