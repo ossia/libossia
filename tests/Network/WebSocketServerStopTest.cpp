@@ -50,10 +50,39 @@ bool can_connect(uint16_t port, bool talk = false)
   return !ec;
 }
 
+//! Whether a connection to the port succeeds within 200 ms. A listening port
+//! on the loopback accepts at once; Windows retries a refused connection for
+//! about 2 s, which this does not wait for.
+bool connects_quickly(uint16_t port)
+{
+  boost::asio::io_context ctx;
+  tcp::socket s{ctx};
+  bool done = false;
+  boost::system::error_code ec;
+  s.async_connect(
+      {boost::asio::ip::address_v4::loopback(), port},
+      [&](boost::system::error_code e) {
+    ec = e;
+    done = true;
+  });
+  ctx.run_for(std::chrono::milliseconds(200));
+  if(!done)
+    return false;
+  boost::system::error_code self_ec;
+  if(!ec && s.local_endpoint(self_ec) == s.remote_endpoint(self_ec))
+    return false;
+  if(!ec)
+  {
+    boost::system::error_code e;
+    s.set_option(boost::asio::socket_base::linger{true, 0}, e);
+  }
+  return !ec;
+}
+
 bool still_listening(uint16_t port)
 {
   const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
-  while(can_connect(port))
+  while(connects_quickly(port))
   {
     if(std::chrono::steady_clock::now() > end)
       return true;
