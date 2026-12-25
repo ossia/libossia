@@ -351,3 +351,37 @@ TEST_CASE("a launch after one of many clips does not allocate", "[scenario][laun
   s.sc->stop();
 }
 
+TEST_CASE("many quantized triggers do not allocate", "[scenario][launch]")
+{
+  require_counted_library();
+  scene s{0};
+  // Past already when they are triggered, or reached in the tick
+  const auto min = GENERATE(0_tv, 950_tv);
+  CAPTURE(min.impl);
+  std::vector<std::shared_ptr<time_sync>> ends;
+  for(int i = 0; i < 40; i++)
+  {
+    auto end = ends.emplace_back(std::make_shared<time_sync>());
+    end->set_expression(expressions::make_expression_false());
+    end->set_sync_rate(4.);
+    end->set_trigger_latched(true);
+    s.sc->add_time_sync(end);
+    s.clips.push_back(time_interval::create(
+        {}, *s.add_event(*s.sc->get_start_time_sync()), *s.add_event(*end),
+        ossia::time_value{100000}, min, Infinite));
+    s.sc->add_time_interval(s.clips.back());
+  }
+  s.sc->start();
+  s.tick(0, 300);
+  s.tick(300, 600);
+  for(auto& end : ends)
+    end->start_trigger_request();
+  for(int64_t date : {600, 900, 1200, 1500, 1800})
+  {
+    CAPTURE(date);
+    CHECK(s.allocated_by([&] { s.tick(date, date + 300); }) == 0);
+  }
+  for(auto& c : s.clips)
+    CHECK_FALSE(c->running());
+  s.sc->stop();
+}
