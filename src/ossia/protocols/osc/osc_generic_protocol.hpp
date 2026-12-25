@@ -1,4 +1,5 @@
 #pragma once
+#include <ossia/detail/call_gate.hpp>
 #include <ossia/detail/lockfree_queue.hpp>
 #include <ossia/detail/logger.hpp>
 #include <ossia/detail/mutex.hpp>
@@ -264,8 +265,17 @@ public:
   {
     if constexpr(!std::is_same_v<RecvSocket, ossia::net::null_socket>)
     {
-      return OscMode::on_received_message(*this, m);
+      ossia::call_gate::scope receiving{m_receiving};
+      if(receiving)
+        OscMode::on_received_message(*this, m);
     }
+  }
+
+  void stop() override
+  {
+    m_receiving.close();
+    if(!ossia::net::running_value_callbacks())
+      m_receiving.wait();
   }
 
   void set_device(ossia::net::device_base& dev) override { m_device = &dev; }
@@ -278,6 +288,7 @@ public:
   listened_parameters m_listening;
 
   ossia::net::device_base* m_device{};
+  ossia::call_gate m_receiving;
 
   RecvSocket from_client;
   SendSocket to_client;
@@ -381,7 +392,16 @@ public:
 
   void on_received_message(const oscpack::ReceivedMessage& m)
   {
-    return OscMode::on_received_message(*this, m);
+    ossia::call_gate::scope receiving{m_receiving};
+    if(receiving)
+      OscMode::on_received_message(*this, m);
+  }
+
+  void stop() override
+  {
+    m_receiving.close();
+    if(!ossia::net::running_value_callbacks())
+      m_receiving.wait();
   }
 
   void set_device(ossia::net::device_base& dev) override { m_device = &dev; }
@@ -394,6 +414,7 @@ public:
   listened_parameters m_listening;
 
   ossia::net::device_base* m_device{};
+  ossia::call_gate m_receiving;
 
   Socket m_server;
 };
@@ -500,7 +521,16 @@ public:
 
   void on_received_message(const oscpack::ReceivedMessage& m)
   {
-    return OscMode::on_received_message(*this, m);
+    ossia::call_gate::scope receiving{m_receiving};
+    if(receiving)
+      OscMode::on_received_message(*this, m);
+  }
+
+  void stop() override
+  {
+    m_receiving.close();
+    if(!ossia::net::running_value_callbacks())
+      m_receiving.wait();
   }
 
   void set_device(ossia::net::device_base& dev) override { m_device = &dev; }
@@ -517,6 +547,7 @@ public:
   listened_parameters m_listening;
 
   ossia::net::device_base* m_device{};
+  ossia::call_gate m_receiving;
 
   Socket m_client;
 };
