@@ -1281,8 +1281,6 @@ void scenario::state_impl_backward(
   m_backward_overticks.clear();
   m_startNodes.clear();
 
-  m_backward_overticks.reserve(m_nodes.size());
-
   // The window of the audio buffer this tick stands for, when known.
   int32_t span_begin = -1, span_end = -1;
   if(tk.start_sample >= 0 && tk.length_sample >= 0)
@@ -1301,11 +1299,11 @@ void scenario::state_impl_backward(
   // Backward cascade: when intervals reach date=0, transition to previous intervals
   while(!m_startNodes.empty())
   {
-    // Copy and clear to allow re-population during iteration
-    auto nodes_to_process = std::move(m_startNodes);
-    m_startNodes.clear();
+    // Swapped, as the loop fills it again. Both keep their storage.
+    m_startNodesToProcess.clear();
+    std::swap(m_startNodes, m_startNodesToProcess);
 
-    for(auto* sync_node : nodes_to_process)
+    for(auto* sync_node : m_startNodesToProcess)
     {
       // Reset this sync's events to NONE (undoing the forward play state)
       // so that forward replay can re-trigger them

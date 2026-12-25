@@ -275,3 +275,31 @@ TEST_CASE("stopping a clip does not allocate", "[scenario][launch]")
   CHECK_FALSE(clip.running());
   s.sc->stop();
 }
+
+TEST_CASE("playing backwards does not allocate", "[scenario][launch]")
+{
+  require_counted_library();
+  scene s{0};
+  auto* from = s.sc->get_start_time_sync().get();
+  for(int i = 0; i < 8; i++)
+  {
+    auto end = std::make_shared<time_sync>();
+    s.sc->add_time_sync(end);
+    const ossia::time_value d{1000};
+    s.clips.push_back(time_interval::create(
+        {}, *s.add_event(*from), *s.add_event(*end), d, d, d));
+    s.sc->add_time_interval(s.clips.back());
+    from = end.get();
+  }
+  s.sc->start();
+  for(int64_t date = 0; date < 7500; date += 300)
+    s.tick(date, date + 300);
+  REQUIRE(s.clips[7]->running());
+  for(int64_t date = 7500; date > 600; date -= 300)
+  {
+    CAPTURE(date);
+    CHECK(s.allocated_by([&] { s.tick(date, date - 300, -1.); }) == 0);
+  }
+  CHECK(s.clips[0]->running());
+  s.sc->stop();
+}
