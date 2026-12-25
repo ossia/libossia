@@ -55,6 +55,8 @@ public:
   bool ws_connected() const noexcept { return m_hasWS; }
   bool osc_connected() const noexcept { return m_oscSender.load() != nullptr; }
   osc_sender_impl& osc_sender() const noexcept { return *m_oscSender.load(); }
+  //! Any thread; nullptr until the server in use announced its UDP port
+  osc_sender_impl* current_osc_sender() const noexcept { return m_oscSender.load(); }
   //! The WebSocket client in use, kept alive while the reference exists
   class ws_client_ref
   {

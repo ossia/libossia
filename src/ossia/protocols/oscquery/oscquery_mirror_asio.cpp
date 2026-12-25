@@ -85,6 +85,7 @@ void oscquery_mirror_asio_protocol::stop()
         m_stopped = true;
       m_osc_port = 0;
       m_hasWS = false;
+      m_oscSender.store(nullptr);
       if(auto receiver = std::exchange(m_oscServer, nullptr))
         r.receivers.push_back(std::move(receiver));
       end_async_run(m_async_state);
@@ -470,6 +471,7 @@ void oscquery_mirror_asio_protocol::connect()
       return;
     m_stopped = false;
     m_hasWS = false;
+    m_oscSender.store(nullptr);
 
     end_async_run(m_async_state);
     r.runs.push_back(m_async_state);
@@ -629,6 +631,9 @@ void oscquery_mirror_asio_protocol::on_host_info(
   }
 
   {
+    ossia::lock_t life{m_lifecycleMutex};
+    if(run.gate.closed() || m_async_state.get() != &run)
+      return;
     ossia::lock_t lock{m_hostInfoMutex};
     m_host_info = info;
     if(!udp)
@@ -639,15 +644,21 @@ void oscquery_mirror_asio_protocol::on_host_info(
     const boost::asio::ip::udp::endpoint target{
         boost::asio::ip::make_address(conf.host), conf.port};
 
-    auto* sender = m_oscSender.load();
-    if(!sender || sender->m_endpoint != target)
+    auto known = std::ranges::find_if(
+        m_oscSenders, [&](const auto& s) { return s->m_endpoint == target; });
+    osc_sender_impl* sender{};
+    if(known != m_oscSenders.end())
+    {
+      sender = known->get();
+    }
+    else
     {
       auto fresh = std::make_unique<osc_sender_impl>(conf, this->m_ctx->context);
       fresh->connect();
       sender = fresh.get();
       m_oscSenders.push_back(std::move(fresh));
-      m_oscSender.store(sender);
     }
+    m_oscSender.store(sender);
   }
 
   if(info.extensions["OSC_STREAMING"] && m_osc_port != 0)
