@@ -148,6 +148,7 @@ public:
       m_socket.set_option(reuse_port(true), ec);
 #endif
     }
+    reserve_receive_buffer();
     m_socket.bind(m_endpoint);
     if(!m_multicast_group.empty())
     {
@@ -237,6 +238,20 @@ public:
       this->receive(f);
         });
 #endif
+  }
+
+  //! A device with a thousand addresses is sent as many datagrams at once: with
+  //! the default of Linux, some 220 small ones wait and the others are dropped.
+  //! The system may give less than what is asked (net.core.rmem_max).
+  static constexpr int receive_buffer_bytes = 1024 * 1024;
+  void reserve_receive_buffer()
+  {
+    boost::system::error_code ec;
+    boost::asio::socket_base::receive_buffer_size size;
+    m_socket.get_option(size, ec);
+    if(!ec && size.value() < receive_buffer_bytes)
+      m_socket.set_option(
+          boost::asio::socket_base::receive_buffer_size{receive_buffer_bytes}, ec);
   }
 
   Nano::Signal<void()> on_close;
