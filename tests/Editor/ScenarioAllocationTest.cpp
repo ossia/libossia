@@ -101,16 +101,16 @@ struct scene
   }
 };
 
-//! The constructor of a sync allocates, inside of the library. A DLL has its
-//! own operator new: the counter does not see it, and no check here proves
-//! anything.
+//! The constructor of a sync allocates, inside of the library. A library that
+//! does not take the operator new of the program is not counted, and no check
+//! here proves anything: a DLL has its own.
 void require_counted_library()
 {
 #if defined(OSSIA_NO_SMALLVECTOR)
   SKIP("ossia::small_vector is a std::vector here, whose storage is on the heap");
 #endif
   const int counted = scene::allocated_by([] { time_sync sync; });
-#if defined(_WIN32)
+#if !defined(__linux__)
   if(counted == 0)
     SKIP("the allocations of the library are not counted");
 #endif
@@ -118,7 +118,7 @@ void require_counted_library()
 }
 }
 
-TEST_CASE("adding clips while playing does not allocate", "[scenario][launch]")
+TEST_CASE("adding clips and their syncs while playing does not allocate", "[scenario][launch]")
 {
   require_counted_library();
   const int count = GENERATE(0, 40, 64, 200);
@@ -149,9 +149,9 @@ TEST_CASE("adding clips while playing does not allocate", "[scenario][launch]")
   CHECK(s.allocated_by([&] {
     for(auto& c : clips)
       s.sc->add_time_interval(c);
+    for(auto& sync : syncs)
+      s.sc->add_time_sync(sync);
   }) == 0);
-  for(auto& sync : syncs)
-    s.sc->add_time_sync(sync);
 
   if(!started)
   {
