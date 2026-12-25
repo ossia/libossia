@@ -52,6 +52,9 @@ scenario::scenario()
   m_stopped_between_loops.reserve(clips);
   m_abandoned_fades.reserve(clips);
   m_cascade_group_starts.reserve(clips);
+  m_finishing.reserve(clips);
+  m_consumed_overticks.reserve(clips);
+  m_handed_ticks.reserve(clips);
   // m_rootNodes.reserve(1024);
 
   m_runningIntervals.reserve(1024);
