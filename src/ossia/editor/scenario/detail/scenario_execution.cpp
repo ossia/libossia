@@ -1324,6 +1324,7 @@ void scenario::state_impl_backward(
 
       const time_value remaining_tick
           = (mode == PROGRESS_MAX) ? ot_it->second.max : ot_it->second.min;
+      const auto into = std::min(ot_it->second.offset - tk.offset, tick_amount);
       const auto ot_offset = ot_it->second.offset;
       const int32_t cut = ot_it->second.start_sample;
       const int32_t cut_end = cut >= 0 ? span_end : -1;
@@ -1336,7 +1337,9 @@ void scenario::state_impl_backward(
           auto running_it = m_runningIntervals.find(next_itv.get());
           if(running_it != m_runningIntervals.end())
           {
-            record(*next_itv, scenario_execution_event::stopped);
+            update_requests(*next_itv, scenario_execution_event::stopped, into);
+            if(next_itv->running())
+              tell(*next_itv, scenario_execution_event::stopped, into);
             next_itv->stop();
             mark_end_discontinuous{}(*next_itv);
             m_runningIntervals.erase(running_it);
@@ -1363,6 +1366,10 @@ void scenario::state_impl_backward(
           prev_itv->get_end_event().set_status(time_event::status::NONE);
 
           mark_start_discontinuous{}(*prev_itv);
+          // One of no length is gone through: it does not run. A stop asked
+          // of it stays.
+          if(prev_itv->running())
+            tell(*prev_itv, scenario_execution_event::started, into);
           m_runningIntervals.insert(prev_itv.get());
 
           // Tick the newly started interval with the remaining backward time
