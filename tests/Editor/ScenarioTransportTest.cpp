@@ -1,5 +1,8 @@
 #include <ossia/detail/config.hpp>
 
+#include <ossia/dataflow/execution_state.hpp>
+#include <ossia/dataflow/nodes/midi.hpp>
+#include <ossia/dataflow/port.hpp>
 #include <ossia/dataflow/token_request.hpp>
 #include <ossia/editor/expression/expression.hpp>
 #include <ossia/editor/scenario/scenario.hpp>
@@ -153,4 +156,58 @@ TEST_CASE("an interval stopped after an offset starts again from its beginning",
   f.tick_to(470);
   CHECK(f.B->running());
   CHECK(f.B->get_date() < time_value{50});
+}
+
+namespace
+{
+struct midi_clip
+{
+  std::shared_ptr<ossia::nodes::midi> node = std::make_shared<ossia::nodes::midi>(16);
+  std::shared_ptr<ossia::nodes::midi_node_process> process
+      = std::make_shared<ossia::nodes::midi_node_process>(node);
+  ossia::execution_state st;
+  int note_ons{}, note_offs{};
+
+  midi_clip(time_interval& itv, ossia::nodes::note_data note)
+  {
+    ossia::nodes::midi::note_set notes;
+    notes.insert(note);
+    node->set_notes(std::move(notes));
+    itv.add_time_process(process);
+  }
+
+  void run()
+  {
+    auto& port = *node->root_outputs()[0]->target<ossia::midi_port>();
+    port.messages.clear();
+    for(const auto& tk : node->requested_tokens)
+      static_cast<ossia::graph_node&>(*node).run(tk, ossia::exec_state_facade{&st});
+    node->requested_tokens.clear();
+    for(const auto& m : port.messages)
+    {
+      const auto status = m.get_status_code() & 0xF0;
+      note_ons += status == 0x90;
+      note_offs += status == 0x80;
+    }
+  }
+};
+}
+
+TEST_CASE("a clip reached after a seek holds its first note", "[scenario][transport]")
+{
+  transport_fixture f;
+  midi_clip b{*f.B, {time_value{0}, time_value{100}, 72, 100}};
+  const int64_t to = GENERATE(100, 350);
+  CAPTURE(to);
+
+  f.root->start();
+  f.tick_to(10);
+  f.root->transport(time_value{to});
+  while(f.root->get_date().impl < 380)
+  {
+    f.root->tick(time_value{10}, token_request{});
+    b.run();
+  }
+  CHECK(b.note_ons == 1);
+  CHECK(b.note_offs == 0);
 }

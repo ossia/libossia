@@ -157,6 +157,15 @@ public:
   {
     requestTransport = true;
     m_transport_date = date;
+    m_transport_first = false;
+  }
+
+  //! From the execution thread: the next tick is already at `date`, unless some
+  //! of the current one remains to be played.
+  void seek(ossia::time_value date)
+  {
+    transport(date);
+    m_transport_first = requested_tokens.empty();
   }
 
   void transport_impl(ossia::time_value date)
@@ -339,6 +348,12 @@ private:
   {
     ossia::midi_port& mp = *midi_out;
 
+    if(requestTransport && m_transport_first)
+    {
+      transport_impl(m_transport_date);
+      requestTransport = false;
+    }
+
     struct scope_guard
     {
       midi& self;
@@ -469,6 +484,7 @@ private:
   time_value m_transport_date{};
 
   int m_channel{};
+  bool m_transport_first{};
 };
 
 class midi_node_process final : public ossia::node_process
@@ -507,7 +523,7 @@ public:
   {
     midi& n = *static_cast<midi*>(node.get());
     remember_settings();
-    n.transport(notesTime(date));
+    n.seek(notesTime(date));
   }
 
   void start() override
