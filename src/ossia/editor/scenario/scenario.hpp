@@ -343,6 +343,7 @@ private:
 
   sync_set m_component_visit_cache;
   std::vector<ossia::time_sync*> m_component_visit_stack;
+  sync_set m_other_syncs; // used as cache
 
   bool m_exclusive{};
   scenario_execution_mode m_mode{scenario_execution_mode::parallel};
