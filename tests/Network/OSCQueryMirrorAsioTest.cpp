@@ -5,6 +5,7 @@
 #include <ossia/network/generic/generic_device.hpp>
 #include <ossia/network/generic/generic_parameter.hpp>
 #include <ossia/network/oscquery/oscquery_mirror.hpp>
+#include <ossia/network/oscquery/oscquery_server.hpp>
 #include <ossia/network/sockets/websocket_client_interface.hpp>
 #include <ossia/protocols/oscquery/oscquery_client_asio.hpp>
 #include <ossia/protocols/oscquery/oscquery_mirror_asio.hpp>
@@ -329,6 +330,38 @@ TEST_CASE("asio mirror: a host name in its URL still sends its values over UDP",
     param->push_value(0.75f);
     pump_for(ctx->context, 20ms);
     received = server.param->value() == ossia::value{0.75f};
+  }
+  CHECK(received);
+}
+
+TEST_CASE("asio mirror: over the IPv6 loopback it reaches the legacy server over UDP", "[oscquery][mirror]")
+{
+  // ws://[::1]: the legacy server receives OSC on IPv4 only, so the values
+  // go to 127.0.0.1, where both servers receive them
+  constexpr uint16_t osc_port = 1861, ws_port = 5861;
+  generic_device server{
+      std::make_unique<ossia::oscquery::oscquery_server_protocol>(osc_port, ws_port),
+      "legacy"};
+  auto server_param
+      = create_node(server.get_root_node(), "/f").create_parameter(ossia::val_type::FLOAT);
+
+  auto ctx = std::make_shared<network_context>();
+  auto proto = std::make_unique<mirror_protocol>(
+      ctx, "ws://[::1]:" + std::to_string(ws_port));
+  auto& p = *proto;
+  generic_device dev{std::move(proto), "mirror"};
+  REQUIRE(p.update(dev.get_root_node()));
+  REQUIRE(pump_until(ctx->context, [&] { return p.osc_connected(); }));
+
+  auto param = find_node(dev.get_root_node(), "/f")->get_parameter();
+  REQUIRE(param);
+  const auto deadline = std::chrono::steady_clock::now() + 3s;
+  bool received = false;
+  while(!received && std::chrono::steady_clock::now() < deadline)
+  {
+    param->push_value(0.75f);
+    pump_for(ctx->context, 20ms);
+    received = server_param->value() == ossia::value{0.75f};
   }
   CHECK(received);
 }
