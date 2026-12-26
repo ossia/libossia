@@ -26,6 +26,12 @@
 #include <ossia/network/sockets/websocket_server_beast.hpp>
 
 #include <boost/asio/ip/address.hpp>
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <vector>
+
 namespace ossia
 {
 namespace oscquery
@@ -70,7 +76,8 @@ oscquery_server_protocol::oscquery_server_protocol(uint16_t osc_port, uint16_t w
           [this](const oscpack::ReceivedMessage& m, const oscpack::IpEndpointName& ip) {
   this->on_OSCMessage(m, ip);
           })}
-, m_websocketServer{std::make_unique<ossia::net::websocket_server_beast>(ossia::net::create_network_context())}
+, m_wsContext{ossia::net::create_network_context()}
+, m_websocketServer{std::make_unique<ossia::net::websocket_server_beast>(m_wsContext)}
 , m_oscPort{(uint16_t)m_oscServer->port()}
 , m_wsPort{ws_port}
 {
@@ -410,11 +417,11 @@ void oscquery_server_protocol::set_device(net::device_base& dev)
     if(auto port = m_websocketServer->local_port())
       m_wsPort = port;
 
-    m_serverThread = ossia::thread{[&] {
+    m_serverThread = ossia::thread{[server = m_websocketServer] {
       ossia::set_thread_name("ossia oscq srv");
       try
       {
-        m_websocketServer->run();
+        server->run();
       }
       catch(const std::exception& e)
       {
@@ -429,6 +436,57 @@ void oscquery_server_protocol::set_device(net::device_base& dev)
   }
 
   update_zeroconf();
+}
+
+namespace
+{
+//! The servers whose closing goes on after stop(), each bounded by its close
+//! timeout. Built after the logger, so destroyed before it: its destructor
+//! waits for them when the program ends.
+class closing_server_list
+{
+public:
+  closing_server_list() { (void)ossia::logger(); }
+  ~closing_server_list()
+  {
+    std::lock_guard lock{m_mutex};
+    for(auto& c : m_closing)
+      c.thread.join();
+  }
+
+  template <typename F>
+  void add(F&& f)
+  {
+    auto done = std::make_shared<std::atomic_bool>(false);
+    ossia::thread t{[f = std::forward<F>(f), done]() mutable {
+      f();
+      *done = true;
+    }};
+    std::lock_guard lock{m_mutex};
+    std::erase_if(m_closing, [](closing& c) {
+      if(!*c.done)
+        return false;
+      c.thread.join();
+      return true;
+    });
+    m_closing.push_back({std::move(t), std::move(done)});
+  }
+
+private:
+  struct closing
+  {
+    ossia::thread thread;
+    std::shared_ptr<std::atomic_bool> done;
+  };
+  std::mutex m_mutex;
+  std::vector<closing> m_closing;
+};
+
+closing_server_list& closing_servers()
+{
+  static closing_server_list list;
+  return list;
+}
 }
 
 void oscquery_server_protocol::stop()
@@ -458,7 +516,11 @@ void oscquery_server_protocol::stop()
   }
 
   if(m_serverThread.joinable())
-    m_serverThread.join();
+  {
+    closing_servers().add(
+        [thread = std::move(m_serverThread), server = m_websocketServer,
+         context = m_wsContext]() mutable { thread.join(); });
+  }
 }
 
 oscquery_client* oscquery_server_protocol::find_client(const connection_handler& hdl)
