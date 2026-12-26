@@ -1121,6 +1121,29 @@ TEST_CASE("http_client_chunk_size_is_bounded", "http_client_chunk_size_is_bounde
   }
 }
 
+TEST_CASE("http_client_lines_and_bodies_are_bounded", "http_client_lines_and_bodies_are_bounded")
+{
+  const std::string long_line(70 * 1024, 'a');
+  const std::string zeros(70 * 1024, '0');
+  for(std::string response :
+      {"HTTP/1.1 200 " + long_line + "\r\n\r\n",
+       "HTTP/1.1 200 OK\r\nX-Long: " + long_line + "\r\n\r\n",
+       "HTTP/1.1 200 OK\r\nX-Endless: " + long_line,
+       "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + zeros
+           + "3\r\nabc\r\n0\r\n\r\n",
+       std::string("HTTP/1.1 200 OK\r\nContent-Length: 300000000\r\n\r\nabc")})
+  {
+    framing_server srv;
+    srv.hold_open = true;
+    srv.response = response;
+    auto res = request_with_deadline(srv, "GET", "/");
+    INFO(response.substr(0, 40));
+    REQUIRE(res.finished);
+    CHECK(res.got_error);
+    CHECK(!res.got_response);
+  }
+}
+
 TEST_CASE("http_client_chunked_framing_errors", "http_client_chunked_framing_errors")
 {
   for(std::string body :

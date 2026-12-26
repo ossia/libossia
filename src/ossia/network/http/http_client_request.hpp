@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -67,8 +68,46 @@ inline bool http_last_coding_is_chunked(std::string_view codings) noexcept
   return ossia::case_insensitive_equal{}(codings, "chunked");
 }
 
-//! Largest body a chunked response may carry
-inline constexpr std::size_t http_max_chunked_body = 256 * 1024 * 1024;
+//! Largest body a response may carry, whatever its framing
+inline constexpr std::size_t http_max_body = 256 * 1024 * 1024;
+//! Longest status, header, chunk size or trailer line
+inline constexpr std::size_t http_max_line = 64 * 1024;
+
+//! Matches the end of a line, and stops at http_max_line bytes without one
+struct http_line_end
+{
+  bool* too_long;
+  template <typename It>
+  std::pair<It, bool> operator()(It begin, It end) const
+  {
+    std::size_t n = 0;
+    bool cr = false;
+    for(It i = begin; i != end; ++i, ++n)
+    {
+      if(cr && *i == '\n')
+        return {++i, true};
+      if(n >= http_max_line)
+      {
+        *too_long = true;
+        return {i, true};
+      }
+      cr = *i == '\r';
+    }
+    return {begin, false};
+  }
+};
+}
+
+namespace boost::asio
+{
+template <>
+struct is_match_condition<ossia::net::http_line_end> : public std::true_type
+{
+};
+}
+
+namespace ossia::net
+{
 
 // Full HTTP client supporting all methods, custom headers, request body.
 // Success callback receives (request, status_code, response_body).
@@ -220,9 +259,7 @@ private:
   {
     if(!err)
     {
-      boost::asio::async_read_until(
-          m_socket, m_response, "\r\n",
-          [self = this->shared_from_this()](
+      read_line([self = this->shared_from_this()](
               const boost::system::error_code& err, std::size_t size) {
         self->handle_read_status_line(err, size);
       });
@@ -271,9 +308,7 @@ private:
   // empty line left and waiting for "\r\n\r\n" would never complete.
   void read_header_line()
   {
-    boost::asio::async_read_until(
-        m_socket, m_response, "\r\n",
-        [self = this->shared_from_this()](
+    read_line([self = this->shared_from_this()](
             const boost::system::error_code& err, std::size_t size) {
       self->handle_read_header_line(err, size);
     });
@@ -325,9 +360,7 @@ private:
       m_statusCode = 0;
       m_contentLength = -1;
       m_chunked = false;
-      boost::asio::async_read_until(
-          m_socket, m_response, "\r\n",
-          [self = this->shared_from_this()](
+      read_line([self = this->shared_from_this()](
               const boost::system::error_code& err, std::size_t size) {
         self->handle_read_status_line(err, size);
       });
@@ -357,7 +390,9 @@ private:
     }
     else if(m_contentLength > 0)
     {
-      if(m_contentLength <= (int)m_response.size())
+      if(std::size_t(m_contentLength) > http_max_body)
+        fail("HTTP body too large");
+      else if(m_contentLength <= (int)m_response.size())
       {
         finish_read(boost::asio::error::eof, size);
       }
@@ -375,12 +410,7 @@ private:
     else
     {
       // No Content-Length — read until EOF
-      boost::asio::async_read(
-          m_socket, m_response, boost::asio::transfer_all(),
-          [self = this->shared_from_this()](
-              const boost::system::error_code& err, std::size_t size) {
-        self->handle_read_content(err, size);
-      });
+      read_until_eof();
     }
   }
 
@@ -410,6 +440,37 @@ private:
     }
   }
 
+  //! A line, at most http_max_line bytes long
+  template <typename F>
+  void read_line(F&& handler)
+  {
+    m_lineTooLong = false;
+    boost::asio::async_read_until(
+        m_socket, m_response, http_line_end{&m_lineTooLong},
+        [self = this->shared_from_this(), handler = std::forward<F>(handler)](
+            const boost::system::error_code& err, std::size_t size) mutable {
+      if(self->m_lineTooLong)
+        self->fail("HTTP line too long");
+      else
+        handler(err, size);
+    });
+  }
+
+  void read_until_eof()
+  {
+    boost::asio::async_read(
+        m_socket, m_response, boost::asio::transfer_at_least(1),
+        [self = this->shared_from_this()](
+            const boost::system::error_code& err, std::size_t size) {
+      if(!err && self->m_response.size() > http_max_body)
+        self->fail("HTTP body too large");
+      else if(!err)
+        self->read_until_eof();
+      else
+        self->handle_read_content(err, size);
+    });
+  }
+
   void fail(const std::string& message)
   {
     ossia::logger().error("HTTP Error: {}: {}", m_target, message);
@@ -418,9 +479,7 @@ private:
 
   void read_chunk_size()
   {
-    boost::asio::async_read_until(
-        m_socket, m_response, "\r\n",
-        [self = this->shared_from_this()](
+    read_line([self = this->shared_from_this()](
             const boost::system::error_code& err, std::size_t) {
       self->handle_chunk_size(err);
     });
@@ -456,7 +515,7 @@ private:
       fail("invalid HTTP chunk size");
       return;
     }
-    if(chunk > http_max_chunked_body - m_body.size())
+    if(chunk > http_max_body - m_body.size())
     {
       fail("HTTP chunked body too large");
       return;
@@ -530,9 +589,7 @@ private:
 
   void read_trailer()
   {
-    boost::asio::async_read_until(
-        m_socket, m_response, "\r\n",
-        [self = this->shared_from_this()](
+    read_line([self = this->shared_from_this()](
             const boost::system::error_code& err, std::size_t) {
       self->handle_trailer(err);
     });
@@ -586,6 +643,7 @@ private:
   tcp::resolver m_resolver;
   tcp::socket m_socket;
   boost::asio::streambuf m_response;
+  bool m_lineTooLong{};
   int m_contentLength{-1};
   std::size_t m_chunkRemaining{};
   std::string m_body;
