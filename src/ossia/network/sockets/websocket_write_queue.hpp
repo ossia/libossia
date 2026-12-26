@@ -7,7 +7,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -20,6 +19,7 @@ struct ws_frame
   std::atomic<ws_frame*> next{};
   ws_frame* all_prev{};
   ws_frame* all_next{};
+  bool listed{};
   std::string data;
   std::size_t cost{};
   std::size_t kept{};
@@ -28,8 +28,10 @@ struct ws_frame
 
 //! Frames handed from any thread to the one strand that writes them, in the
 //! order of their push(). push() takes a frame from a free list and never
-//! waits; it allocates only while more than `prealloc` frames are in flight,
-//! and fails beyond `max_frames`. Only the consumer grows the free list, and
+//! waits or locks; it allocates only while more than `prealloc` frames are in
+//! flight, or for a payload larger than the room its frame kept, and fails
+//! beyond `max_frames`. A frame enters the consumer's list of all frames when
+//! the consumer first takes it. Only the consumer grows the free list, and
 //! its blocks are recycled, never freed: push() neither allocates nor frees
 //! for it. A frame keeps the capacity of the largest data it carried, up to
 //! max_kept_capacity, while all the frames keep at most max_kept_bytes beyond
@@ -50,13 +52,20 @@ public:
   {
     prealloc = std::min(prealloc, max_frames);
     for(std::size_t i = 0; i < prealloc; i++)
-      m_free.enqueue(make_frame());
+    {
+      auto* f = make_frame();
+      list(f);
+      m_free.enqueue(f);
+    }
     m_frames.store(prealloc, std::memory_order_relaxed);
     m_free_frames.store(prealloc, std::memory_order_relaxed);
   }
 
   ~ws_send_queue()
   {
+    // The frames pushed and never taken enter the list here
+    while(pop())
+      ;
     for(ws_frame* f = m_all; f;)
       delete std::exchange(f, f->all_next);
   }
@@ -106,7 +115,7 @@ public:
     if(next)
     {
       m_tail = next;
-      return tail;
+      return entered(tail);
     }
     if(tail != m_head.load(std::memory_order_acquire))
       return nullptr;
@@ -117,7 +126,7 @@ public:
     if(next)
     {
       m_tail = next;
-      return tail;
+      return entered(tail);
     }
     return nullptr;
   }
@@ -170,29 +179,41 @@ public:
   }
 
 private:
+  //! Any thread; the frame is in no list until the consumer takes it
   ws_frame* make_frame()
   {
     auto* f = new ws_frame;
     f->data.reserve(frame_reserve);
-    std::lock_guard lock{m_all_mutex};
+    return f;
+  }
+
+  //! Consumer only
+  void list(ws_frame* f) noexcept
+  {
+    f->listed = true;
+    f->all_prev = nullptr;
     f->all_next = m_all;
     if(m_all)
       m_all->all_prev = f;
     m_all = f;
+  }
+
+  //! Consumer only
+  ws_frame* entered(ws_frame* f) noexcept
+  {
+    if(!f->listed)
+      list(f);
     return f;
   }
 
   void destroy_frame(ws_frame* f)
   {
-    {
-      std::lock_guard lock{m_all_mutex};
-      if(f->all_prev)
-        f->all_prev->all_next = f->all_next;
-      else
-        m_all = f->all_next;
-      if(f->all_next)
-        f->all_next->all_prev = f->all_prev;
-    }
+    if(f->all_prev)
+      f->all_prev->all_next = f->all_next;
+    else
+      m_all = f->all_next;
+    if(f->all_next)
+      f->all_next->all_prev = f->all_prev;
     m_frames.fetch_sub(1, std::memory_order_relaxed);
     delete f;
   }
@@ -202,7 +223,6 @@ private:
     static const bool RECYCLE_ALLOCATED_BLOCKS = true;
   };
   moodycamel::ConcurrentQueue<ws_frame*, free_list_traits> m_free;
-  std::mutex m_all_mutex;
   ws_frame* m_all{};
   std::atomic_size_t m_frames{};
   std::atomic_size_t m_free_frames{};
