@@ -11,7 +11,8 @@ uint16_t websocket_server_interface::local_port() const noexcept
 
 void websocket_server_interface::set_pong_handler(ws_pong_handler) { }
 
-bool websocket_server_interface::ping(const ws_connection_handle&, std::string_view)
+bool websocket_server_interface::ping(
+    const ws_connection_handle&, std::string_view, std::chrono::milliseconds)
 {
   return false;
 }

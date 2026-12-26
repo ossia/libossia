@@ -5,6 +5,7 @@
 #include <ossia/network/context.hpp>
 #include <ossia/network/generic/generic_device.hpp>
 #include <ossia/network/generic/generic_parameter.hpp>
+#include <ossia/network/oscquery/detail/stream_queue.hpp>
 #include <ossia/network/oscquery/oscquery_server.hpp>
 #include <ossia/protocols/oscquery/oscquery_server_asio.hpp>
 
@@ -18,7 +19,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <new>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -239,23 +242,25 @@ TEST_CASE("test_oscquery_stream_starts_behind_websocket", "[oscquery]")
   const bool overtook = sink.wait(500ms);
   CHECK(!overtook);
 
-  // The client reads again, and answers pings as a client does
+  // The client reads again, and answers pings as a client does. /f=1 waits
+  // for the stream and comes over UDP once the pong of the ping behind all
+  // that waited is in, or, if that pong comes too late, on the WebSocket
+  // behind them
   int texts = 0;
   bool behind = false;
   const auto deadline = clock_type::now() + 5s;
   paused_ws_client::frame f;
-  while(!behind && c.read_frame(f, deadline))
+  while(!(texts == chunks && (behind || sink.received > 0)) && c.read_frame(f, deadline))
   {
     if(f.opcode == 0x9)
       c.send_frame(0xA, f.payload);
     else if(f.payload.size() > 60000)
       texts++;
     else if(f.payload.compare(0, 3, std::string("/f\0", 3)) == 0)
-      behind = true;
+      behind = texts == chunks;
   }
   CHECK(texts == chunks);
-  // On the WebSocket, behind all that waited
-  CHECK(behind);
+  CHECK((behind || sink.wait(1000ms)));
 
   // The client keeps reading and answering pings: once nothing was sent over
   // its WebSocket since the last ping it answered, the values go over UDP
@@ -384,7 +389,7 @@ TEST_CASE("test_oscquery_stream_client_without_pongs", "[oscquery]")
   {
     d.f->push_value(float(i));
     paused_ws_client::frame f;
-    const auto deadline = clock_type::now() + 1s;
+    const auto deadline = clock_type::now() + 3s;
     while(c.read_frame(f, deadline))
     {
       if(f.opcode != 0x9 && f.payload.compare(0, 3, std::string("/f\0", 3)) == 0)
@@ -397,4 +402,276 @@ TEST_CASE("test_oscquery_stream_client_without_pongs", "[oscquery]")
   }
   CHECK(on_ws == values);
   CHECK(sink.received == 0);
+}
+
+// Allocations made on a thread while it counts them. The sanitizers bring
+// their own operator new: there, nothing is counted.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define OSSIA_TEST_SANITIZED 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define OSSIA_TEST_SANITIZED 1
+#endif
+
+namespace
+{
+thread_local bool counting_allocations = false;
+thread_local int allocations = 0;
+}
+
+#if !defined(OSSIA_TEST_SANITIZED)
+void* operator new(std::size_t n)
+{
+  if(counting_allocations)
+    allocations++;
+  if(void* p = std::malloc(n ? n : 1))
+    return p;
+  throw std::bad_alloc{};
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+#endif
+
+namespace
+{
+// Keeps the floats of the /f datagrams that reach a UDP port of the loopback
+struct recording_sink
+{
+  explicit recording_sink(uint16_t port)
+      : socket{ctx, {boost::asio::ip::make_address("127.0.0.1"), port}}
+  {
+    thread = std::thread{[this] {
+      char buf[65536];
+      boost::asio::ip::udp::endpoint from;
+      for(;;)
+      {
+        boost::system::error_code ec;
+        const auto n = socket.receive_from(boost::asio::buffer(buf), from, 0, ec);
+        if(ec || stopping)
+          return;
+        if(n == 12 && std::memcmp(buf, "/f\0\0,f\0\0", 8) == 0)
+        {
+          std::lock_guard l{mutex};
+          values.push_back(decode(buf + 8));
+        }
+      }
+    }};
+  }
+
+  ~recording_sink()
+  {
+    stopping = true;
+    boost::asio::ip::udp::socket wake{ctx, boost::asio::ip::udp::v4()};
+    wake.send_to(boost::asio::buffer("", 1), socket.local_endpoint());
+    thread.join();
+  }
+
+  static float decode(const char* be)
+  {
+    uint32_t bits = 0;
+    for(int i = 0; i < 4; i++)
+      bits = (bits << 8) | (unsigned char)be[i];
+    float v;
+    std::memcpy(&v, &bits, 4);
+    return v;
+  }
+
+  std::vector<float> received()
+  {
+    std::lock_guard l{mutex};
+    return values;
+  }
+
+  bool wait_for(std::size_t n, std::chrono::milliseconds t)
+  {
+    const auto until = clock_type::now() + t;
+    while(received().size() < n && clock_type::now() < until)
+      std::this_thread::sleep_for(1ms);
+    return received().size() >= n;
+  }
+
+  boost::asio::io_context ctx;
+  boost::asio::ip::udp::socket socket;
+  std::thread thread;
+  std::atomic_bool stopping{false};
+  std::mutex mutex;
+  std::vector<float> values;
+};
+
+bool is_f(const paused_ws_client::frame& f)
+{
+  return f.opcode != 0x9 && f.payload.size() == 12
+         && f.payload.compare(0, 8, std::string("/f\0\0,f\0\0", 8)) == 0;
+}
+}
+
+TEST_CASE("test_oscquery_stream_starts_under_steady_traffic", "[oscquery]")
+{
+  // A value every 2 ms, and a round trip of 10 ms: there is always a value
+  // between a ping and its pong. The client answers its pings, and the values
+  // reach it over UDP
+  const bool asio = GENERATE(false, true);
+  INFO((asio ? "asio server" : "server"));
+  const uint16_t osc = asio ? 1835 : 1834, ws = asio ? 5835 : 5834;
+  const uint16_t udp = asio ? 10832 : 10831;
+  exposed_device d{asio, osc, ws};
+  recording_sink sink{udp};
+  paused_ws_client c{ws};
+  REQUIRE(c.connected);
+
+  std::atomic_bool done{false};
+  std::thread pusher{[&] {
+    float v = 0.f;
+    while(!done)
+    {
+      d.f->push_value(v += 1.f);
+      std::this_thread::sleep_for(2ms);
+    }
+  }};
+  struct stop_pusher
+  {
+    std::atomic_bool& done;
+    std::thread& t;
+    ~stop_pusher()
+    {
+      done = true;
+      t.join();
+    }
+  } stopper{done, pusher};
+
+  c.send_text(start_streaming(udp));
+  paused_ws_client::frame f;
+  const auto deadline = clock_type::now() + 5s;
+  while(sink.received().empty() && c.read_frame(f, deadline))
+  {
+    if(f.opcode == 0x9)
+    {
+      // The round trip of a client on another machine
+      std::this_thread::sleep_for(10ms);
+      c.send_frame(0xA, f.payload);
+    }
+  }
+  CHECK(!sink.received().empty());
+}
+
+TEST_CASE("test_oscquery_stream_full_queue", "[oscquery]")
+{
+  // The client answers no ping: past what the queue holds, the values go over
+  // the WebSocket, those that waited first, all in their order
+  const bool asio = GENERATE(false, true);
+  INFO((asio ? "asio server" : "server"));
+  const uint16_t osc = asio ? 1837 : 1836, ws = asio ? 5837 : 5836;
+  const uint16_t udp = asio ? 10834 : 10833;
+  exposed_device d{asio, osc, ws};
+  recording_sink sink{udp};
+  paused_ws_client c{ws};
+  REQUIRE(c.connected);
+
+  c.send_text(start_streaming(udp));
+  std::string ping;
+  REQUIRE(next_ping(c, ping));
+
+  const int values = int(ossia::oscquery::stream_queue::slot_count) + 50;
+  for(int i = 0; i < values; i++)
+    d.f->push_value(float(i));
+
+  std::vector<float> on_ws;
+  paused_ws_client::frame f;
+  const auto deadline = clock_type::now() + 5s;
+  while(int(on_ws.size()) < values && c.read_frame(f, deadline))
+    if(is_f(f))
+      on_ws.push_back(recording_sink::decode(f.payload.data() + 8));
+  REQUIRE(int(on_ws.size()) == values);
+  for(int i = 0; i < values; i++)
+    CHECK(on_ws[i] == float(i));
+  CHECK(sink.received().empty());
+}
+
+TEST_CASE("test_oscquery_stream_order_around_its_ping", "[oscquery]")
+{
+  // Before START over the WebSocket, between the ping and its pong waiting,
+  // then over UDP at the pong: in their order, and none twice
+  const bool asio = GENERATE(false, true);
+  INFO((asio ? "asio server" : "server"));
+  const uint16_t osc = asio ? 1839 : 1838, ws = asio ? 5839 : 5838;
+  const uint16_t udp = asio ? 10836 : 10835;
+  exposed_device d{asio, osc, ws};
+  recording_sink sink{udp};
+  paused_ws_client c{ws};
+  REQUIRE(c.connected);
+
+  for(int i = 0; i < 10; i++)
+    d.f->push_value(float(i));
+  c.send_text(start_streaming(udp));
+
+  std::vector<float> on_ws;
+  std::string ping;
+  paused_ws_client::frame f;
+  const auto deadline = clock_type::now() + 5s;
+  while(ping.empty() && c.read_frame(f, deadline))
+  {
+    if(f.opcode == 0x9)
+      ping = f.payload;
+    else if(is_f(f))
+      on_ws.push_back(recording_sink::decode(f.payload.data() + 8));
+  }
+  REQUIRE(!ping.empty());
+  REQUIRE(on_ws.size() == 10);
+
+  for(int i = 10; i < 20; i++)
+    d.f->push_value(float(i));
+  c.send_frame(0xA, ping);
+  REQUIRE(sink.wait_for(10, 3000ms));
+  for(int i = 20; i < 25; i++)
+    d.f->push_value(float(i));
+  REQUIRE(sink.wait_for(15, 3000ms));
+
+  const auto udp_values = sink.received();
+  REQUIRE(udp_values.size() == 15);
+  for(int i = 0; i < 15; i++)
+    CHECK(udp_values[i] == float(10 + i));
+  for(int i = 0; i < 10; i++)
+    CHECK(on_ws[i] == float(i));
+}
+
+TEST_CASE("test_oscquery_stream_pushes_allocate_nothing", "[oscquery]")
+{
+  // While its values wait for the stream, and once they go over UDP, a push
+  // allocates nothing on the thread that pushes
+#if defined(OSSIA_TEST_SANITIZED)
+  SKIP("operator new belongs to the sanitizer");
+#endif
+  const bool asio = GENERATE(false, true);
+  INFO((asio ? "asio server" : "server"));
+  const uint16_t osc = asio ? 1841 : 1840, ws = asio ? 5841 : 5840;
+  const uint16_t udp = asio ? 10838 : 10837;
+  exposed_device d{asio, osc, ws};
+  recording_sink sink{udp};
+  paused_ws_client c{ws};
+  REQUIRE(c.connected);
+  d.f->push_value(0.f);
+
+  c.send_text(start_streaming(udp));
+  std::string ping;
+  REQUIRE(next_ping(c, ping));
+
+  allocations = 0;
+  counting_allocations = true;
+  for(int i = 1; i <= 100; i++)
+    d.f->push_value(float(i));
+  counting_allocations = false;
+  CHECK(allocations == 0);
+
+  c.send_frame(0xA, ping);
+  REQUIRE(sink.wait_for(100, 3000ms));
+
+  allocations = 0;
+  counting_allocations = true;
+  for(int i = 101; i <= 200; i++)
+    d.f->push_value(float(i));
+  counting_allocations = false;
+  CHECK(allocations == 0);
+  CHECK(sink.wait_for(200, 3000ms));
 }

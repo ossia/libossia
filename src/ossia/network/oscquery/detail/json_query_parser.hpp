@@ -6,6 +6,7 @@
 #include <ossia/network/oscquery/oscquery_server.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -101,6 +102,10 @@ struct json_query_answerer
     return "START_OSC_STREAMING " + std::to_string(n);
   }
 
+  //! The pong of a stream that starts is waited for this long; then what
+  //! waits for it goes over the WebSocket, and a later pong starts again
+  static constexpr std::chrono::milliseconds stream_pong_timeout{1000};
+
   //! With the clients locked
   template <typename Protocol, typename Client>
   static void start_stream(Protocol& proto, Client& clt)
@@ -108,14 +113,42 @@ struct json_query_answerer
     clt.osc_ready = false;
     clt.ws_since_ping = false;
     clt.stream_ping++;
-    if(!proto.m_websocketServer->ping(clt.connection, stream_ping_payload(clt.stream_ping)))
+    clt.pending.prepare();
+    if(!proto.m_websocketServer->ping(
+           clt.connection, stream_ping_payload(clt.stream_ping), stream_pong_timeout))
+    {
       clt.osc_ready = true;
+      send_pending_over_osc(clt);
+    }
+  }
+
+  //! With the clients locked
+  template <typename Client>
+  static void send_pending_over_osc(Client& clt)
+  {
+    clt.pending.drain([&](const char* data, std::size_t sz) { clt.write_osc(data, sz); });
+    clt.pending.release();
+  }
+
+  //! With the clients locked; before a value goes over the WebSocket of a
+  //! client whose stream starts: what waits goes before it, and the next pong
+  //! starts again
+  template <typename Protocol, typename Client>
+  static void pending_to_websocket(Protocol& proto, Client& clt)
+  {
+    if(!clt.has_osc_sender() || clt.osc_ready)
+      return;
+    clt.pending.drain([&](const char* data, std::size_t sz) {
+      proto.m_websocketServer->send_binary_message(
+          clt.connection, std::string_view{data, sz});
+    });
+    clt.ws_since_ping = true;
   }
 
   template <typename Protocol>
   static void
   on_pong(Protocol& proto, const typename Protocol::connection_handler& hdl,
-          std::string_view payload)
+          std::string_view payload, bool answered)
   {
     std::lock_guard lock{proto.m_clientsMutex};
     for(auto& clt : proto.m_clients)
@@ -125,10 +158,15 @@ struct json_query_answerer
       if(!clt->has_osc_sender() || clt->osc_ready
          || payload != stream_ping_payload(clt->stream_ping))
         return;
-      if(clt->ws_since_ping)
+      if(!answered)
+        pending_to_websocket(proto, *clt);
+      else if(clt->ws_since_ping)
         start_stream(proto, *clt);
       else
+      {
         clt->osc_ready = true;
+        send_pending_over_osc(*clt);
+      }
       return;
     }
   }
