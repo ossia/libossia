@@ -56,7 +56,7 @@ void scenario::make_happen(
     time_event& event, interval_set& started, interval_set& stopped,
     ossia::time_value tick_offset, const ossia::token_request& tok)
 {
-  event.m_status = time_event::status::HAPPENED;
+  event.change_status(time_event::status::HAPPENED);
 
   const auto into = tick_offset - tok.offset;
   // stop previous TimeIntervals
@@ -68,7 +68,7 @@ void scenario::make_happen(
     // its start happened.
     if(timeInterval->graphal
        && (timeInterval->running()
-           || (uint8_t(timeInterval->get_start_event().get_status())
+           || (uint8_t(timeInterval->get_start_status())
                & ~uint8_t(time_event::status::FINISHED))
                   == uint8_t(time_event::status::HAPPENED)))
       through_graphal = true;
@@ -144,7 +144,7 @@ void scenario::make_dispose(time_event& event, interval_set& stopped)
     return;
   }
 
-  event.m_status = time_event::status::DISPOSED;
+  event.change_status(time_event::status::DISPOSED);
 
   // stop previous TimeIntervals
   for(auto& timeInterval : event.previous_time_intervals())
@@ -166,7 +166,7 @@ void scenario::make_dispose(time_event& event, interval_set& stopped)
         nextTimeInterval->get_end_event().previous_time_intervals())
     {
       // An event disposed earlier is DISPOSED | FINISHED
-      const auto status = uint8_t(previousTimeInterval->get_start_event().get_status());
+      const auto status = uint8_t(previousTimeInterval->get_start_status());
       if((status & uint8_t(time_event::status::DISPOSED))
          != uint8_t(time_event::status::DISPOSED))
       {

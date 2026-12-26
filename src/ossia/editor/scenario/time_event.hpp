@@ -139,7 +139,25 @@ public:
 
   void mute(bool m);
 
+  //! What an event holds of its processes and intervals
+  struct OSSIA_EXPORT storage
+  {
+    explicit storage(std::size_t processes, std::size_t intervals);
+
+    ossia::small_vector<std::shared_ptr<time_process>, 1> processes;
+    small_ptr_container<time_interval, 1> previous_time_intervals;
+    small_ptr_container<time_interval, 1> next_time_intervals;
+  };
+
+  /*! take the larger storage of each kind, with what the event has: what is
+   made off the audio thread leaves nothing to allocate there. The storage that
+   was replaced is in the argument, to be freed elsewhere. */
+  void exchange_storage(storage&) noexcept;
+
 private:
+  //! What starts here starts, or not, with it: see time_interval::get_start_status
+  void change_status(status) noexcept;
+
   time_event::exec_callback m_callback;
 
   time_sync* m_timesync{};
