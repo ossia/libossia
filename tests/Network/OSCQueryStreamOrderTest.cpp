@@ -666,6 +666,13 @@ TEST_CASE("test_oscquery_stream_pushes_allocate_nothing", "[oscquery]")
 #if defined(OSSIA_TEST_SANITIZED)
   SKIP("operator new belongs to the sanitizer");
 #endif
+  // In a debug build of Microsoft's library, every std::string allocates a
+  // proxy when it is made: the legacy server makes one for each push
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+  constexpr bool count_allocations = false;
+#else
+  constexpr bool count_allocations = true;
+#endif
   const bool asio = GENERATE(false, true);
   INFO((asio ? "asio server" : "server"));
   const uint16_t osc = asio ? 1841 : 1840, ws = asio ? 5841 : 5840;
@@ -685,7 +692,8 @@ TEST_CASE("test_oscquery_stream_pushes_allocate_nothing", "[oscquery]")
   for(int i = 1; i <= 100; i++)
     d.f->push_value(float(i));
   counting_allocations = false;
-  CHECK(allocations == 0);
+  if(count_allocations)
+    CHECK(allocations == 0);
 
   c.send_frame(0xA, ping);
   REQUIRE(sink.wait_for(100, 3000ms));
@@ -695,7 +703,8 @@ TEST_CASE("test_oscquery_stream_pushes_allocate_nothing", "[oscquery]")
   for(int i = 101; i <= 200; i++)
     d.f->push_value(float(i));
   counting_allocations = false;
-  CHECK(allocations == 0);
+  if(count_allocations)
+    CHECK(allocations == 0);
   CHECK(sink.wait_for(200, 3000ms));
 }
 
