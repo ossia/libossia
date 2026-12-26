@@ -63,6 +63,10 @@ endif()
 
 ossia_add_test(OSCTest   "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSCTest.cpp")
 ossia_add_test(OSCReceiverTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSCReceiverTest.cpp")
+if(NOT EMSCRIPTEN)
+  # A browser has no way to bind a port
+  ossia_add_test(UdpBurstTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/UdpBurstTest.cpp")
+endif()
 ossia_add_test(ZeroconfServerFdTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/ZeroconfServerFdTest.cpp")
 
 if(NOT WIN32)
