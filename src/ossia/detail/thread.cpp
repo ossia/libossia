@@ -618,6 +618,10 @@ void set_thread_pinned(thread_type spec, int thread_index)
 
 const thread_specs& get_thread_specs() noexcept
 {
+  // Built before the threads of a pool: when one of them registers the
+  // destructor of a static while exit() joins it, both wait forever on Windows.
+  parse_pins();
+
   static const thread_specs specs = [] {
     auto pins = getenv("SCORE_THREAD_PINS");
 
