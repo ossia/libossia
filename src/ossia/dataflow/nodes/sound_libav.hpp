@@ -50,16 +50,21 @@ class libav_sound_state final
   int64_t m_landed_at{};
   int64_t m_preroll{};
 
-  //! Nothing can be read in [m_end, m_end_until) while the file has the size it
-  //! had at the last seek: the stream ended there, or a seek there failed.
   static constexpr int64_t no_end = std::numeric_limits<int64_t>::max();
+  //! Where the stream ended, and the size that its file had then: both hold
+  //! until it is opened again.
   int64_t m_end{no_end};
-  int64_t m_end_until{no_end};
-  int64_t m_file_size{};
+  int64_t m_file_end{no_end};
+  //! A seek in [m_failed_at, m_failed_until) failed on an error: what follows
+  //! can still be readable, and what is there can be later.
+  int64_t m_failed_at{no_end};
+  int64_t m_failed_until{no_end};
 
   //! The most frames that one decoded frame ever gave.
   int64_t m_largest_push{};
 
+  //! The file was read further than m_file_end.
+  bool m_grown{};
   bool m_positioned{};
   bool m_drained{};
   //! Drained because the file ended, and not on an error.
@@ -141,12 +146,22 @@ private:
         av_packet_unref(packet);
         ret = av_read_frame(fmt_ctx, packet);
       }
+      // Without a packet, a seek beyond the end is all that moved it
+      if(ret >= 0 && fmt_ctx->pb && fmt_ctx->pb->pos > m_file_end)
+        m_grown = true;
 
       if(ret < 0)
       {
         // Flush, or the tail of the file is lost.
         m_drained = true;
+        const bool file_ended = fmt_ctx->pb && fmt_ctx->pb->eof_reached;
+        const int64_t file_end = file_ended ? fmt_ctx->pb->pos : no_end;
         m_at_eof = ret == AVERROR_EOF || (fmt_ctx->pb && avio_feof(fmt_ctx->pb));
+        // eof_reached is also set by an error
+        if(fmt_ctx->pb && fmt_ctx->pb->error < 0)
+          m_at_eof = false;
+        if(m_at_eof)
+          m_file_end = std::min(m_file_end, file_end);
         avcodec_send_packet(codec_ctx, nullptr);
       }
       else if(avcodec_send_packet(codec_ctx, packet) < 0)
@@ -215,28 +230,28 @@ private:
     }
   }
 
-  int64_t file_size() const noexcept
-  {
-    return m_handle.format->pb ? avio_size(m_handle.format->pb) : 0;
-  }
-
-  //! After an error rather than the end, what follows can still be readable:
-  //! `until` is where to try again.
-  void set_end(int64_t frame, int64_t until = no_end) noexcept
+  void set_end(int64_t frame) noexcept
   {
     m_end = frame;
-    m_end_until = until;
+    if(m_end <= m_failed_at)
+      m_failed_at = no_end;
   }
 
-  //! A tenth of a second.
-  int64_t retry_after() const noexcept { return m_handle.out_rate() / 10; }
+  //! Tried again a tenth of a second after `frame`.
+  void set_failed(int64_t at, int64_t frame) noexcept
+  {
+    m_failed_at = at;
+    m_failed_until = frame + m_handle.out_rate() / 10;
+  }
 
-  //! Whether a seek to `frame` is known to find nothing. A file which is still
-  //! being written can have more by now.
+  //! Whether a seek to `frame` is known to find nothing.
   bool past_end(int64_t frame) const noexcept
   {
-    return frame >= m_end && frame < m_end_until && file_size() == m_file_size;
+    return frame >= m_end || (frame >= m_failed_at && frame < m_failed_until);
   }
+
+  //! The first frame that is not to be read.
+  int64_t readable_end() const noexcept { return m_grown ? m_end : no_end; }
 
   //! Positions the window at or before `frame`, the decoder warmed up by
   //! `frame`. False if it cannot be seeked.
@@ -249,11 +264,6 @@ private:
     if(orate <= 0 || m_handle.rate() <= 0 || !m_handle.stream)
       return false;
 
-    if(const int64_t size = file_size(); size != m_file_size)
-    {
-      m_end = no_end;
-      m_file_size = size;
-    }
     m_preroll
         = av_rescale_rnd(m_handle.seek_preroll(), orate, m_handle.rate(), AV_ROUND_UP);
 
@@ -278,6 +288,12 @@ private:
       const int64_t flicks
           = av_rescale_q(m_seek_target, AVRational{1, int(orate)}, flicks_tb)
             + av_rescale_q(m_handle.start_pts(), m_handle.stream->time_base, flicks_tb);
+      // Or an error met before fails the reads of this seek too
+      if(auto pb = m_handle.format->pb; pb && pb->error < 0)
+      {
+        pb->error = 0;
+        pb->eof_reached = 0;
+      }
       bool landed = ossia::seek_to_flick(
           m_handle.format, m_handle.codec, m_handle.stream, flicks,
           AVSEEK_FLAG_BACKWARD);
@@ -301,7 +317,7 @@ private:
         if(m_at_eof)
           set_end(std::min(m_end, frame));
         else
-          set_end(frame, frame + retry_after());
+          set_failed(frame, frame);
         return false;
       }
 
@@ -332,6 +348,8 @@ private:
                           && frame <= m_window_start + held + count;
     if(!in_reach && (past_end(frame) || !seek_window(frame)))
       return;
+    if(frame >= readable_end())
+      return;
 
     const auto window_end
         = [&] { return m_window_start + int64_t(m_channel_q.size()) / channels; };
@@ -339,23 +357,25 @@ private:
     // Or a stream whose timestamps jump back decodes the rest of the file here.
     const int64_t limit = int64_t(m_channel_q.capacity()) / channels;
     int64_t decoded = 0;
-    while(window_end() < frame + count)
+    while(window_end() < std::min(frame + count, readable_end()))
     {
       std::optional<int64_t> pts;
       if(!decode_one(pts))
       {
         if(m_at_eof)
-          set_end(window_end());
+          set_end(std::min(window_end(), readable_end()));
         else if(!in_reach && window_end() <= frame)
-          set_end(window_end(), frame + retry_after());
+          set_failed(window_end(), frame);
         break;
       }
       if(++decoded > limit)
         break;
     }
     // Seeks can land on estimated positions: there was more after all.
-    if(window_end() > m_end)
+    if(window_end() > m_end && !m_grown)
       m_end = no_end;
+    if(window_end() > m_failed_at)
+      m_failed_at = no_end;
   }
 
   //! Makes the frames of a loop up to `last` readable from its first one: every
@@ -376,7 +396,9 @@ private:
     const int64_t channels = int64_t(this->channels());
     if(channels == 0)
       return;
-    const int64_t held = int64_t(m_channel_q.size()) / channels;
+    int64_t held = int64_t(m_channel_q.size()) / channels;
+    if(m_grown && m_end != no_end)
+      held = std::min(held, m_end - m_window_start);
     const int64_t offset = frame - m_window_start;
 
     for(int64_t k = 0; k < count; k++)
