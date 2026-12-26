@@ -199,7 +199,12 @@ public:
     m_socket.close();
   }
 
-  void write(const boost::asio::const_buffer& buf) { boost::asio::write(m_socket, buf); }
+  //! A client that left is skipped, as with TCP: the others still get it
+  void write(const boost::asio::const_buffer& buf)
+  {
+    boost::system::error_code ec;
+    boost::asio::write(m_socket, buf, ec);
+  }
 
   void on_close() { }
 

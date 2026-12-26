@@ -14,6 +14,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <mutex>
 
 namespace ossia::net
 {
@@ -44,13 +46,13 @@ public:
   using socket = typename proto::socket;
   using listener = framed_listener<typename Base::listener, Framing>;
   using encoder =
-      typename Framing::template encoder<multi_socket_writer<std::unique_ptr<listener>>>;
+      typename Framing::template encoder<multi_socket_writer<std::shared_ptr<listener>>>;
   using decoder = typename Framing::template decoder<socket>;
 
   template <typename... Args>
   framed_server(Args&&... args)
       : Base{std::forward<Args>(args)...}
-      , m_writer{m_sockets}
+      , m_writer{m_written}
       , m_encoder{m_writer}
   {
   }
@@ -84,7 +86,9 @@ public:
 
       if(!ec)
       {
-        m_sockets.push_back(std::make_unique<listener>(std::move(socket), f));
+        auto l = std::make_shared<listener>(std::move(socket), f);
+        std::lock_guard sockets{m_sockets_mutex};
+        m_sockets.push_back(std::move(l));
       }
 
       listen(std::move(f));
@@ -111,13 +115,25 @@ public:
     m_receiving.with_lock([&] { with_listeners_locked(0, f); });
   }
 
+  //! Any thread; waits for another write. The writes block on a client that
+  //! does not read, so they go to a copy of the list: connections are still
+  //! accepted meanwhile.
   void write(const char* data, std::size_t sz)
   {
+    std::lock_guard writing{m_write_mutex};
+    {
+      std::lock_guard sockets{m_sockets_mutex};
+      m_written.assign(m_sockets.begin(), m_sockets.end());
+    }
     m_encoder.write(data, sz);
+    m_written.clear();
   }
 
-  std::vector<std::unique_ptr<listener>> m_sockets;
-  multi_socket_writer<std::unique_ptr<listener>> m_writer;
+  std::mutex m_sockets_mutex;
+  std::vector<std::shared_ptr<listener>> m_sockets;
+  std::mutex m_write_mutex;
+  std::vector<std::shared_ptr<listener>> m_written;
+  multi_socket_writer<std::shared_ptr<listener>> m_writer;
   encoder m_encoder;
   receive_guard m_receiving;
 
