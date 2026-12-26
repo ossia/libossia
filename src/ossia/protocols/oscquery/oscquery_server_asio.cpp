@@ -164,10 +164,13 @@ bool oscquery_server_protocol_base::write_impl(std::string_view data, bool criti
   }
   else
   {
+    // A critical bundle can carry non-critical values too: while a stream
+    // starts, they must not be overtaken over UDP
     lock_t lock(m_clientsMutex);
     for(auto& client_p : m_clients)
     {
       auto& client = *client_p;
+      client.ws_since_ping = true;
       m_websocketServer->send_binary_message(client.connection, data);
     }
   }
