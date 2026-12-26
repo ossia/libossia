@@ -346,11 +346,12 @@ void device::expose(device* x, t_symbol*, long argc, t_atom* argv)
                 x->network_context, settings.oscport, settings.wsport, false);
         x->m_device->set_echo(true);
 
-        A_SETSYM(a + 1, gensym("oscquery"));
-        A_SETLONG(a + 2, oscq_proto->get_osc_port());
-        A_SETLONG(a + 3, oscq_proto->get_ws_port());
-
+        auto& exposed = *oscq_proto;
         multiplex.expose_to(std::move(oscq_proto));
+
+        A_SETSYM(a + 1, gensym("oscquery"));
+        A_SETLONG(a + 2, exposed.get_osc_port());
+        A_SETLONG(a + 3, exposed.get_ws_port());
       }
       catch(const std::exception& e)
       {
@@ -389,11 +390,12 @@ void device::expose(device* x, t_symbol*, long argc, t_atom* argv)
                 x->network_context, settings.oscport, settings.wsport, true);
         x->m_device->set_echo(true);
 
-        A_SETSYM(a + 1, gensym("oscquery_tcp"));
-        A_SETLONG(a + 2, oscq_proto->get_osc_port());
-        A_SETLONG(a + 3, oscq_proto->get_ws_port());
-
+        auto& exposed = *oscq_proto;
         multiplex.expose_to(std::move(oscq_proto));
+
+        A_SETSYM(a + 1, gensym("oscquery_tcp"));
+        A_SETLONG(a + 2, exposed.get_osc_port());
+        A_SETLONG(a + 3, exposed.get_ws_port());
       }
       catch(const std::exception& e)
       {
@@ -582,6 +584,16 @@ void device::get_protocols(device* x)
       A_SETSYM(&vec[1], gensym("oscquery"));
       A_SETLONG(&vec[2], oscq->get_osc_port());
       A_SETLONG(&vec[3], oscq->get_ws_port());
+    }
+    else if(
+        auto oscq_asio
+        = dynamic_cast<const ossia::oscquery_asio::oscquery_server_protocol*>(p.get()))
+    {
+      vec.resize(4);
+      A_SETLONG(&vec[0], index++);
+      A_SETSYM(&vec[1], gensym("oscquery"));
+      A_SETLONG(&vec[2], oscq_asio->get_osc_port());
+      A_SETLONG(&vec[3], oscq_asio->get_ws_port());
     }
     else if(auto minuit = dynamic_cast<const ossia::net::minuit_protocol*>(p.get()))
     {

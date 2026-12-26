@@ -13,7 +13,7 @@
 #include <ossia/protocols/oscquery/oscquery_server_asio.hpp>
 
 #include "include_catch.hpp"
-#include "OSCQueryHttpTestUtils.hpp"
+#include "BeastServerTestUtils.hpp"
 
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/ip/udp.hpp>
@@ -29,6 +29,29 @@ using namespace std::chrono_literals;
 
 namespace
 {
+struct http_reply
+{
+  int status{};
+  std::string body;
+};
+
+// GET <target> on 127.0.0.1:port, with a deadline; status 0 if nothing answered
+http_reply http_get(int port, const std::string& target)
+{
+  const auto r = beast_test::http_exchange(
+      uint16_t(port),
+      "GET " + target + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+  return {r.status(), r.body()};
+}
+
+// An asio OSCQuery server whose cache of its WebSocket port can be cleared,
+// as it is between the listen and the store of the bound port
+struct forgetful_server : ossia::oscquery_asio::oscquery_server_protocol
+{
+  using oscquery_server_protocol::oscquery_server_protocol;
+  void forget_ws_port() noexcept { m_wsPort = 0; }
+};
+
 // An asio OSCQuery server exposing a device with a float parameter /f
 struct exposed_device
 {
@@ -81,7 +104,7 @@ void check_ports(exposed_device& d)
   CHECK(osc > 0);
   REQUIRE((ws > 0 && osc > 0));
 
-  const auto reply = ossia_test::http_get(ws, "/?HOST_INFO");
+  const auto reply = http_get(ws, "/?HOST_INFO");
   REQUIRE(reply.status == 200);
   rapidjson::Document doc;
   doc.Parse(reply.body.c_str());
@@ -215,13 +238,25 @@ struct detached_server
   std::thread net;
 };
 
+// Takes the port on every address the server would listen on: IPv6 and
+// IPv4 together where the machine has IPv6, IPv4 otherwise
 template <typename Socket>
 void bind_any(Socket& s, uint16_t port)
 {
   using proto = typename Socket::protocol_type;
-  s.open(proto::v6());
-  s.set_option(boost::asio::ip::v6_only(false));
-  s.bind({proto::v6(), port});
+  boost::system::error_code ec;
+  s.open(proto::v6(), ec);
+  if(!ec)
+    s.set_option(boost::asio::ip::v6_only(false), ec);
+  if(!ec)
+    s.bind({proto::v6(), port}, ec);
+  if(ec)
+  {
+    if(s.is_open())
+      s.close(ec);
+    s.open(proto::v4());
+    s.bind({proto::v4(), port});
+  }
 }
 }
 
@@ -242,7 +277,7 @@ TEST_CASE("test_oscquery_retry_after_ws_port_busy", "[oscquery][port-zero]")
   CHECK(s.proto->get_osc_port() > 0);
   CHECK(s.receives_f());
 
-  const auto reply = ossia_test::http_get(ws, "/?HOST_INFO");
+  const auto reply = http_get(ws, "/?HOST_INFO");
   REQUIRE(reply.status == 200);
   rapidjson::Document doc;
   doc.Parse(reply.body.c_str());
@@ -265,4 +300,25 @@ TEST_CASE("test_oscquery_retry_after_osc_port_busy", "[oscquery][port-zero]")
   CHECK(s.proto->get_osc_port() == osc);
   CHECK(s.proto->get_ws_port() > 0);
   CHECK(s.receives_f());
+}
+
+TEST_CASE("test_oscquery_host_info_before_the_port_is_stored", "[oscquery][port-zero]")
+{
+  // HOST_INFO can come once the listener has its port and before the server
+  // has stored it: the answer gives the port the listener has
+  auto ctx = std::make_shared<ossia::net::network_context>();
+  auto* proto = new forgetful_server{ctx, 0, 0};
+  ossia::net::generic_device device{std::unique_ptr<ossia::net::protocol_base>(proto), "forgetful"};
+  beast_test::context_runner runner{ctx};
+  const int ws = proto->get_ws_port();
+  REQUIRE(ws > 0);
+  proto->forget_ws_port();
+
+  const auto reply = http_get(ws, "/?HOST_INFO");
+  REQUIRE(reply.status == 200);
+  rapidjson::Document doc;
+  doc.Parse(reply.body.c_str());
+  REQUIRE(doc.IsObject());
+  REQUIRE(doc.HasMember("WS_PORT"));
+  CHECK(doc["WS_PORT"].GetInt() == ws);
 }
