@@ -251,7 +251,10 @@ void device::expose(device* x, t_symbol*, int argc, t_atom* argv)
             settings.oscport, settings.wsport);
         x->m_device->set_echo(true);
 
+        auto& exposed = *oscq_proto;
         multiplex.expose_to(std::move(oscq_proto));
+        settings.oscport = exposed.get_osc_port();
+        settings.wsport = exposed.get_ws_port();
 
         std::vector<t_atom> a;
         a.resize(3);
