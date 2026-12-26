@@ -12,6 +12,7 @@
 #include <chrono>
 #include <future>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 
 /**
@@ -382,4 +383,58 @@ TEST_CASE("test_multiplex_protocol_removed_while_it_is_exposed", "[multiplex]")
     exposing.join();
     CHECK(destroyed);
   }
+}
+
+namespace
+{
+struct throwing_protocol final : ossia::net::protocol_base
+{
+  throwing_protocol()
+      : protocol_base{flags{SupportsMultiplex}}
+  {
+  }
+  void set_device(ossia::net::device_base&) override
+  {
+    throw std::runtime_error{"port taken"};
+  }
+  bool pull(ossia::net::parameter_base&) override { return false; }
+  bool push(const ossia::net::parameter_base&, const ossia::value&) override
+  {
+    return false;
+  }
+  bool push_raw(const ossia::net::full_parameter_data&) override { return false; }
+  bool observe(ossia::net::parameter_base&, bool) override { return true; }
+  bool update(ossia::net::node_base&) override { return false; }
+};
+}
+
+TEST_CASE("test_multiplex_protocol_that_throws_when_exposed", "[multiplex]")
+{
+  // A protocol whose set_device() throws, e.g. an OSCQuery server whose port
+  // is taken: the protocols exposed and removed after it are still destroyed
+  two_parameters f;
+  CHECK_THROWS(f.mux.expose_to(std::make_unique<throwing_protocol>()));
+
+  std::atomic_bool destroyed{};
+  f.mux.expose_to(std::make_unique<observing_protocol>(destroyed));
+  REQUIRE(f.mux.get_protocols().size() == 1);
+  f.mux.clear();
+  CHECK(destroyed);
+}
+
+TEST_CASE("test_multiplex_device_given_to_a_protocol_that_throws", "[multiplex]")
+{
+  two_parameters f;
+  ossia::net::multiplex_protocol mux;
+  std::atomic_bool first_destroyed{}, later_destroyed{};
+  mux.expose_to(std::make_unique<observing_protocol>(first_destroyed));
+  mux.expose_to(std::make_unique<throwing_protocol>());
+  CHECK_THROWS(mux.set_device(f.device));
+  CHECK(mux.get_protocols().size() == 1);
+
+  mux.expose_to(std::make_unique<observing_protocol>(later_destroyed));
+  CHECK(mux.get_protocols().size() == 2);
+  mux.clear();
+  CHECK(first_destroyed);
+  CHECK(later_destroyed);
 }
