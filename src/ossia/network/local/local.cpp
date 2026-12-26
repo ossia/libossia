@@ -190,12 +190,32 @@ void multiplex_protocol::set_device(device_base& dev)
       return;
     m_exposing++;
   }
+  const exposing_scope exposing{*this};
   std::vector<protocol_base*> exposed;
   exposed.reserve(pending.size());
-  for(auto& p : pending)
+  std::size_t set = 0;
+  try
   {
-    p->set_device(dev);
-    exposed.push_back(p.get());
+    for(; set < pending.size(); set++)
+    {
+      pending[set]->set_device(dev);
+      exposed.push_back(pending[set].get());
+    }
+  }
+  catch(...)
+  {
+    protocol_list unset;
+    for(std::size_t i = set; i < pending.size(); i++)
+      unset.push_back(std::move(pending[i]));
+    pending.resize(set);
+    {
+      std::lock_guard lifecycle{m_lifecycle_mutex};
+      append(m_protocols, pending);
+      append(m_protocols_to_register, unset);
+    }
+    for(auto* p : exposed)
+      observe_rec(*p, dev.get_root_node());
+    throw;
   }
   {
     std::lock_guard lifecycle{m_lifecycle_mutex};
@@ -203,7 +223,6 @@ void multiplex_protocol::set_device(device_base& dev)
   }
   for(auto* p : exposed)
     observe_rec(*p, dev.get_root_node());
-  end_exposing();
 }
 
 void multiplex_protocol::end_exposing()
@@ -254,6 +273,7 @@ void multiplex_protocol::expose_to(std::unique_ptr<protocol_base> p)
       }
       m_exposing++;
     }
+    const exposing_scope exposing{*this};
 
     auto& exposed = *p;
     exposed.set_device(*dev);
@@ -265,7 +285,6 @@ void multiplex_protocol::expose_to(std::unique_ptr<protocol_base> p)
     }
 
     observe_rec(exposed, dev->get_root_node());
-    end_exposing();
   }
 }
 

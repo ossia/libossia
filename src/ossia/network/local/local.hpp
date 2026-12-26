@@ -64,6 +64,11 @@ private:
   void append(protocol_list& list, protocol_list& added);
   void retire(protocol_list& removed);
   void end_exposing();
+  struct exposing_scope
+  {
+    multiplex_protocol& self;
+    ~exposing_scope() { self.end_exposing(); }
+  };
 
   // push() takes m_protocols_mutex on the thread of the execution: nothing
   // allocates or waits under it. The lists change under m_lifecycle_mutex,
