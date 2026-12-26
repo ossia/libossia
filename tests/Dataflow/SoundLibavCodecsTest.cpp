@@ -25,6 +25,7 @@
 #include <iterator>
 #include <random>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -189,6 +190,25 @@ encode(const std::string& path, const Codec& codec, const std::vector<float>& si
   return {};
 }
 
+//! Where the first packet from `pos` on starts, and its size.
+std::pair<int64_t, int> packet_after(const std::string& path, int64_t pos)
+{
+  std::pair<int64_t, int> found{-1, 0};
+  AVFormatContext* fmt{};
+  if(avformat_open_input(&fmt, path.c_str(), nullptr, nullptr) < 0)
+    return found;
+  AVPacket* pkt = av_packet_alloc();
+  while(found.first < 0 && av_read_frame(fmt, pkt) >= 0)
+  {
+    if(pkt->pos >= pos)
+      found = {pkt->pos, pkt->size};
+    av_packet_unref(pkt);
+  }
+  av_packet_free(&pkt);
+  avformat_close_input(&fmt);
+  return found;
+}
+
 struct TempDir
 {
   std::filesystem::path path;
@@ -230,16 +250,22 @@ struct Reader
 struct SeekCounter
 {
   static inline int seeks = 0;
+  static inline int sizes = 0;
+  static inline bool failing = false;
 
   SeekCounter()
   {
     seeks = 0;
+    sizes = 0;
+    failing = false;
     ossia::libav_custom_open() = &open;
   }
   ~SeekCounter() { ossia::libav_custom_open() = nullptr; }
 
   static int read(void* f, uint8_t* data, int n)
   {
+    if(failing)
+      return AVERROR(EIO);
     const auto got = std::fread(data, 1, n, static_cast<std::FILE*>(f));
     return got > 0 ? int(got) : AVERROR_EOF;
   }
@@ -253,6 +279,7 @@ struct SeekCounter
       return std::fseek(f, long(offset), whence & ~AVSEEK_FORCE) == 0 ? std::ftell(f)
                                                                       : -1;
     }
+    sizes++;
     const long at = std::ftell(f);
     std::fseek(f, 0, SEEK_END);
     const long size = std::ftell(f);
@@ -522,6 +549,7 @@ TEST_CASE(
   const std::vector<float> silence(128, 0.f);
   CHECK(r.read(0, 128) == silence);
   const int once = counter.seeks;
+  const int sized = counter.sizes;
   for(int k = 1; k < 50; k++)
     REQUIRE(r.read(k * 128, 128) == silence);
   std::vector<float> back(128, 12345.f);
@@ -533,6 +561,8 @@ TEST_CASE(
   }
   // A file which ends on an error is tried again from time to time
   CHECK(counter.seeks <= (truncated ? 2 * once : once));
+  if(counter.seeks == once)
+    CHECK(counter.sizes == sized);
 
   // What is before the end is still there
   r.node.m_loops = false;
@@ -570,14 +600,19 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "The libav streaming node reads what was written after the end it met",
+    "The libav streaming node plays on in a file that is being written",
     "[sound][libav][end]")
 {
   ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
   av_log_set_level(AV_LOG_QUIET);
   TempDir dir;
   const Codec& flac = codecs[0];
-  const auto sig = chirp(flac.rate);
+  // The decoder reads about ten frames of the file in advance
+  const auto part = chirp(flac.rate);
+  std::vector<float> sig;
+  sig.reserve(8 * part.size());
+  for(int k = 0; k < 8; k++)
+    sig.insert(sig.end(), part.begin(), part.end());
   const std::string path = (dir.path / "growing.flac").string();
   if(const auto why = encode(path, flac, sig); !why.empty())
     SKIP(why);
@@ -587,20 +622,197 @@ TEST_CASE(
     std::ifstream f{path, std::ios::binary};
     content.assign(std::istreambuf_iterator<char>{f}, {});
   }
-  std::filesystem::resize_file(path, content.size() / 2);
+  const auto [cut, cut_packet] = packet_after(path, content.size() / 2);
+  REQUIRE(cut_packet > 1);
+  const bool damaged = GENERATE(false, true);
+  INFO((damaged ? "within a packet" : "between two packets"));
+  const auto kept = std::size_t(damaged ? cut + cut_packet / 2 : cut);
+  std::filesystem::resize_file(path, kept);
+  const auto write_rest = [&] {
+    std::ofstream f{path, std::ios::binary | std::ios::app};
+    f.write(content.data() + kept, content.size() - kept);
+  };
 
+  SeekCounter counter;
   Reader r{path, flac.rate};
   const int64_t at = int64_t(sig.size()) - 8192;
   const std::vector<float> silence(4096, 0.f);
-  CHECK(r.read(at, 4096) == silence);
-  CHECK(r.read(at, 4096) == silence);
+
+  SECTION("read forwards without meeting its end")
+  {
+    const int64_t before = int64_t(sig.size()) / 4;
+    int64_t k = 0;
+    for(; k < before; k += 4096)
+      r.read(k, 4096);
+    write_rest();
+    const int seeks = counter.seeks;
+    const int sizes = counter.sizes;
+    for(; k < at; k += 4096)
+      check_lands(flac, sig, k, r.read(k, 4096));
+    CHECK(counter.seeks == seeks);
+    CHECK(counter.sizes == sizes);
+  }
+
+  SECTION("a direct read after its end")
+  {
+    CHECK(r.read(at, 4096) == silence);
+    write_rest();
+    const int seeks = counter.seeks;
+    const int sizes = counter.sizes;
+    for(int k = 0; k < 50; k++)
+      REQUIRE(r.read(at, 4096) == silence);
+    CHECK(counter.seeks == seeks);
+    CHECK(counter.sizes == sizes);
+
+    // Later than when a failed read is tried again
+    const int64_t later = at + flac.rate / 10;
+    if(damaged)
+      check_lands(flac, sig, later, r.read(later, 3072));
+    else
+      CHECK(r.read(later, 3072) == std::vector<float>(3072, 0.f));
+
+    Reader again{path, flac.rate};
+    check_lands(flac, sig, at, again.read(at, 4096));
+  }
+}
+
+TEST_CASE(
+    "The end that the libav streaming node met stays until the file is opened again",
+    "[sound][libav][end]")
+{
+  ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+  av_log_set_level(AV_LOG_QUIET);
+  TempDir dir;
+  const Codec wav{"pcm_s16le", "wav", "wav", 44100, true};
+  const Codec codec = GENERATE_COPY(codecs[0], codecs[1], codecs[3], codecs[4], wav);
+  INFO("codec " << codec.encoder);
+  const auto sig = chirp(codec.rate);
+  const std::string path = (dir.path / (std::string{"met."} + codec.extension)).string();
+  if(const auto why = encode(path, codec, sig); !why.empty())
+    SKIP(why);
+
+  std::string content;
+  {
+    std::ifstream f{path, std::ios::binary};
+    content.assign(std::istreambuf_iterator<char>{f}, {});
+  }
+  const auto packet = packet_after(path, content.size() / 2).first;
+  const bool within = GENERATE(false, true);
+  INFO((within ? "within a packet" : "between two packets"));
+  const auto cut = std::size_t(within ? content.size() * 61 / 100 : packet);
+  std::filesystem::resize_file(path, cut);
+
+  constexpr int64_t step = 512;
+  const auto total = int64_t(sig.size()) / step * step;
+  const auto pass = [&](Reader& r) {
+    std::vector<float> all;
+    all.reserve(total);
+    for(int64_t k = 0; k < total; k += step)
+    {
+      const auto b = r.read(k, step);
+      all.insert(all.end(), b.begin(), b.end());
+    }
+    return all;
+  };
+  const auto looped = [&](Reader& r) {
+    r.node.m_loops = true;
+    r.node.m_loop_duration_samples = total;
+    auto all = pass(r);
+    r.node.m_loops = false;
+    return all;
+  };
+
+  const std::vector<float> before = [&] {
+    Reader r{path, codec.rate};
+    return pass(r);
+  }();
+  const auto end = int64_t(
+      std::find_if(before.rbegin(), before.rend(), [](float v) { return v != 0.f; })
+          .base()
+      - before.begin());
+  REQUIRE(end > step);
+  REQUIRE(end < total * 3 / 4);
+
+  Reader r{path, codec.rate};
+  const int64_t after = total - step;
+  const std::vector<float> silence(step, 0.f);
+  // A direct read meets an error in a cut FLAC, and in a WAV only shows that
+  // the file ended somewhere before.
+  const bool direct = std::string_view{codec.extension} != "wav" && !(within && codec.lossless);
+  const int met_by = GENERATE_COPY(range(direct ? 0 : 1, 3));
+  if(met_by == 0)
+  {
+    INFO("met by a direct read");
+    CHECK(r.read(after, step) == silence);
+  }
+  else if(met_by == 1)
+  {
+    INFO("met forwards");
+    CHECK(pass(r) == before);
+  }
+  else
+  {
+    INFO("met in a loop");
+    CHECK(looped(r) == before);
+  }
 
   {
     std::ofstream f{path, std::ios::binary | std::ios::app};
-    f.write(
-        content.data() + content.size() / 2, content.size() - content.size() / 2);
+    f.write(content.data() + cut, content.size() - cut);
   }
-  check_lands(flac, sig, at, r.read(at, 4096));
+
+  INFO("met by " << met_by << ", end at " << end);
+  const auto same = [&](const std::vector<float>& got) {
+    return std::mismatch(got.begin(), got.end(), before.begin()).first - got.begin();
+  };
+  for(int k = 0; k < 2; k++)
+  {
+    INFO("pass " << k);
+    CHECK(same(looped(r)) == total);
+    CHECK(same(pass(r)) == total);
+    for(int64_t at = end; at + step <= total; at += codec.rate / 8)
+      CHECK(r.read(at, step) == silence);
+    CHECK(r.read(after, step) == silence);
+    const auto across = r.read(end - 100, step);
+    CHECK(std::equal(across.begin() + 100, across.end(), silence.begin()));
+  }
+
+  Reader again{path, codec.rate};
+  check_lands(codec, sig, total - 8192, again.read(total - 8192, 8192));
+}
+
+TEST_CASE(
+    "A read error is not the end of the file for the libav streaming node",
+    "[sound][libav][end]")
+{
+  ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+  av_log_set_level(AV_LOG_QUIET);
+  TempDir dir;
+  const int index = GENERATE(0, 1, 3, 4);
+  const Codec& codec = codecs[index];
+  INFO("codec " << codec.encoder);
+  const auto sig = chirp(codec.rate);
+  const std::string path
+      = (dir.path / (std::string{"error."} + codec.extension)).string();
+  if(const auto why = encode(path, codec, sig); !why.empty())
+    SKIP(why);
+
+  SeekCounter io;
+  Reader r{path, codec.rate};
+  const std::vector<float> silence(512, 0.f);
+  const auto at = int64_t(sig.size()) / 2;
+  const bool forwards = GENERATE(false, true);
+  INFO((forwards ? "met forwards" : "met by a direct read"));
+  if(forwards)
+    CHECK(r.read(at - 512, 512) != silence);
+  SeekCounter::failing = true;
+  for(int64_t k = at; k < at + 8 * 4096; k += 512)
+    r.read(k, 512);
+  SeekCounter::failing = false;
+  const int64_t retry = at + 8 * 4096 + codec.rate / 10;
+  r.read(retry, 512);
+  const int64_t later = retry + codec.rate / 5;
+  check_lands(codec, sig, later, r.read(later, 4096));
 }
 
 TEST_CASE(
