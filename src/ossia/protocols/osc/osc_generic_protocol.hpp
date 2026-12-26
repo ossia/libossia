@@ -267,11 +267,11 @@ public:
       }
 
       m_device = &dev;
-      m_receive_started = true;
       from_client.receive([this](const char* data, std::size_t sz) {
         auto on_message = [this](auto&& msg) { this->on_received_message(msg); };
         osc_packet_processor<decltype(on_message)>{on_message}(data, sz);
       });
+      m_receive_started = true;
     }
     else
     {
@@ -405,11 +405,11 @@ public:
     }
 
     m_device = &dev;
-    m_receive_started = true;
     m_server.listen([this](const unsigned char* data, std::size_t sz) {
       auto on_message = [this](auto&& msg) { this->on_received_message(msg); };
       osc_packet_processor<decltype(on_message)>{on_message}((const char*)data, sz);
     });
+    m_receive_started = true;
   }
 
   auto writer() noexcept { return writer_type{m_server}; }
@@ -547,11 +547,11 @@ public:
     }
 
     m_device = &dev;
-    m_receive_started = true;
     m_client.receive([this](const unsigned char* data, std::size_t sz) {
       auto on_message = [this](auto&& msg) { this->on_received_message(msg); };
       osc_packet_processor<decltype(on_message)>{on_message}((const char*)data, sz);
     });
+    m_receive_started = true;
   }
 
   auto writer() noexcept { return writer_type{m_client}; }
