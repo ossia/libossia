@@ -11,6 +11,7 @@
 
 #include "include_catch.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -22,8 +23,8 @@ struct probe final : time_process
 {
   std::vector<token_request> tokens;
   void state(const token_request& tk) override { tokens.push_back(tk); }
-  void offset_impl(time_value) override { }
-  void transport_impl(time_value) override { }
+  void offset_impl(ossia::time_value) override { }
+  void transport_impl(ossia::time_value) override { }
 };
 
 //! A 4/4 root whose quarter is 1000 flicks, ticked in buffers of 300.
@@ -49,10 +50,10 @@ struct launch_fixture
   launch_fixture()
   {
     root = time_interval::create(
-        {}, *add_event(*root_start), *add_event(*root_end), time_value{1000000},
-        time_value{1000000}, time_value{1000000});
+        {}, *add_event(*root_start), *add_event(*root_end), ossia::time_value{1000000},
+        ossia::time_value{1000000}, ossia::time_value{1000000});
     root->set_time_signature_map(
-        time_signature_map{{time_value{}, time_signature{4, 4}}});
+        time_signature_map{{ossia::time_value{}, time_signature{4, 4}}});
     root->set_quarter_duration(1000.);
     root->add_time_process(sc);
   }
@@ -71,8 +72,8 @@ struct launch_fixture
     sc->add_time_sync(end);
     clip c;
     c.itv = time_interval::create(
-        {}, *add_event(start), *add_event(*end), time_value{duration},
-        time_value{duration}, time_value{duration});
+        {}, *add_event(start), *add_event(*end), ossia::time_value{duration},
+        ossia::time_value{duration}, ossia::time_value{duration});
     c.itv->exclusive_group = group;
     c.p = std::make_shared<probe>();
     c.itv->add_time_process(c.p);
@@ -93,7 +94,7 @@ struct launch_fixture
   void tick_to(int64_t date)
   {
     while(root->get_date().impl < date)
-      root->tick(time_value{300}, token_request{});
+      root->tick(ossia::time_value{300}, token_request{});
   }
 };
 constexpr double one_bar = 1.;
@@ -132,7 +133,7 @@ TEST_CASE("a fade out asked during a fade in starts from its level", "[scenario]
   auto a = f.add_clip(100000);
   f.root->start();
   f.sc->request_start_interval(*a.itv, 0.);
-  f.sc->set_request_fade(*a.itv, time_value{4000});
+  f.sc->set_request_fade(*a.itv, ossia::time_value{4000});
 
   // The gain is advanced by the graph, which does not run here.
   std::size_t played = 0;
@@ -154,7 +155,7 @@ TEST_CASE("a fade out asked during a fade in starts from its level", "[scenario]
   CHECK(std::abs(level - 0.3) < 0.01);
 
   f.sc->request_stop_interval(*a.itv, 0.);
-  f.sc->set_request_fade(*a.itv, time_value{900});
+  f.sc->set_request_fade(*a.itv, ossia::time_value{900});
   play_to(1500);
   CHECK(level < 0.3);
   f.tick_to(2700);
@@ -180,11 +181,11 @@ TEST_CASE("a seek leaves one running member per exclusive group", "[scenario][la
       f.root->start();
       if(seek && transport)
       {
-        f.root->tick(time_value{0}, token_request{});
-        f.root->transport(time_value{3000});
+        f.root->tick(ossia::time_value{0}, token_request{});
+        f.root->transport(ossia::time_value{3000});
       }
       else if(seek)
-        f.root->offset(time_value{3000});
+        f.root->offset(ossia::time_value{3000});
       f.tick_to(3900);
       CHECK(a.itv->running());
       CHECK_FALSE(b.itv->running());
@@ -209,11 +210,11 @@ TEST_CASE("a seek leaves one running member per exclusive group", "[scenario][la
     f.root->start();
     if(transport)
     {
-      f.root->tick(time_value{0}, token_request{});
-      f.root->transport(time_value{1500});
+      f.root->tick(ossia::time_value{0}, token_request{});
+      f.root->transport(ossia::time_value{1500});
     }
     else
-      f.root->offset(time_value{1500});
+      f.root->offset(ossia::time_value{1500});
     f.tick_to(1700);
     CHECK_FALSE(a.itv->running());
     CHECK(b.itv->running());
@@ -253,7 +254,7 @@ TEST_CASE("a launch replaces the one its group has waiting", "[scenario][launch]
   }
   SECTION("launches at a date or after another interval stay")
   {
-    REQUIRE(f.sc->request_start_interval_at(*a.itv, time_value{3000}));
+    REQUIRE(f.sc->request_start_interval_at(*a.itv, ossia::time_value{3000}));
     REQUIRE(f.sc->request_start_interval_after(*c.itv, *a.itv));
     f.sc->request_start_interval(*b.itv, 0.);
     CHECK(f.sc->start_pending(*a.itv));
@@ -271,5 +272,133 @@ TEST_CASE("a launch replaces the one its group has waiting", "[scenario][launch]
     CHECK(a.itv->running());
     CHECK(b.itv->running());
   }
+  f.sc->stop();
+}
+
+TEST_CASE("an interval of no length gone through backwards does not play", "[scenario][launch]")
+{
+  launch_fixture f;
+  auto a = f.add_from(*f.sc->get_start_time_sync(), 1000);
+  auto z = f.add_from(a.itv->get_end_event().get_time_sync(), 0);
+  auto b = f.add_from(z.itv->get_end_event().get_time_sync(), 100000);
+  f.root->start();
+  f.tick_to(1200);
+  REQUIRE(b.itv->running());
+  std::vector<scenario_execution_event> events;
+  f.sc->on_interval_event
+      = [&](const scenario_execution_event& e) { events.push_back(e); };
+
+  f.root->set_speed(-1.);
+  f.root->tick(ossia::time_value{300}, token_request{});
+
+  CHECK(a.itv->running());
+  CHECK(a.itv->get_date() == ossia::time_value{900});
+  CHECK_FALSE(z.itv->running());
+  CHECK_FALSE(b.itv->running());
+  REQUIRE(events.size() == 2);
+  CHECK(events[0].interval == b.itv.get());
+  CHECK(events[0].kind == scenario_execution_event::stopped);
+  CHECK(events[1].interval == a.itv.get());
+  CHECK(events[1].kind == scenario_execution_event::started);
+  CHECK(events[1].runs == 2);
+  f.sc->stop();
+}
+
+TEST_CASE("an interval entered backwards is told as started", "[scenario][launch]")
+{
+  launch_fixture f;
+  auto a = f.add_from(*f.sc->get_start_time_sync(), 1000);
+  auto b = f.add_from(a.itv->get_end_event().get_time_sync(), 100000);
+  std::vector<scenario_execution_event> events;
+  f.sc->on_interval_event
+      = [&](const scenario_execution_event& e) { events.push_back(e); };
+  f.root->start();
+  f.tick_to(1200);
+  REQUIRE(b.itv->running());
+  events.clear();
+
+  f.root->set_speed(-1.);
+  f.root->tick(ossia::time_value{300}, token_request{});
+
+  REQUIRE(a.itv->running());
+  REQUIRE_FALSE(b.itv->running());
+  REQUIRE(events.size() == 2);
+  // One transition, 200 into the tick
+  const auto told = [&](const auto& c, auto kind) {
+    return std::any_of(events.begin(), events.end(), [&](const auto& e) {
+      return e.interval == c.itv.get() && e.kind == kind && e.into == ossia::time_value{200};
+    });
+  };
+  CHECK(told(b, scenario_execution_event::stopped));
+  CHECK(told(a, scenario_execution_event::started));
+  f.sc->stop();
+}
+
+TEST_CASE("where an interval is entered backwards, at any speed", "[scenario][launch]")
+{
+  // How far b is when the tick begins, and the speeds of the clips
+  const int64_t played = GENERATE(1, 75, 99, 100, 150, 151);
+  const double speed = GENERATE(0.3, 0.5, 1., 1.5);
+  const int64_t offset = GENERATE(0, 40);
+  CAPTURE(played, speed, offset);
+  constexpr int64_t tick = 300;
+  launch_fixture f;
+  auto a = f.add_from(*f.sc->get_start_time_sync(), 1000);
+  auto b = f.add_from(a.itv->get_end_event().get_time_sync(), 100000);
+  b.itv->set_speed(speed);
+  f.sc->start();
+  const auto run = [&](int64_t from, int64_t to, double s) {
+    token_request tk{
+        ossia::time_value{from}, ossia::time_value{to}, ossia::time_value{1000000}, ossia::time_value{offset}, s,
+        time_signature{4, 4}, 120.};
+    f.sc->state(tk);
+  };
+  run(0, 1000, 1.);
+  while(b.itv->get_date().impl < played)
+  {
+    const auto date = f.sc->last_date().impl;
+    run(date, date + 1, 1.);
+  }
+  const auto position = b.itv->get_date().impl;
+  const auto date = f.sc->last_date().impl;
+
+  std::vector<scenario_execution_event> events;
+  f.sc->on_interval_event
+      = [&](const scenario_execution_event& e) { events.push_back(e); };
+  run(date, date - tick, -1.);
+  if(position < int64_t(tick * speed))
+  {
+    REQUIRE(events.size() == 2);
+    for(const auto& e : events)
+      CHECK(e.into.impl == int64_t(position / speed));
+  }
+  // At the limit, there may be a fraction left to play
+  for(const auto& e : events)
+  {
+    CHECK(e.into >= 0_tv);
+    CHECK(e.into.impl <= tick);
+  }
+  f.sc->stop();
+}
+
+TEST_CASE("a stop asked of an interval stays when it is entered backwards", "[scenario][launch]")
+{
+  launch_fixture f;
+  auto a = f.add_from(*f.sc->get_start_time_sync(), 1000);
+  auto b = f.add_from(a.itv->get_end_event().get_time_sync(), 100000);
+  f.root->start();
+  f.tick_to(1200);
+  REQUIRE(b.itv->running());
+  f.sc->request_stop_interval_at(*a.itv, ossia::time_value{950});
+
+  f.root->set_speed(-1.);
+  f.root->tick(ossia::time_value{300}, token_request{});
+  REQUIRE(a.itv->running());
+  CHECK(f.sc->stop_pending(*a.itv));
+
+  f.root->set_speed(1.);
+  f.root->tick(ossia::time_value{300}, token_request{});
+  CHECK_FALSE(a.itv->running());
+  CHECK_FALSE(b.itv->running());
   f.sc->stop();
 }

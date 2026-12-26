@@ -33,23 +33,39 @@ scenario::scenario()
   m_overticks.reserve(m_nodes.capacity());
   m_itv_end_map.reserve(m_intervals.capacity());
   m_endNodes.reserve(m_nodes.capacity());
-  m_retry_syncs.reserve(8);
   // Caches the tick fills: never grown on the audio thread
   m_ready_overticks.reserve(m_nodes.capacity());
   m_ready_cascaded.reserve(m_nodes.capacity());
   m_started.reserve(m_intervals.capacity());
   m_launched.reserve(m_intervals.capacity());
-  m_cascade_group_starts.reserve(64);
-  m_itv_to_start.reserve(64);
-  m_itv_to_stop.reserve(64);
-  m_due_starts.reserve(64);
-  m_late_starts.reserve(64);
-  // m_rootNodes.reserve(1024);
+  // How many clips can be launched, stopped or finished in one tick without
+  // allocating. Fixed: clips can be added on the audio thread.
+  constexpr std::size_t clips = 256;
+  m_itv_to_start.reserve(clips);
+  m_itv_to_stop.reserve(clips);
+  m_due_starts.reserve(clips);
+  m_late_starts.reserve(clips);
+  m_running_in.reserve(clips);
+  m_group_members.reserve(clips);
+  m_follows.reserve(clips);
+  m_stopped_between_loops.reserve(clips);
+  m_abandoned_fades.reserve(clips);
+  m_cascade_group_starts.reserve(clips);
+  m_finishing.reserve(clips);
+  m_consumed_overticks.reserve(clips);
+  m_handed_ticks.reserve(clips);
+  m_retry_syncs.reserve(clips);
+  m_backward_overticks.reserve(clips);
+  m_startNodes.reserve(clips);
+  m_startNodesToProcess.reserve(clips);
+  m_events.reserve(2 * clips);
+  m_rootNodes.reserve(1024);
 
   m_runningIntervals.reserve(1024);
   m_waitingNodes.reserve(1024);
   m_component_visit_cache.reserve(1024);
   m_component_visit_stack.reserve(1024);
+  m_other_syncs.reserve(1024);
 #endif
 }
 
@@ -59,6 +75,15 @@ scenario::~scenario()
   {
     timesync->cleanup();
   }
+}
+
+void scenario::update_roots()
+{
+  // Kept storage: a loop starts the scenario again in the tick
+  m_rootNodes.clear();
+  for(const auto& node : m_nodes)
+    if(node->is_start())
+      m_rootNodes.push_back(node.get());
 }
 
 void scenario::start()
@@ -74,14 +99,13 @@ void scenario::start()
   m_endNodes.reserve(m_nodes.size());
   m_component_visit_cache.reserve(m_nodes.size());
   m_component_visit_stack.reserve(m_nodes.size());
-  m_retry_syncs.reserve(8);
+  m_other_syncs.reserve(m_nodes.size());
   // Caches the tick fills: never grown on the audio thread
   m_ready_overticks.reserve(m_nodes.capacity());
   m_ready_cascaded.reserve(m_nodes.capacity());
   m_started.reserve(m_intervals.capacity());
   m_launched.reserve(m_intervals.capacity());
-  m_cascade_group_starts.reserve(64);
-  m_rootNodes = get_roots();
+  update_roots();
   // Not after a seek, which began the execution or goes on with it.
   if(!m_looping && m_last_date.infinite())
   {
@@ -271,7 +295,7 @@ void scenario::add_time_interval(std::shared_ptr<time_interval> itv)
     if(end_root)
     {
       m_waitingNodes.erase(end_root);
-      m_rootNodes = get_roots();
+      update_roots();
     }
   }
 }
@@ -289,7 +313,7 @@ void scenario::remove_time_interval(const std::shared_ptr<time_interval>& itv)
       {
         m_waitingNodes.insert(&t);
       }
-      m_rootNodes = get_roots();
+      update_roots();
     }
     if(auto it = ossia::find(m_runningIntervals, itv.get());
        it != m_runningIntervals.end())
@@ -348,7 +372,7 @@ void scenario::add_time_sync(std::shared_ptr<time_sync> timeSync)
       if(t.is_start())
       {
         m_waitingNodes.insert(&t);
-        m_rootNodes = get_roots();
+        update_roots();
       }
     }
   }
@@ -437,6 +461,13 @@ void scenario::restore_finished(time_interval& itv)
 void scenario::record(
     time_interval& itv, scenario_execution_event::kind_t kind, ossia::time_value into)
 {
+  update_requests(itv, kind, into);
+  tell(itv, kind, into);
+}
+
+void scenario::update_requests(
+    time_interval& itv, scenario_execution_event::kind_t kind, ossia::time_value into)
+{
   // What follows an interval that reached its end is started at that point,
   // once the tick's cascade is over.
   if(kind == scenario_execution_event::ended)
@@ -474,6 +505,11 @@ void scenario::record(
             [&](const quantized_interval& q) { return q.interval == &itv; }),
         m_itv_to_stop.end());
   }
+}
+
+void scenario::tell(
+    time_interval& itv, scenario_execution_event::kind_t kind, ossia::time_value into)
+{
   if(!m_record_events && !on_interval_event)
     return;
   const scenario_execution_event e{&itv, kind, into, itv.runs(), ++m_event_seq, m_event_tick};
@@ -679,7 +715,8 @@ void scenario::reset_all_components_except(ossia::time_sync& n, ossia::time_valu
   // Then:
   // reset_component(n)
 
-  sync_set nodes_to_process;
+  auto& nodes_to_process = m_other_syncs;
+  nodes_to_process.clear();
   // 1. Compute the set of nodes to process
   {
     const auto& cache = component_of(n);
@@ -767,7 +804,8 @@ void scenario::stop_group_members(time_interval& itv, ossia::time_value into)
 {
   auto& own = itv.get_start_event().get_time_sync();
   // Collected first: stopping them changes the running set.
-  ossia::small_vector<time_interval*, 4> members;
+  auto& members = m_group_members;
+  members.clear();
   for(auto running : m_runningIntervals)
     if(running != &itv && running->exclusive_group == itv.exclusive_group)
       members.push_back(running);

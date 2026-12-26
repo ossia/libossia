@@ -126,9 +126,12 @@ if(OSSIA_EDITOR)
     ossia_add_test(ScenarioAlgoTest            "${CMAKE_CURRENT_SOURCE_DIR}/Editor/ScenarioAlgoTest.cpp")
     ossia_add_test(ScenarioTest                "${CMAKE_CURRENT_SOURCE_DIR}/Editor/ScenarioTest.cpp")
     ossia_add_test(ScenarioTransportTest       "${CMAKE_CURRENT_SOURCE_DIR}/Editor/ScenarioTransportTest.cpp")
-    ossia_add_test(ScenarioLaunchTest          "${CMAKE_CURRENT_SOURCE_DIR}/Editor/ScenarioLaunchTest.cpp")
   endif()
 
+  ossia_add_test(ScenarioAllocationTest      "${CMAKE_CURRENT_SOURCE_DIR}/Editor/ScenarioAllocationTest.cpp")
+  # Catch2 returns 4 when all the cases are skipped, as with a DLL, and 42 when one fails
+  set_tests_properties(ossia_target_ScenarioAllocationTest PROPERTIES SKIP_RETURN_CODE 4)
+  ossia_add_test(ScenarioLaunchTest          "${CMAKE_CURRENT_SOURCE_DIR}/Editor/ScenarioLaunchTest.cpp")
   ossia_add_test(CurveTest                   "${CMAKE_CURRENT_SOURCE_DIR}/Editor/CurveTest.cpp")
   ossia_add_test(CurveSegmentEmptyTest       "${CMAKE_CURRENT_SOURCE_DIR}/Editor/CurveSegment/CurveSegmentEmptyTest.cpp")
   ossia_add_test(CurveSegmentLinearTest      "${CMAKE_CURRENT_SOURCE_DIR}/Editor/CurveSegment/CurveSegmentLinearTest.cpp")

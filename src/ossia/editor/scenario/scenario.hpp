@@ -279,6 +279,7 @@ public:
   bool exclusive(bool excl) const noexcept;
 
 private:
+  void update_roots();
   void stop_all_intervals();
   //! After a seek: stops what no longer plays, and tells what now does.
   void stop_no_longer_running(const interval_set& before, const interval_set& after);
@@ -328,6 +329,9 @@ private:
   // much: a loop comes back to its sync with less each time, one that takes
   // no time does not and waits for the next tick.
   ossia::flat_map<time_sync*, time_value> m_ready_cascaded; // used as cache
+  // What the syncs of a cascade had left to hand on, used as cache
+  std::vector<std::pair<time_sync*, overtick>> m_consumed_overticks;
+  std::vector<std::pair<time_sync*, time_value>> m_handed_ticks;
   ossia::flat_map<time_interval*, time_value> m_itv_end_map;
   sync_set m_retry_syncs; // used as cache
   sync_set m_endNodes;    // used as cache
@@ -335,10 +339,12 @@ private:
   // Backward playback support
   overtick_map m_backward_overticks;
   sync_set m_startNodes;
+  sync_set m_startNodesToProcess; // used as cache
   // scenario_graph m_sg;    // used as cache
 
   sync_set m_component_visit_cache;
   std::vector<ossia::time_sync*> m_component_visit_stack;
+  sync_set m_other_syncs; // used as cache
 
   bool m_exclusive{};
   scenario_execution_mode m_mode{scenario_execution_mode::parallel};
@@ -350,6 +356,12 @@ private:
   void record(
       time_interval& itv, scenario_execution_event::kind_t kind,
       ossia::time_value into = {});
+  //! The two things that it does: the requests which this fulfils or cancels,
+  //! and telling who watches.
+  void update_requests(
+      time_interval& itv, scenario_execution_event::kind_t kind, ossia::time_value into);
+  void tell(
+      time_interval& itv, scenario_execution_event::kind_t kind, ossia::time_value into);
 
   //! Intervals asked to finish at a date: their durations until they end.
   ossia::flat_map<time_interval*, std::pair<time_value, time_value>> m_finishing;
@@ -393,6 +405,8 @@ private:
   };
   //! Intervals launched inside the current tick.
   std::vector<late_start> m_late_starts;
+  std::vector<time_interval*> m_running_in;    // used as cache
+  std::vector<time_interval*> m_group_members; // used as cache
   //! Requests waiting on an interval that ended in this tick, and where.
   ossia::small_vector<std::pair<quantized_interval, ossia::time_value>, 2> m_follows;
   ossia::small_vector<quantized_interval, 2> m_itv_to_stop;
