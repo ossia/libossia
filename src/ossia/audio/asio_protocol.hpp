@@ -686,7 +686,7 @@ private:
 
     self->tick_start();
 
-    if(self->stop_processing)
+    if(self->tick_skipped())
     {
       self->tick_clear();
       return silence();
@@ -774,7 +774,6 @@ private:
     auto* self = detail::current_asio_engine;
     if(self && sRate > 0)
     {
-      self->effective_sample_rate = (int)sRate;
       self->observed_sample_rate.store((int)sRate, std::memory_order_relaxed);
     }
   }

@@ -6,6 +6,7 @@
 #include <smallfun.hpp>
 
 #include <atomic>
+#include <functional>
 
 #include <ossia-config.hpp>
 
@@ -28,6 +29,15 @@ public:
   //! False when it did not in time (or, on WASM, cannot be waited for): the
   //! previous tick may still be running.
   bool sync();
+
+  //! Runs f on the audio thread at the start of the next callback, before
+  //! its tick, and returns once it ran: f may change what the tick reads, such
+  //! as the audio protocol's ports. The audio does not stop; the caller waits
+  //! for about one buffer. f must neither allocate nor free, nor block.
+  //! When no callback comes, f runs on the calling thread, never while a tick
+  //! is running: a callback that comes meanwhile is silent. Never call it from
+  //! the audio thread, nor from two threads at once.
+  void run_between_ticks(const std::function<void()>& f);
 
   using fun_type = smallfun::function<void(const ossia::audio_tick_state&), 256>;
   //! The audio thread runs `t` from its next buffer on; true once it does.
@@ -65,14 +75,35 @@ public:
   //! Buffer over- and underruns the driver reported since the engine started.
   std::atomic_int64_t xruns{};
 
-  void tick_start() { load_audio_tick(); }
-  void tick_clear() { stop_received = true; }
-  void tick_end() { }
+  void tick_start();
+  //! After tick_start: whether to output silence rather than run the tick.
+  [[nodiscard]] bool tick_skipped() const noexcept
+  {
+    return m_skipped || stop_processing;
+  }
+  //! Ends a callback that did not run the tick.
+  void tick_clear();
+  void tick_end();
 
 private:
   std::shared_ptr<audio_engine> self;
   std::atomic_int64_t request{-1};
   std::atomic_int64_t reply{-1};
+
+  // What run_between_ticks hands to the callback, and whether it ran.
+  std::atomic<const std::function<void()>*> m_between{};
+  std::atomic_bool m_betweenDone{};
+
+  //! Who may touch what the tick reads.
+  enum class access : uint8_t
+  {
+    none,
+    tick,  //!< the callback, from tick_start to tick_end or tick_clear
+    change //!< run_between_ticks, on its own thread
+  };
+  std::atomic<access> m_access{access::none};
+  //! Audio thread only: the callback came during a change.
+  bool m_skipped{};
 };
 
 OSSIA_EXPORT

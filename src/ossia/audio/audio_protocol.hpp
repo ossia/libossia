@@ -53,12 +53,46 @@ public:
   void register_parameter(virtual_audio_parameter& p);
   void unregister_parameter(virtual_audio_parameter& p);
 
+  //! The mapped and virtual ports that the audio callback walks.
+  struct ports
+  {
+    std::vector<ossia::mapped_audio_parameter*> in_mappings;
+    std::vector<ossia::mapped_audio_parameter*> out_mappings;
+    std::vector<ossia::virtual_audio_parameter*> virtaudio;
+  };
+
+  //! By default the callback walks the lists below as they are changed. Once
+  //! deferred, it walks its own copy, which only changes through swap_ports:
+  //! the lists can then change while the audio runs. Only called while no
+  //! callback runs.
+  //! A port can be destroyed once the callback no longer reaches it: after
+  //! unregister_parameter and swap_ports, and once the addresses of the ports of
+  //! the graph that lead to it are cleared, between two ticks as well.
+  void defer_port_changes(bool b);
+  //! A copy of the lists below, made off the audio thread.
+  [[nodiscard]] ports current_ports() const;
+  //! Hands the lists to the callback: call it between two ticks. `p` gets the
+  //! previous ones, to be freed off the audio thread.
+  void swap_ports(ports& p) noexcept;
+
+  //! The longest tick of the engine, which the buffers of the virtual ports made
+  //! from then on are sized for.
+  void set_max_frames(std::size_t f) noexcept
+  {
+    m_max_frames.store(f > 0 ? f : 1, std::memory_order_relaxed);
+  }
+  [[nodiscard]] std::size_t max_frames() const noexcept
+  {
+    return m_max_frames.load(std::memory_order_relaxed);
+  }
+
   [[nodiscard]] ossia::net::device_base& get_device() const { return *m_dev; }
   ossia::audio_parameter* main_audio_in{};
   ossia::audio_parameter* main_audio_out{};
   std::vector<ossia::audio_parameter*> audio_ins;
   std::vector<ossia::audio_parameter*> audio_outs;
 
+  //! The mapped and virtual ports, as the interface sees them.
   std::vector<ossia::mapped_audio_parameter*> in_mappings;
   std::vector<ossia::mapped_audio_parameter*> out_mappings;
   std::vector<ossia::virtual_audio_parameter*> virtaudio;
@@ -75,7 +109,11 @@ private:
   // What the card gave for the tick, and how much of it is played already.
   audio_tick_state m_tick;
   std::size_t m_tick_pos{};
+  ports m_live;
+  // The callback raises it when the driver asks for more than it announced.
+  std::atomic<std::size_t> m_max_frames{512};
   std::atomic_bool m_main_gain_reset{true};
+  bool m_deferred{};
 };
 
 }

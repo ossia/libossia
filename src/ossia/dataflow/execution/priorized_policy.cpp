@@ -17,6 +17,9 @@ void priorized_execution_state_policy::commit()
   for(auto it = m_valueState.begin(), end = m_valueState.end(); it != end; ++it)
   {
     auto& [param, vec] = *it;
+    // What was once written to an address that may not be there any more
+    if(vec.empty())
+      continue;
     m_commitOrderedState.clear();
     m_commitOrderedState.reserve(vec.size());
     state_flatten_visitor<ossia::flat_vec_state, false, true> vis{m_commitOrderedState};
