@@ -206,10 +206,28 @@ void destroyed_off_the_network_thread_under_traffic(const Transport& transport)
       sender.send();
   }};
 
+  // Destroyed on this thread while the context may be receiving on its
+  // socket, a device can keep its port for a moment: the next one waits for it
+  auto make_device = [&] {
+    for(int tries = 0;; tries++)
+    {
+      try
+      {
+        return device_maker<Transport>{transport, ctx}();
+      }
+      catch(const boost::system::system_error& e)
+      {
+        if(e.code() != boost::asio::error::address_in_use || tries == 1000)
+          throw;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
+  };
+
   std::atomic_int applied{0};
   for(int i = 0; i < 200; i++)
   {
-    auto dev = device_maker<Transport>{transport, ctx}();
+    auto dev = make_device();
     auto created = boost::asio::dispatch(
         ctx->context, boost::asio::use_future([&] {
       auto& foo = ossia::net::create_node(dev->get_root_node(), "/foo");
