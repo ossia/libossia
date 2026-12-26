@@ -77,7 +77,9 @@ public:
   void set_open_handler(ws_open_handler h) override;
   void set_close_handler(ws_close_handler h) override;
   void set_pong_handler(ws_pong_handler h) override;
-  bool ping(const ws_connection_handle& hdl, std::string_view payload) override;
+  bool ping(
+      const ws_connection_handle& hdl, std::string_view payload,
+      std::chrono::milliseconds answer_within) override;
   void set_message_handler(ws_server_message_handler h) override;
 
   std::string get_remote_ip(const ws_connection_handle& hdl) override;

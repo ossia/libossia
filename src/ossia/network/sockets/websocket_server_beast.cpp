@@ -178,6 +178,7 @@ public:
       , m_ws{std::move(socket)}
       , m_close_timer{m_executor}
       , m_ping_timer{m_executor}
+      , m_pong_timer{m_executor}
       , m_state{std::move(st)}
   {
     m_frames.reserve(max_frames_per_write);
@@ -227,7 +228,7 @@ public:
       boost::asio::post(m_executor, [self = shared_from_this()] { self->flush(); });
   }
 
-  bool ping(std::string_view payload)
+  bool ping(std::string_view payload, std::chrono::milliseconds answer_within)
   {
     if(payload.size() > 125 || m_stopped.load(std::memory_order_relaxed))
       return false;
@@ -246,7 +247,35 @@ public:
 
     if(!m_flush_scheduled.exchange(true, std::memory_order_seq_cst))
       boost::asio::post(m_executor, [self = shared_from_this()] { self->flush(); });
+
+    boost::asio::post(
+        m_executor, [self = shared_from_this(), awaited = std::string{payload},
+                     answer_within]() mutable {
+      self->await_pong(std::move(awaited), answer_within);
+    });
     return true;
+  }
+
+  //! Strand
+  void await_pong(std::string payload, std::chrono::milliseconds answer_within)
+  {
+    if(m_phase != phase::open)
+      return;
+    m_awaited_pong = std::move(payload);
+    m_pong_timer.expires_after(answer_within);
+    m_pong_timer.async_wait([w = weak_from_this(), awaited = m_awaited_pong](
+                                beast::error_code ec) {
+      if(ec)
+        return;
+      auto self = w.lock();
+      if(!self || self->m_phase != phase::open || self->m_awaited_pong != awaited)
+        return;
+      self->m_awaited_pong.clear();
+      self->notify("pong", [&] {
+        if(self->m_state->on_pong)
+          self->m_state->on_pong(self, awaited, false);
+      });
+    });
   }
 
   //! Strand; what Beast writes itself: handshake reply, control frames
@@ -351,10 +380,16 @@ private:
           [this](websocket::frame_type kind, beast::string_view payload) {
         if(kind != websocket::frame_type::pong || m_phase != phase::open)
           return;
+        const std::string_view answer{payload.data(), payload.size()};
+        if(!m_awaited_pong.empty() && answer == m_awaited_pong)
+        {
+          m_awaited_pong.clear();
+          m_pong_timer.cancel();
+        }
         auto self = shared_from_this();
         notify("pong", [&] {
           if(m_state->on_pong)
-            m_state->on_pong(self, std::string_view{payload.data(), payload.size()});
+            m_state->on_pong(self, answer, true);
         });
       });
 
@@ -837,6 +872,7 @@ private:
     m_stopped.store(true, std::memory_order_relaxed);
     m_close_timer.cancel();
     m_ping_timer.cancel();
+    m_pong_timer.cancel();
     drop_pending();
     if(m_writing)
       abort();
@@ -878,6 +914,8 @@ private:
   http::response<http::string_body> m_response;
   boost::asio::steady_timer m_close_timer;
   boost::asio::steady_timer m_ping_timer;
+  boost::asio::steady_timer m_pong_timer;
+  std::string m_awaited_pong;
   std::shared_ptr<beast_server_state> m_state;
 
   struct raw_write
@@ -1196,10 +1234,11 @@ void websocket_server_beast::set_pong_handler(ws_pong_handler h)
 }
 
 bool websocket_server_beast::ping(
-    const ws_connection_handle& hdl, std::string_view payload)
+    const ws_connection_handle& hdl, std::string_view payload,
+    std::chrono::milliseconds answer_within)
 {
   if(auto conn = detail::connection_of(hdl, *m_state))
-    return conn->ping(payload);
+    return conn->ping(payload, answer_within);
   return false;
 }
 

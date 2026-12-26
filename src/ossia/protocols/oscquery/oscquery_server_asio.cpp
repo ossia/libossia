@@ -79,8 +79,10 @@ oscquery_server_protocol_base::oscquery_server_protocol_base(
   m_websocketServer->set_close_handler(
       [&](ossia::net::ws_connection_handle hdl) { on_connectionClosed(hdl); });
   m_websocketServer->set_pong_handler(
-      [this](const ossia::net::ws_connection_handle& hdl, std::string_view payload) {
-    ossia::oscquery::json_query_answerer::on_pong(*this, hdl, payload);
+      [this](
+          const ossia::net::ws_connection_handle& hdl, std::string_view payload,
+          bool answered) {
+    ossia::oscquery::json_query_answerer::on_pong(*this, hdl, payload, answered);
   });
   m_websocketServer->set_message_handler(
       [&](const ossia::net::ws_connection_handle& hdl, ossia::net::ws_opcode op,
@@ -155,8 +157,9 @@ bool oscquery_server_protocol_base::write_impl(std::string_view data, bool criti
       {
         client.osc_socket->write(data.data(), data.size());
       }
-      else
+      else if(!client.starts_stream() || !client.pending.push(data.data(), data.size()))
       {
+        oscquery::json_query_answerer::pending_to_websocket(*this, client);
         client.ws_since_ping = true;
         m_websocketServer->send_binary_message(client.connection, data);
       }
@@ -170,7 +173,7 @@ bool oscquery_server_protocol_base::write_impl(std::string_view data, bool criti
     for(auto& client_p : m_clients)
     {
       auto& client = *client_p;
-      client.ws_since_ping = true;
+      oscquery::json_query_answerer::pending_to_websocket(*this, client);
       m_websocketServer->send_binary_message(client.connection, data);
     }
   }
@@ -223,14 +226,25 @@ bool oscquery_server_protocol_base::push_impl(const T& addr, const ossia::value&
         }
         else
         {
-          client.ws_since_ping = true;
           if(m_logger.outbound_logger)
           {
             m_logger.outbound_logger->info(
                 "Out: {} {}", ossia::net::osc_address(addr), val);
           }
 
-          ws_send(client);
+          bool queued = client.starts_stream();
+          if(queued)
+          {
+            osc_value_send_visitor<T, osc_extended_policy, stream_queue_writer> vis{
+                addr, ossia::net::osc_address(addr), {client.pending, queued}};
+            val.apply(vis);
+          }
+          if(!queued)
+          {
+            json_query_answerer::pending_to_websocket(*this, client);
+            client.ws_since_ping = true;
+            ws_send(client);
+          }
         }
       }
     }
