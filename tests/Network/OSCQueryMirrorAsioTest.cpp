@@ -246,6 +246,28 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "asio mirror: no UDP sender from a reconnection to the next HOST_INFO",
+    "[oscquery][mirror]")
+{
+  oscquery_test_server server;
+  auto ctx = std::make_shared<network_context>();
+  auto proto = std::make_unique<mirror_protocol>(ctx, url(server.ws_port()));
+  auto& p = *proto;
+  generic_device dev{std::move(proto), "mirror"};
+  REQUIRE(p.update(dev.get_root_node()));
+  REQUIRE(pump_until(ctx->context, [&] { return p.osc_connected(); }));
+  auto* first = p.current_osc_sender();
+
+  p.connect();
+  CHECK_FALSE(p.osc_connected());
+  REQUIRE(pump_until(ctx->context, [&] { return p.osc_connected(); }));
+  CHECK(p.current_osc_sender() == first);
+
+  p.stop();
+  CHECK_FALSE(p.osc_connected());
+}
+
+TEST_CASE(
     "asio mirror: after a reconnect, values go to the new OSC port",
     "[oscquery][mirror]")
 {
@@ -660,6 +682,7 @@ struct host_info_stub
       res.keep_alive(req.keep_alive());
       res.prepare_payload();
       auto [wec, wn] = co_await http::async_write(sock, res, asio::as_tuple(asio::use_awaitable));
+      replied++;
       if(wec || !res.keep_alive())
         co_return;
     }
@@ -673,8 +696,35 @@ struct host_info_stub
   boost::asio::ip::udp::socket sink{ioc};
   std::string body;
   std::string namespace_body;
+  std::atomic_int replied{};
   std::thread thread;
 };
+}
+
+TEST_CASE(
+    "asio mirror: a HOST_INFO handled while it stops publishes no UDP sender",
+    "[oscquery][mirror][lifetime]")
+{
+  host_info_stub stub;
+  auto ctx = std::make_shared<network_context>();
+  beast_test::context_runner runner{ctx};
+  int published_after_stop = 0;
+  for(int i = 0; i < 1000; i++)
+  {
+    const int before = stub.replied;
+    auto proto = std::make_unique<mirror_protocol>(ctx, url(stub.port()));
+    auto& p = *proto;
+    generic_device dev{std::move(proto), "mirror"};
+    while(stub.replied == before)
+      std::this_thread::yield();
+    p.stop();
+    std::promise<void> drained;
+    boost::asio::post(ctx->context, [&] { drained.set_value(); });
+    drained.get_future().wait();
+    published_after_stop += p.osc_connected();
+  }
+  CHECK(published_after_stop == 0);
+  CHECK(runner.escaped == 0);
 }
 
 TEST_CASE("dense asio mirror: sends nothing once stopped", "[oscquery][mirror][dense]")
