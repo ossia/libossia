@@ -139,21 +139,18 @@ struct stream_processor
     this->on_message(std::forward<Args>(args)...);
   }
 
+  //! Any error ends the reads: armed again, a read on a socket that is closed
+  //! or not connected fails at once, for ever
   bool validate_stream(boost::system::error_code ec) const
   {
-    if(ec == boost::asio::error::operation_aborted)
-    {
-      self.on_fail();
-      return false;
-    }
+    if(!ec)
+      return true;
 
     if(ec == boost::asio::error::eof)
-    {
       self.on_close();
-      return false;
-    }
-
-    return true;
+    else
+      self.on_fail();
+    return false;
   }
 };
 }

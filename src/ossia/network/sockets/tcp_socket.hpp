@@ -14,6 +14,8 @@
 
 #include <nano_signal_slot.hpp>
 
+#include <cstdint>
+
 namespace ossia::net
 {
 class tcp_listener
@@ -133,6 +135,7 @@ public:
       if(m_socket.is_open() && !ec)
       {
         m_connected = true;
+        m_connection++;
         on_open();
       }
       else
@@ -181,6 +184,8 @@ public:
   proto::endpoint m_endpoint;
   proto::socket m_socket;
   bool m_connected{false};
+  //! Counts the connections opened, on the executor of the socket
+  std::uint64_t m_connection{};
 
   // Guards the handlers of connect() and close(); the pending reads of a framed
   // client are guarded by the decoder's receive_guard. See lifetime_token.

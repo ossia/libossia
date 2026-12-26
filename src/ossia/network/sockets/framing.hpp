@@ -10,6 +10,11 @@
 #include <ossia/network/sockets/var_size_prefix_framing.hpp>
 #include <ossia/network/sockets/writers.hpp>
 
+#include <boost/asio/post.hpp>
+
+#include <cstdint>
+#include <functional>
+
 namespace ossia::net
 {
 
@@ -141,12 +146,25 @@ struct framed_client : Base
       , m_encoder{this->m_socket}
       , m_decoder{this->m_socket}
   {
+    this->on_open.template connect<&framed_client::start_reading>(*this);
   }
 
+  //! Any thread. The reads start on the executor of the socket, now if it is
+  //! connected and again on each connection it opens.
   template <typename F>
   void receive(F f)
   {
-    m_decoder.receive(stream_processor<framed_client, F>{*this, std::move(f)});
+    boost::asio::post(
+        this->m_socket.get_executor(),
+        [this, receiving = m_decoder.m_receiving.watch(), f = std::move(f)]() mutable {
+      auto lock = receive_guard::hold(receiving);
+      if(!lock)
+        return;
+      m_start_reading = [this, f = std::move(f)] {
+        m_decoder.receive(stream_processor<framed_client, F>{*this, f});
+      };
+      start_reading();
+    });
   }
 
   //! Nothing received is handed on from now on; waits for what is being handed
@@ -169,6 +187,19 @@ struct framed_client : Base
 
   encoder m_encoder;
   decoder m_decoder;
+
+private:
+  //! On the executor of the socket; once for each connection
+  void start_reading()
+  {
+    if(!m_start_reading || !this->m_connected || m_reading == this->m_connection)
+      return;
+    m_reading = this->m_connection;
+    m_start_reading();
+  }
+
+  std::function<void()> m_start_reading;
+  std::uint64_t m_reading{};
 };
 
 template <typename Base, typename Framing>
