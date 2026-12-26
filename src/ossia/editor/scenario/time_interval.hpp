@@ -10,12 +10,15 @@
 #include <ossia/editor/curve/curve.hpp>
 #endif
 #include <ossia/editor/scenario/execution_log.hpp>
+#include <ossia/editor/scenario/time_event.hpp>
 #include <ossia/editor/scenario/time_signature.hpp>
 #include <ossia/editor/scenario/time_value.hpp>
 
 #include <smallfun.hpp>
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 
 /**
  * \file time_interval.hpp
@@ -47,6 +50,8 @@ using tempo_curve = ossia::curve<int64_t, double>;
  */
 class OSSIA_EXPORT time_interval
 {
+  friend class time_event;
+
 public:
 #if defined(OSSIA_SCENARIO_DATAFLOW)
   const std::shared_ptr<ossia::graph_node> node;
@@ -216,6 +221,25 @@ public:
    \return std::shared_ptr<#time_event> start event */
   time_event& get_end_event() const;
 
+  /*! change the event where the #time_interval starts, e.g. when an event is
+   split or merged. The #time_interval goes from the next intervals of the
+   previous event to those of the new one, in the order of their creation, and
+   runs on if it is running.
+   \details does not allocate if the new event has room: see
+   #time_event::exchange_storage */
+  void set_start_event(time_event&);
+
+  /*! change the event where the #time_interval ends, likewise */
+  void set_end_event(time_event&);
+
+  /*! whether the #time_interval was started: the status of its start event, or,
+   if it came from another event, of that one until the status of its event
+   changes. What it went through does not depend on where it is moved after. */
+  time_event::status get_start_status() const noexcept;
+
+  //! Rank among all those created in the process, as in #time_sync
+  [[nodiscard]] uint64_t creation_index() const noexcept { return m_creation_index; }
+
   /*! add a #TimeProcess
    \details it also stores the #TimeProcess's start and end #States into the
    #time_interval's start and end #time_events
@@ -304,11 +328,14 @@ private:
   //! Consume the accumulated fraction and return the whole flicks to advance.
   int64_t take_step(double exact) noexcept;
 
+  static uint64_t next_creation_index() noexcept;
+
   std::vector<std::shared_ptr<time_process>> m_processes;
   time_interval::exec_callback m_callback;
 
-  time_event& m_start;
-  time_event& m_end;
+  const uint64_t m_creation_index;
+  time_event* m_start{};
+  time_event* m_end{};
 
   time_value m_nominal{};
   time_value m_min{};
@@ -351,6 +378,8 @@ private:
   bool m_parent_muted{false};
   bool m_hasTempo{false};
   bool m_hasSignature{false};
+  //! If it is not the one of m_start
+  std::optional<time_event::status> m_start_status;
   int m_observers{};
 };
 }
