@@ -142,7 +142,7 @@ uint16_t listen(ossia::net::websocket_server_beast& server)
   return server.local_port();
 }
 
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__APPLE__)
 constexpr int rounds = 60;
 #else
 constexpr int rounds = 1500;
