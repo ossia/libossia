@@ -403,10 +403,26 @@ private:
     if(req.method() == http::verb::head)
       res.body().clear();
 
+    m_writer.emplace(m_response);
+    // Without a limit, a part is everything that is left, and on Windows a
+    // write completes only once its last byte has been taken
+    m_writer->limit(64 * 1024);
+    write_http_some();
+  }
+
+  // The timeout applies to each part, not to the whole reply: a client that
+  // keeps reading a large one slowly gets all of it
+  void write_http_some()
+  {
     auto& tcp = beast::get_lowest_layer(m_ws);
     tcp.expires_after(m_state->limits.http_response_timeout);
-    http::async_write(
-        tcp, m_response, [self = shared_from_this()](beast::error_code ec, std::size_t) {
+    http::async_write_some(
+        tcp, *m_writer, [self = shared_from_this()](beast::error_code ec, std::size_t) {
+      if(!ec && !self->m_writer->is_done())
+      {
+        self->write_http_some();
+        return;
+      }
       if(ec)
       {
         self->finish();
@@ -796,6 +812,7 @@ private:
   std::string m_message;
   std::optional<http::request_parser<http::string_body>> m_parser;
   http::response<http::string_body> m_response;
+  std::optional<http::response_serializer<http::string_body>> m_writer;
   boost::asio::steady_timer m_close_timer;
   std::shared_ptr<beast_server_state> m_state;
 
