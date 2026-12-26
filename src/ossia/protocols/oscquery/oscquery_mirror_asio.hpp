@@ -165,6 +165,10 @@ private:
   // Input
   bool on_text_message(async_state& run, const std::string& message);
   void on_host_info(async_state& run, ossia::oscquery::host_info info);
+  void resolve_osc_host(async_state& run, ossia::oscquery::host_info info, std::string host);
+  //! osc_address: the address the UDP sender sends to, empty without UDP
+  void install_host_info(
+      async_state& run, ossia::oscquery::host_info info, std::string osc_address);
   void request_osc_streaming(async_state& run);
   bool on_binary_ws_message(connection_handler hdl, const std::string& message);
   bool on_value_http_message(const std::string& address, const std::string& message);

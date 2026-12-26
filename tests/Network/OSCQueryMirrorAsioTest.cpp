@@ -307,6 +307,32 @@ TEST_CASE(
   CHECK(received);
 }
 
+TEST_CASE("asio mirror: a host name in its URL still sends its values over UDP", "[oscquery][mirror]")
+{
+  // ws://localhost:port: HOST_INFO gives no OSC_IP, so the host of the URL
+  // is used, and a name is resolved before the UDP sender exists
+  oscquery_test_server server;
+  auto ctx = std::make_shared<network_context>();
+  auto proto = std::make_unique<mirror_protocol>(
+      ctx, "ws://localhost:" + std::to_string(server.ws_port()));
+  auto& p = *proto;
+  generic_device dev{std::move(proto), "mirror"};
+  REQUIRE(p.update(dev.get_root_node()));
+  REQUIRE(pump_until(ctx->context, [&] { return p.osc_connected(); }));
+
+  auto param = find_node(dev.get_root_node(), "/f")->get_parameter();
+  REQUIRE(param);
+  const auto deadline = std::chrono::steady_clock::now() + 3s;
+  bool received = false;
+  while(!received && std::chrono::steady_clock::now() < deadline)
+  {
+    param->push_value(0.75f);
+    pump_for(ctx->context, 20ms);
+    received = server.param->value() == ossia::value{0.75f};
+  }
+  CHECK(received);
+}
+
 TEST_CASE(
     "asio mirror: requests OSC streaming whether HOST_INFO or the WebSocket comes first",
     "[oscquery][mirror]")
