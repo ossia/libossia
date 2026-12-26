@@ -263,14 +263,14 @@ public:
       return;
     m_awaited_pong = std::move(payload);
     m_pong_timer.expires_after(answer_within);
-    m_pong_timer.async_wait([w = weak_from_this(), awaited = m_awaited_pong](
+    m_pong_timer.async_wait([w = weak_from_this(), awaited = *m_awaited_pong](
                                 beast::error_code ec) {
       if(ec)
         return;
       auto self = w.lock();
       if(!self || self->m_phase != phase::open || self->m_awaited_pong != awaited)
         return;
-      self->m_awaited_pong.clear();
+      self->m_awaited_pong.reset();
       self->notify("pong", [&] {
         if(self->m_state->on_pong)
           self->m_state->on_pong(self, awaited, false);
@@ -381,9 +381,9 @@ private:
         if(kind != websocket::frame_type::pong || m_phase != phase::open)
           return;
         const std::string_view answer{payload.data(), payload.size()};
-        if(!m_awaited_pong.empty() && answer == m_awaited_pong)
+        if(m_awaited_pong && answer == *m_awaited_pong)
         {
-          m_awaited_pong.clear();
+          m_awaited_pong.reset();
           m_pong_timer.cancel();
         }
         auto self = shared_from_this();
@@ -915,7 +915,7 @@ private:
   boost::asio::steady_timer m_close_timer;
   boost::asio::steady_timer m_ping_timer;
   boost::asio::steady_timer m_pong_timer;
-  std::string m_awaited_pong;
+  std::optional<std::string> m_awaited_pong;
   std::shared_ptr<beast_server_state> m_state;
 
   struct raw_write

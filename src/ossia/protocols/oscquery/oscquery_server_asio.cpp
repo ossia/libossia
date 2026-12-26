@@ -259,6 +259,9 @@ bool oscquery_server_protocol_base::push_impl(const T& addr, const ossia::value&
           m_logger.outbound_logger->info(
               "Out: {} {}", ossia::net::osc_address(addr), val);
         }
+        // Critical, or forced over the WebSocket as by a cue's recall: a
+        // value of the same parameter that waits must not come after it
+        json_query_answerer::pending_to_websocket(*this, client);
         ws_send(client);
       }
     }
@@ -345,14 +348,26 @@ bool oscquery_server_protocol_base::echo_incoming_message(
         }
         else
         {
-          client.ws_since_ping = true;
           if(m_logger.outbound_logger)
           {
             m_logger.outbound_logger->info(
                 "Out: {} {}", addr.get_node().osc_address(), val);
           }
-          m_websocketServer->send_binary_message(
-              client.connection, ossia::oscquery::osc_writer::to_message(addr, val));
+          bool queued = client.starts_stream();
+          if(queued)
+          {
+            osc_value_send_visitor<
+                net::parameter_base, osc_extended_policy, oscquery::stream_queue_writer>
+                vis{addr, ossia::net::osc_address(addr), {client.pending, queued}};
+            val.apply(vis);
+          }
+          if(!queued)
+          {
+            oscquery::json_query_answerer::pending_to_websocket(*this, client);
+            client.ws_since_ping = true;
+            m_websocketServer->send_binary_message(
+                client.connection, ossia::oscquery::osc_writer::to_message(addr, val));
+          }
         }
       }
     }
@@ -366,12 +381,12 @@ bool oscquery_server_protocol_base::echo_incoming_message(
       auto& client = *client_p;
       if(not_this_protocol || !is_same(client, id))
       {
-
         if(m_logger.outbound_logger)
         {
           m_logger.outbound_logger->info(
               "Out: {} {}", addr.get_node().osc_address(), val);
         }
+        oscquery::json_query_answerer::pending_to_websocket(*this, client);
 
         m_websocketServer->send_binary_message(
             client.connection, ossia::oscquery::osc_writer::to_message(addr, val));
