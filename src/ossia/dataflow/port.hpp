@@ -190,13 +190,7 @@ struct OSSIA_EXPORT audio_inlet : public ossia::inlet
     return audio_port::which;
   }
 
-  void pre_process() override;
-
   ossia::audio_port data;
-
-  //! When set, pre_process feeds it what the inlet receives, once every
-  //! source has been mixed in. Swap it in and out from the audio thread only.
-  std::shared_ptr<ossia::telemetry::meter_tap> meter;
 
   //! Those of the buses it reads that a node which runs after it writes to, in
   //! a loop: they give it what that one wrote before. Set when the graph is

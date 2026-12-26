@@ -162,7 +162,7 @@ public:
         if(first > 0)
         {
           tick_fun(*this, update_fun, e, nodes.first(first));
-          e.receive_new_values();
+          e.apply_states();
         }
         tick_fun(*this, update_fun, e, nodes.subspan(first));
       }

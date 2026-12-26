@@ -10,7 +10,6 @@ namespace ossia
 {
 class audio_parameter;
 class virtual_audio_parameter;
-class mapped_audio_parameter;
 class OSSIA_EXPORT audio_protocol final : public ossia::net::protocol_base
 {
 public:
@@ -40,7 +39,13 @@ public:
   void reset_main_gain_ramp() noexcept
   {
     m_main_gain_reset.store(true, std::memory_order_relaxed);
+    m_read_gain_reset.store(true, std::memory_order_relaxed);
   }
+
+  //! The gains of what the graph reads during a tick of `frames` frames: called
+  //! before each, and once its states are applied.
+  void update_gains(std::size_t frames) noexcept;
+  void pre_tick(std::size_t frames) override;
 
   bool pull(ossia::net::parameter_base&) override;
   bool push(const ossia::net::parameter_base&, const ossia::value& v) override;
@@ -52,31 +57,27 @@ public:
   void set_device(ossia::net::device_base& dev) override;
   void stop() override;
 
-  void register_parameter(mapped_audio_parameter& p);
-  void unregister_parameter(mapped_audio_parameter& p);
   void register_parameter(virtual_audio_parameter& p);
   void unregister_parameter(virtual_audio_parameter& p);
 
-  //! The mapped and virtual ports that the audio callback walks.
+  //! The buses that the audio callback walks.
   struct ports
   {
-    std::vector<ossia::mapped_audio_parameter*> in_mappings;
-    std::vector<ossia::mapped_audio_parameter*> out_mappings;
     std::vector<ossia::virtual_audio_parameter*> virtaudio;
   };
 
-  //! By default the callback walks the lists below as they are changed. Once
+  //! By default the callback walks the list below as it is changed. Once
   //! deferred, it walks its own copy, which only changes through swap_ports:
-  //! the lists can then change while the audio runs. Only called while no
+  //! the list can then change while the audio runs. Only called while no
   //! callback runs.
-  //! A port can be destroyed once the callback no longer reaches it: after
+  //! A bus can be destroyed once the callback no longer reaches it: after
   //! unregister_parameter and swap_ports, and once the addresses of the ports of
   //! the graph that lead to it are cleared, between two ticks as well.
   void defer_port_changes(bool b);
-  //! A copy of the lists below, made off the audio thread.
+  //! A copy of the list below, made off the audio thread.
   [[nodiscard]] ports current_ports() const;
-  //! Hands the lists to the callback: call it between two ticks. `p` gets the
-  //! previous ones, to be freed off the audio thread.
+  //! Hands the list to the callback: call it between two ticks. `p` gets the
+  //! previous one, to be freed off the audio thread.
   void swap_ports(ports& p) noexcept;
 
   //! The longest tick of the engine, which the buses made from then on are
@@ -102,9 +103,7 @@ public:
   std::vector<ossia::audio_parameter*> audio_ins;
   std::vector<ossia::audio_parameter*> audio_outs;
 
-  //! The mapped and virtual ports, as the interface sees them.
-  std::vector<ossia::mapped_audio_parameter*> in_mappings;
-  std::vector<ossia::mapped_audio_parameter*> out_mappings;
+  //! The buses, as the interface sees them.
   std::vector<ossia::virtual_audio_parameter*> virtaudio;
 
 protected:
@@ -112,10 +111,20 @@ protected:
 
 private:
   void on_node_renamed(const ossia::net::node_base&, const std::string&) noexcept;
-  template <typename F>
-  void each_output_gain(F f) noexcept;
+  [[nodiscard]] const std::vector<ossia::virtual_audio_parameter*>& buses() const noexcept
+  {
+    return m_deferred ? m_live.virtaudio : virtaudio;
+  }
   void scale_outputs(
       const audio_tick_state& state, std::size_t from, std::size_t count) noexcept;
+  //! f(p, gain) for the card outputs, that apply_main_gain scales, with the gain
+  //! that goes to each.
+  template <typename F>
+  void each_output_gain(F f) noexcept;
+  //! The same for what the graph can read: the inputs and the buses.
+  template <typename F>
+  void each_read_gain(F f) noexcept;
+  void end_part(const audio_tick_state& state, std::size_t count) noexcept;
 
   // What the card gave for the tick, and how much of it is played already.
   audio_tick_state m_tick;
@@ -125,6 +134,8 @@ private:
   // The callback raises it when the driver asks for more than it announced.
   std::atomic<std::size_t> m_max_frames{512};
   std::atomic_bool m_main_gain_reset{true};
+  // For the inputs and the buses.
+  std::atomic_bool m_read_gain_reset{true};
   bool m_deferred{};
 };
 

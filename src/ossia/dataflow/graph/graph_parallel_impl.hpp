@@ -345,7 +345,7 @@ struct custom_parallel_exec
     {
       for(auto node : self.prologue)
         self.executor.run_inline(*node);
-      e.receive_new_values();
+      e.apply_states();
     }
     self.executor.run(self.flow_graph);
   }
