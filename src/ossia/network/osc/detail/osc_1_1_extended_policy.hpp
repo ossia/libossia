@@ -128,6 +128,7 @@ struct osc_extended_outbound_static_policy : osc_common_outbound_static_policy
   {
     // NOTE: this is a change wrt the old ossia::oscquery::osc_outbound_visitor
     buffer[0] = ',';
+    buffer[1] = '\0';
     if(t.empty())
       buffer[1] = oscpack::INFINITUM_TYPE_TAG;
     else if(t == "nil")
