@@ -36,6 +36,8 @@ add_jar(ossia-java
   io/ossia/Vec3F.java
   io/ossia/Vec4F.java
   io/ossia/Type.java
+  io/ossia/AccessMode.java
+  io/ossia/BoundingMode.java
   io/ossia/SizeT.java
   io/ossia/SizeTByReference.java
 
