@@ -7,14 +7,15 @@
 #include <ossia/network/oscquery/detail/osc_writer.hpp>
 #include <ossia/network/oscquery/detail/outbound_visitor.hpp>
 
+#include <algorithm>
+
 namespace ossia::oscquery
 {
 
-std::string
-osc_writer::to_message(std::string_view address, const value& v, const unit_t& u)
+void osc_writer::to_message(
+    std::string& buffer, std::string_view address, const value& v, const unit_t& u)
 {
-  std::string buffer;
-  buffer.resize(1024);
+  buffer.resize(std::max<std::size_t>(buffer.capacity(), 1024));
 
   while(true)
   {
@@ -43,6 +44,13 @@ osc_writer::to_message(std::string_view address, const value& v, const unit_t& u
       buffer.resize(buffer.size() * 2);
     }
   }
+}
+
+std::string
+osc_writer::to_message(std::string_view address, const value& v, const unit_t& u)
+{
+  std::string buffer;
+  to_message(buffer, address, v, u);
   return buffer;
 }
 
@@ -103,6 +111,18 @@ std::string osc_writer::to_message(const net::parameter_base& p, const value& v)
 std::string osc_writer::to_message(const net::full_parameter_data& p, const value& v)
 {
   return to_message(p.address, v, p.unit);
+}
+
+void osc_writer::to_message(
+    std::string& buffer, const net::parameter_base& p, const value& v)
+{
+  to_message(buffer, p.get_node().osc_address(), v, p.get_unit());
+}
+
+void osc_writer::to_message(
+    std::string& buffer, const net::full_parameter_data& p, const value& v)
+{
+  to_message(buffer, p.address, v, p.unit);
 }
 
 void osc_writer::send_message(

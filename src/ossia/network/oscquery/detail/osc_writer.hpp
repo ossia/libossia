@@ -14,6 +14,14 @@ struct OSSIA_EXPORT osc_writer
   static std::string
   to_message(std::string_view address, const value& v, const unit_t& u);
 
+  //! Into `buffer`, whose capacity is kept from one message to the next
+  static void to_message(
+      std::string& buffer, std::string_view address, const value& v, const unit_t& u);
+  static void
+  to_message(std::string& buffer, const ossia::net::parameter_base&, const ossia::value&);
+  static void to_message(
+      std::string& buffer, const ossia::net::full_parameter_data&, const ossia::value&);
+
   static void send_message(
       const ossia::net::parameter_base&, const ossia::value&,
       oscpack::UdpTransmitSocket&);
