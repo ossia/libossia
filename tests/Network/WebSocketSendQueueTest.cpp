@@ -247,3 +247,47 @@ TEST_CASE("ws send queue: the frames of a burst are freed once it is sent", "[ws
   REQUIRE(out.size() == 100);
   CHECK(out.back() == "99");
 }
+
+TEST_CASE("ws send queue: frames taken, recycled or still waiting are freed at the end", "[ws][queue]")
+{
+  // Under AddressSanitizer: nothing leaks and nothing is freed twice. The
+  // queue owns every frame, including those the consumer still holds.
+  for(int waiting : {0, 1, 5, 40})
+  {
+    ws_send_queue q{4, 1024};
+    for(int i = 0; i < 20 + waiting; i++)
+      REQUIRE(q.push("", std::to_string(i)));
+    std::vector<ossia::net::detail::ws_frame*> held;
+    for(int i = 0; i < 20; i++)
+    {
+      auto* f = q.pop();
+      REQUIRE(f);
+      if(i % 2 == 0)
+        q.recycle(f);
+      else
+        held.push_back(f);
+    }
+    CHECK(held.size() == 10);
+    CHECK(q.frames() == std::size_t(std::max(4, 20 + waiting)));
+  }
+}
+
+TEST_CASE("ws send queue: a frame made by a push is reused once recycled", "[ws][queue]")
+{
+  ws_send_queue q{1, 1024};
+  REQUIRE(q.push("", "a"));
+  REQUIRE(q.push("", "b"));
+  CHECK(q.frames() == 2);
+  for(int round = 0; round < 3; round++)
+  {
+    for(int i = 0; i < 2; i++)
+    {
+      auto* f = q.pop();
+      REQUIRE(f);
+      q.recycle(f);
+    }
+    REQUIRE(q.push("", "c"));
+    REQUIRE(q.push("", "d"));
+    CHECK(q.frames() == 2);
+  }
+}
