@@ -636,11 +636,21 @@ void oscquery_mirror_asio_protocol::on_host_info(
     // context: the UDP sender needs an address
     auto host = asio_to_ip(*info.osc_ip);
     boost::system::error_code ec;
-    boost::asio::ip::make_address(host, ec);
+    const auto address = boost::asio::ip::make_address(host, ec);
     if(ec)
     {
       resolve_osc_host(run, std::move(info), std::move(host));
       return;
+    }
+    // The legacy OSCQuery server receives OSC on IPv4 only, the asio one on
+    // both: the IPv6 loopback and a mapped address go to their IPv4 form
+    if(address.is_v6())
+    {
+      const auto v6 = address.to_v6();
+      if(v6.is_loopback())
+        host = "127.0.0.1";
+      else if(v6.is_v4_mapped())
+        host = boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped, v6).to_string();
     }
     install_host_info(run, std::move(info), std::move(host));
   }
