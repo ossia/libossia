@@ -79,6 +79,12 @@ oscquery_server_protocol::oscquery_server_protocol(uint16_t osc_port, uint16_t w
       [&](ossia::net::ws_connection_handle hdl) { on_connectionOpen(hdl); });
   m_websocketServer->set_close_handler(
       [&](ossia::net::ws_connection_handle hdl) { on_connectionClosed(hdl); });
+  m_websocketServer->set_pong_handler(
+      [this](
+          const ossia::net::ws_connection_handle& hdl, std::string_view payload,
+          bool answered) {
+    ossia::oscquery::json_query_answerer::on_pong(*this, hdl, payload, answered);
+  });
   m_websocketServer->set_message_handler(
       [&](const ossia::net::ws_connection_handle& hdl, ossia::net::ws_opcode op,
           const std::string& str) {
@@ -137,6 +143,24 @@ void oscquery_server_protocol::request(net::parameter_base&)
   // Do nothing
 }
 
+namespace
+{
+//! With the clients locked: the value waits for the stream of a client that
+//! starts it, if it can
+template <typename Addr>
+bool queue_for_stream(
+    oscquery_client& client, const Addr& addr, const ossia::value& val) noexcept
+{
+  if(!client.starts_stream())
+    return false;
+  const auto n = osc_writer::write_message(client.pending.next_slot(), addr, val);
+  if(n == 0)
+    return false;
+  client.pending.commit(n);
+  return true;
+}
+}
+
 template <typename T>
 bool oscquery_server_protocol::push_impl(const T& addr, const ossia::value& v)
 {
@@ -152,7 +176,7 @@ bool oscquery_server_protocol::push_impl(const T& addr, const ossia::value& v)
       for(auto& client_p : m_clients)
       {
         auto& client = *client_p;
-        if(client.sender)
+        if(client.streams())
         {
           if(m_logger.outbound_logger)
           {
@@ -168,9 +192,14 @@ bool oscquery_server_protocol::push_impl(const T& addr, const ossia::value& v)
             m_logger.outbound_logger->info(
                 "Out: {} {}", ossia::net::osc_address(addr), val);
           }
-          if(ws_message.empty())
-            ws_message = osc_writer::to_message(addr, val);
-          m_websocketServer->send_binary_message(client.connection, ws_message);
+          if(!queue_for_stream(client, addr, val))
+          {
+            json_query_answerer::pending_to_websocket(*this, client);
+            client.ws_since_ping = true;
+            if(ws_message.empty())
+              ws_message = osc_writer::to_message(addr, val);
+            m_websocketServer->send_binary_message(client.connection, ws_message);
+          }
         }
       }
     }
@@ -185,6 +214,8 @@ bool oscquery_server_protocol::push_impl(const T& addr, const ossia::value& v)
           m_logger.outbound_logger->info(
               "Out: {} {}", ossia::net::osc_address(addr), val);
         }
+        // A value of the same parameter that waits must not come after it
+        json_query_answerer::pending_to_websocket(*this, client);
         if(ws_message.empty())
           ws_message = osc_writer::to_message(addr, val);
         m_websocketServer->send_binary_message(client.connection, ws_message);
@@ -281,7 +312,7 @@ bool oscquery_server_protocol::echo_incoming_message(
       auto& client = *client_p;
       if(not_this_protocol || !is_same(client, id))
       {
-        if(client.sender)
+        if(client.streams())
         {
           if(m_logger.outbound_logger)
           {
@@ -297,8 +328,13 @@ bool oscquery_server_protocol::echo_incoming_message(
             m_logger.outbound_logger->info(
                 "Out: {} {}", addr.get_node().osc_address(), val);
           }
-          m_websocketServer->send_binary_message(
-              client.connection, osc_writer::to_message(addr, val));
+          if(!queue_for_stream(client, addr, val))
+          {
+            json_query_answerer::pending_to_websocket(*this, client);
+            client.ws_since_ping = true;
+            m_websocketServer->send_binary_message(
+                client.connection, osc_writer::to_message(addr, val));
+          }
         }
       }
     }
@@ -317,7 +353,7 @@ bool oscquery_server_protocol::echo_incoming_message(
           m_logger.outbound_logger->info(
               "Out: {} {}", addr.get_node().osc_address(), val);
         }
-
+        json_query_answerer::pending_to_websocket(*this, client);
         m_websocketServer->send_binary_message(
             client.connection, osc_writer::to_message(addr, val));
       }

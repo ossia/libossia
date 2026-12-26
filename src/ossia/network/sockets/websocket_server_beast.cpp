@@ -42,6 +42,7 @@ struct beast_server_state
   std::recursive_mutex handlers_mutex;
   ws_open_handler on_open TS_GUARDED_BY(handlers_mutex);
   ws_close_handler on_close TS_GUARDED_BY(handlers_mutex);
+  ws_pong_handler on_pong TS_GUARDED_BY(handlers_mutex);
   ws_server_message_handler on_message TS_GUARDED_BY(handlers_mutex);
 
   ossia::mutex_t connections_mutex;
@@ -74,9 +75,11 @@ struct beast_server_state
     std::unique_lock lock{handlers_mutex};
     auto o = std::move(on_open);
     auto c = std::move(on_close);
+    auto p = std::move(on_pong);
     auto m = std::move(on_message);
     on_open = {};
     on_close = {};
+    on_pong = {};
     on_message = {};
     lock.unlock();
   }
@@ -175,6 +178,7 @@ public:
       , m_ws{std::move(socket)}
       , m_close_timer{m_executor}
       , m_ping_timer{m_executor}
+      , m_pong_timer{m_executor}
       , m_state{std::move(st)}
   {
     m_frames.reserve(max_frames_per_write);
@@ -222,6 +226,56 @@ public:
 
     if(!m_flush_scheduled.exchange(true, std::memory_order_seq_cst))
       boost::asio::post(m_executor, [self = shared_from_this()] { self->flush(); });
+  }
+
+  bool ping(std::string_view payload, std::chrono::milliseconds answer_within)
+  {
+    if(payload.size() > 125 || m_stopped.load(std::memory_order_relaxed))
+      return false;
+
+    // Counted, but beyond the limit: one ping for each start of a stream does
+    // not disconnect a client whose queue is full, and is not lost either
+    const std::size_t cost = payload.size() + detail::ws_send_queue::frame_overhead;
+    m_queued.fetch_add(cost, std::memory_order_relaxed);
+
+    if(!enqueue_frame(char(0x89), payload))
+    {
+      m_queued.fetch_sub(cost, std::memory_order_relaxed);
+      overflow();
+      return false;
+    }
+
+    if(!m_flush_scheduled.exchange(true, std::memory_order_seq_cst))
+      boost::asio::post(m_executor, [self = shared_from_this()] { self->flush(); });
+
+    boost::asio::post(
+        m_executor, [self = shared_from_this(), awaited = std::string{payload},
+                     answer_within]() mutable {
+      self->await_pong(std::move(awaited), answer_within);
+    });
+    return true;
+  }
+
+  //! Strand
+  void await_pong(std::string payload, std::chrono::milliseconds answer_within)
+  {
+    if(m_phase != phase::open)
+      return;
+    m_awaited_pong = std::move(payload);
+    m_pong_timer.expires_after(answer_within);
+    m_pong_timer.async_wait([w = weak_from_this(), awaited = *m_awaited_pong](
+                                beast::error_code ec) {
+      if(ec)
+        return;
+      auto self = w.lock();
+      if(!self || self->m_phase != phase::open || self->m_awaited_pong != awaited)
+        return;
+      self->m_awaited_pong.reset();
+      self->notify("pong", [&] {
+        if(self->m_state->on_pong)
+          self->m_state->on_pong(self, awaited, false);
+      });
+    });
   }
 
   //! Strand; what Beast writes itself: handshake reply, control frames
@@ -322,6 +376,22 @@ private:
       }
       m_ws.set_option(opt);
       m_ws.read_message_max(limits.read_message_max);
+      m_ws.control_callback(
+          [this](websocket::frame_type kind, beast::string_view payload) {
+        if(kind != websocket::frame_type::pong || m_phase != phase::open)
+          return;
+        const std::string_view answer{payload.data(), payload.size()};
+        if(m_awaited_pong && answer == *m_awaited_pong)
+        {
+          m_awaited_pong.reset();
+          m_pong_timer.cancel();
+        }
+        auto self = shared_from_this();
+        notify("pong", [&] {
+          if(m_state->on_pong)
+            m_state->on_pong(self, answer, true);
+        });
+      });
 
       m_ws.next_layer().start_frames();
       auto& early = m_ws.next_layer().buffer();
@@ -565,10 +635,15 @@ private:
   //! Any thread; false if the queue is full
   bool enqueue(bool text, std::string_view data)
   {
+    return enqueue_frame(char(text ? 0x81 : 0x82), data);
+  }
+
+  bool enqueue_frame(char first, std::string_view data)
+  {
     const std::size_t n = data.size();
     char header[10];
     std::size_t header_size = 2;
-    header[0] = char(text ? 0x81 : 0x82);
+    header[0] = first;
     if(n < 126)
     {
       header[1] = char(n);
@@ -797,6 +872,7 @@ private:
     m_stopped.store(true, std::memory_order_relaxed);
     m_close_timer.cancel();
     m_ping_timer.cancel();
+    m_pong_timer.cancel();
     drop_pending();
     if(m_writing)
       abort();
@@ -838,6 +914,8 @@ private:
   http::response<http::string_body> m_response;
   boost::asio::steady_timer m_close_timer;
   boost::asio::steady_timer m_ping_timer;
+  boost::asio::steady_timer m_pong_timer;
+  std::optional<std::string> m_awaited_pong;
   std::shared_ptr<beast_server_state> m_state;
 
   struct raw_write
@@ -1146,6 +1224,22 @@ void websocket_server_beast::set_close_handler(ws_close_handler h)
   std::lock_guard lock{m_state->handlers_mutex};
   if(!m_state->calls.closed())
     m_state->on_close = std::move(h);
+}
+
+void websocket_server_beast::set_pong_handler(ws_pong_handler h)
+{
+  std::lock_guard lock{m_state->handlers_mutex};
+  if(!m_state->calls.closed())
+    m_state->on_pong = std::move(h);
+}
+
+bool websocket_server_beast::ping(
+    const ws_connection_handle& hdl, std::string_view payload,
+    std::chrono::milliseconds answer_within)
+{
+  if(auto conn = detail::connection_of(hdl, *m_state))
+    return conn->ping(payload, answer_within);
+  return false;
 }
 
 void websocket_server_beast::set_message_handler(ws_server_message_handler h)

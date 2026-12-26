@@ -78,6 +78,12 @@ oscquery_server_protocol_base::oscquery_server_protocol_base(
       [&](ossia::net::ws_connection_handle hdl) { on_connectionOpen(hdl); });
   m_websocketServer->set_close_handler(
       [&](ossia::net::ws_connection_handle hdl) { on_connectionClosed(hdl); });
+  m_websocketServer->set_pong_handler(
+      [this](
+          const ossia::net::ws_connection_handle& hdl, std::string_view payload,
+          bool answered) {
+    ossia::oscquery::json_query_answerer::on_pong(*this, hdl, payload, answered);
+  });
   m_websocketServer->set_message_handler(
       [&](const ossia::net::ws_connection_handle& hdl, ossia::net::ws_opcode op,
           const std::string& str) {
@@ -147,22 +153,27 @@ bool oscquery_server_protocol_base::write_impl(std::string_view data, bool criti
     for(auto& client_p : m_clients)
     {
       auto& client = *client_p;
-      if(client.osc_socket)
+      if(client.streams())
       {
         client.osc_socket->write(data.data(), data.size());
       }
-      else
+      else if(!client.starts_stream() || !client.pending.push(data.data(), data.size()))
       {
+        oscquery::json_query_answerer::pending_to_websocket(*this, client);
+        client.ws_since_ping = true;
         m_websocketServer->send_binary_message(client.connection, data);
       }
     }
   }
   else
   {
+    // A critical bundle can carry non-critical values too: while a stream
+    // starts, they must not be overtaken over UDP
     lock_t lock(m_clientsMutex);
     for(auto& client_p : m_clients)
     {
       auto& client = *client_p;
+      oscquery::json_query_answerer::pending_to_websocket(*this, client);
       m_websocketServer->send_binary_message(client.connection, data);
     }
   }
@@ -203,7 +214,7 @@ bool oscquery_server_protocol_base::push_impl(const T& addr, const ossia::value&
       for(auto& client_p : m_clients)
       {
         auto& client = *client_p;
-        if(client.osc_socket)
+        if(client.streams())
         {
           if(m_logger.outbound_logger)
           {
@@ -221,7 +232,19 @@ bool oscquery_server_protocol_base::push_impl(const T& addr, const ossia::value&
                 "Out: {} {}", ossia::net::osc_address(addr), val);
           }
 
-          ws_send(client);
+          bool queued = client.starts_stream();
+          if(queued)
+          {
+            osc_value_send_visitor<T, osc_extended_policy, stream_queue_writer> vis{
+                addr, ossia::net::osc_address(addr), {client.pending, queued}};
+            val.apply(vis);
+          }
+          if(!queued)
+          {
+            json_query_answerer::pending_to_websocket(*this, client);
+            client.ws_since_ping = true;
+            ws_send(client);
+          }
         }
       }
     }
@@ -236,6 +259,9 @@ bool oscquery_server_protocol_base::push_impl(const T& addr, const ossia::value&
           m_logger.outbound_logger->info(
               "Out: {} {}", ossia::net::osc_address(addr), val);
         }
+        // Critical, or forced over the WebSocket as by a cue's recall: a
+        // value of the same parameter that waits must not come after it
+        json_query_answerer::pending_to_websocket(*this, client);
         ws_send(client);
       }
     }
@@ -310,7 +336,7 @@ bool oscquery_server_protocol_base::echo_incoming_message(
       auto& client = *client_p;
       if(not_this_protocol || !is_same(client, id))
       {
-        if(client.osc_socket)
+        if(client.streams())
         {
           if(m_logger.outbound_logger)
           {
@@ -327,8 +353,21 @@ bool oscquery_server_protocol_base::echo_incoming_message(
             m_logger.outbound_logger->info(
                 "Out: {} {}", addr.get_node().osc_address(), val);
           }
-          m_websocketServer->send_binary_message(
-              client.connection, ossia::oscquery::osc_writer::to_message(addr, val));
+          bool queued = client.starts_stream();
+          if(queued)
+          {
+            osc_value_send_visitor<
+                net::parameter_base, osc_extended_policy, oscquery::stream_queue_writer>
+                vis{addr, ossia::net::osc_address(addr), {client.pending, queued}};
+            val.apply(vis);
+          }
+          if(!queued)
+          {
+            oscquery::json_query_answerer::pending_to_websocket(*this, client);
+            client.ws_since_ping = true;
+            m_websocketServer->send_binary_message(
+                client.connection, ossia::oscquery::osc_writer::to_message(addr, val));
+          }
         }
       }
     }
@@ -342,12 +381,12 @@ bool oscquery_server_protocol_base::echo_incoming_message(
       auto& client = *client_p;
       if(not_this_protocol || !is_same(client, id))
       {
-
         if(m_logger.outbound_logger)
         {
           m_logger.outbound_logger->info(
               "Out: {} {}", addr.get_node().osc_address(), val);
         }
+        oscquery::json_query_answerer::pending_to_websocket(*this, client);
 
         m_websocketServer->send_binary_message(
             client.connection, ossia::oscquery::osc_writer::to_message(addr, val));

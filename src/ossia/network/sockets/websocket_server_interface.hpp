@@ -7,6 +7,7 @@
 
 #include <rapidjson/fwd.h>
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -21,6 +22,10 @@ using ws_server_message_handler = std::function<
 
 using ws_open_handler = std::function<void(ws_connection_handle)>;
 using ws_close_handler = std::function<void(ws_connection_handle)>;
+//! The payload of a ping; answered is false once its time to be answered has
+//! passed
+using ws_pong_handler
+    = std::function<void(const ws_connection_handle&, std::string_view, bool answered)>;
 
 /// Abstract interface for a WebSocket + HTTP server.
 ///
@@ -49,6 +54,17 @@ public:
 
   virtual void set_open_handler(ws_open_handler) = 0;
   virtual void set_close_handler(ws_close_handler) = 0;
+  //! Called with the payload of each pong a client sends, and once for a ping
+  //! not answered in time
+  virtual void set_pong_handler(ws_pong_handler);
+
+  //! Sends a ping behind what was sent to that connection before; false if
+  //! it is not sent. The payload is at most 125 bytes. Without a pong carrying
+  //! it within answer_within, the pong handler is called with answered false;
+  //! a later ping of the connection replaces that deadline.
+  virtual bool ping(
+      const ws_connection_handle& hdl, std::string_view payload,
+      std::chrono::milliseconds answer_within);
 
   /// The message handler is called for both WebSocket messages and HTTP requests.
   /// For HTTP requests, the opcode is ws_opcode::text and the payload is the URI.
