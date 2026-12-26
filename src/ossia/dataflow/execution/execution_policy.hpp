@@ -42,6 +42,7 @@ struct OSSIA_TEST_EXPORT execution_state_policy
 
   virtual void insert(ossia::net::parameter_base& dest, const ossia::value_port& v) = 0;
   virtual void insert(ossia::audio_parameter& dest, const audio_port& v) = 0;
+  virtual void insert_feedback(ossia::audio_parameter& dest, const audio_port& v) = 0;
   virtual void insert(ossia::net::midi::midi_parameter& dest, const midi_port& v) = 0;
 };
 }

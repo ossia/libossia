@@ -1,8 +1,11 @@
 #include <ossia/audio/audio_parameter.hpp>
 #include <ossia/audio/audio_protocol.hpp>
+#include <ossia/dataflow/telemetry.hpp>
 #include <ossia/network/base/device.hpp>
 #include <ossia/network/base/node_functions.hpp>
 
+#include <algorithm>
+#include <array>
 #include <utility>
 
 namespace ossia
@@ -233,6 +236,18 @@ void audio_protocol::advance_tick(std::size_t count)
       }
     }
   }
+
+  for(auto virt : (m_deferred ? m_live.virtaudio : virtaudio))
+  {
+    for(auto& chan : virt->audio)
+    {
+      if(!chan.empty())
+      {
+        chan = chan.subspan(count);
+      }
+    }
+    virt->m_offset += count;
+  }
 }
 
 bool audio_protocol::pull(ossia::net::parameter_base&)
@@ -273,6 +288,14 @@ bool audio_protocol::update(ossia::net::node_base& node_base)
 void audio_protocol::set_device(ossia::net::device_base& dev)
 {
   m_dev = &dev;
+  dev.on_node_renamed.connect<&audio_protocol::on_node_renamed>(*this);
+}
+
+void audio_protocol::on_node_renamed(
+    const ossia::net::node_base&, const std::string&) noexcept
+{
+  // An address with a pattern may now match a bus that it did not, or no longer.
+  m_buses_revision++;
 }
 
 namespace
@@ -309,11 +332,15 @@ void audio_protocol::unregister_parameter(mapped_audio_parameter& p)
 void audio_protocol::register_parameter(virtual_audio_parameter& p)
 {
   virtaudio.push_back(&p);
+  if(!m_deferred)
+    m_buses_revision++;
 }
 
 void audio_protocol::unregister_parameter(virtual_audio_parameter& p)
 {
   erase_one(virtaudio, &p);
+  if(!m_deferred)
+    m_buses_revision++;
 }
 
 void audio_protocol::defer_port_changes(bool b)
@@ -330,6 +357,8 @@ audio_protocol::ports audio_protocol::current_ports() const
 void audio_protocol::swap_ports(ports& p) noexcept
 {
   std::swap(m_live, p);
+  if(m_live.virtaudio != p.virtaudio)
+    m_buses_revision++;
 }
 
 void audio_protocol::setup_buffers(ossia::audio_tick_state state)
@@ -348,9 +377,30 @@ void audio_protocol::setup_buffers(ossia::audio_tick_state state)
   each_output_gain([&](audio_parameter& p, float gain) { p.m_sent.begin(gain, fc); });
 
   // Prepare virtual audio inputs
+  const float main_in = main_audio_in ? main_audio_in->gain() : 1.f;
   for(auto virt : (m_deferred ? m_live.virtaudio : virtaudio))
   {
-    virt->set_buffer_size(state.frames);
+    virt->begin_tick(state.frames);
+    if(virt->input_mapping.empty())
+      continue;
+
+    // Scaled as the mapped inputs are when read: by the bus, /in/main and /in/N.
+    const float bus = virt->gain() * main_in;
+    const auto& map = virt->input_mapping;
+    for(std::size_t i = 0; i < virt->m_inputs.size(); i++)
+    {
+      const std::span dst{virt->m_inputs[i].data(), std::size_t(fc)};
+      const int c = i < map.size() ? map[i] : -1;
+      if(c < 0 || c >= state.n_in)
+      {
+        std::fill(dst.begin(), dst.end(), 0.f);
+        continue;
+      }
+      const float g = c < n_in ? bus * audio_ins[c]->gain() : bus;
+      const float* src = state.inputs[c];
+      for(std::size_t f = 0; f < dst.size(); f++)
+        dst[f] = src[f] * g;
+    }
   }
 
   // Prepare audio inputs
@@ -399,6 +449,53 @@ void audio_protocol::setup_buffers(ossia::audio_tick_state state)
       else
         mapped->audio[i] = {};
     }
+  }
+}
+
+void audio_protocol::finish_tick(const audio_tick_state& state) noexcept
+{
+  for(auto virt : (m_deferred ? m_live.virtaudio : virtaudio))
+  {
+    const std::size_t frames = std::min(virt->m_tick_frames, std::size_t(state.frames));
+    // Both hold a part of the bus: added up in the one that is made again at
+    // the start of each tick.
+    const bool inputs = !virt->input_mapping.empty();
+    auto& data = inputs ? virt->m_inputs : virt->m_audio_data;
+    if(!virt->m_written)
+    {
+      if(!inputs)
+        for(auto& chan : data)
+          std::fill_n(chan.begin(), frames, 0.f);
+    }
+    else if(inputs)
+    {
+      for(std::size_t c = 0; c < data.size(); c++)
+        for(std::size_t f = 0; f < frames; f++)
+          data[c][f] += virt->m_audio_data[c][f];
+    }
+
+    const auto& map = virt->output_mapping;
+    const std::size_t routed = std::min(map.size(), data.size());
+    for(std::size_t i = 0; i < routed; i++)
+    {
+      const int c = map[i];
+      if(c < 0 || c >= state.n_out)
+        continue;
+      float* out = state.outputs[c];
+      const auto& src = data[i];
+      for(std::size_t f = 0; f < frames; f++)
+        out[f] += src[f];
+    }
+
+    if(auto m = virt->meter.load(std::memory_order_acquire))
+    {
+      std::array<const float*, ossia::telemetry::max_meter_channels> chans;
+      const auto n = std::min(data.size(), chans.size());
+      for(std::size_t c = 0; c < n; c++)
+        chans[c] = data[c].data();
+      m->pending.accumulate(chans.data(), int(n), n > 0 ? frames : 0);
+    }
+    virt->end_tick();
   }
 }
 }

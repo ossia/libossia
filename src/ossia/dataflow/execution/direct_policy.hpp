@@ -1,4 +1,5 @@
 #pragma once
+#include <ossia/detail/audio_spin_mutex.hpp>
 #include <ossia/detail/config.hpp>
 #include <ossia/detail/thread.hpp>
 #if !defined(OSSIA_FREESTANDING)
@@ -27,6 +28,7 @@ struct direct_execution_state_policy : execution_state_policy
 
   void insert(ossia::net::parameter_base& dest, const ossia::value_port& v) override;
   void insert(ossia::audio_parameter& dest, const audio_port& v) override;
+  void insert_feedback(ossia::audio_parameter& dest, const audio_port& v) override;
   void insert(ossia::net::midi::midi_parameter& dest, const midi_port& v) override;
 
   void process_messages();
