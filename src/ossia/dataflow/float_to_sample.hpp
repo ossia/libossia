@@ -5,6 +5,7 @@
 
 #include <bit>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -160,21 +161,24 @@ inline void interleave(
   }
 }
 
+//! Packed samples, for instance 24 bits in 3 bytes: little-endian on every
+//! platform, as in WAV files and S24_3LE.
 template <typename SampleFormat, int N, int ByteIncrement, typename InputFormat>
-  requires(sizeof(SampleFormat) != ByteIncrement)
+  requires(std::is_integral_v<SampleFormat> && sizeof(SampleFormat) > ByteIncrement)
 inline void interleave(
     const InputFormat* const* OSSIA_RESTRICT in, SampleFormat* out, int channels, int bs)
 {
+  auto* OSSIA_RESTRICT bytes = reinterpret_cast<unsigned char*>(out);
   for(int c = 0; c < channels; c++)
   {
-    auto* in_channel = in[c];
+    auto* in_channel = detail::opaque_samples(in[c]);
     for(int k = 0; k < bs; k++)
     {
-      // Case packed 24-bit: we have to go through raw char*
-      char* out_raw = reinterpret_cast<char*>(out);
-      auto mem
-          = reinterpret_cast<SampleFormat*>(out_raw[(k * channels + c) * ByteIncrement]);
-      *mem = float_to_sample<SampleFormat, N>(in_channel[k]);
+      const auto sample = static_cast<std::make_unsigned_t<SampleFormat>>(
+          detail::convert_sample<SampleFormat, N>(in_channel[k]));
+      auto* packed = bytes + std::ptrdiff_t(k * channels + c) * ByteIncrement;
+      for(int b = 0; b < ByteIncrement; b++)
+        packed[b] = static_cast<unsigned char>(sample >> (8 * b));
     }
   }
 }

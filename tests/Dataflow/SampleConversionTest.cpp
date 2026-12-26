@@ -138,6 +138,11 @@ struct test_signal
     ossia::safe_set_inf(in.back(), negative);
   }
 };
+
+int32_t read_s24_le(const unsigned char* p)
+{
+  return int32_t(uint32_t(p[0]) << 8 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 24) >> 8;
+}
 }
 
 TEMPLATE_TEST_CASE("Samples within full scale", "[sample_conversion]", u8, s16, s24, s32)
@@ -265,9 +270,56 @@ TEST_CASE("Samples in long double", "[sample_conversion]")
   std::fill(out.begin(), out.end(), 0);
   ossia::convert<int32_t, 24>(in, out.data(), 1, 4);
   CHECK(out == expected);
+
+  std::vector<unsigned char> packed(12);
+  ossia::interleave<int32_t, 24, 3>(
+      in, reinterpret_cast<int32_t*>(packed.data()), 1, 4);
+  for(int k = 0; k < 4; k++)
+    CHECK(read_s24_le(packed.data() + 3 * k) == expected[k]);
 }
 
-TEMPLATE_TEST_CASE("WAV written above 0 dBFS", "[sample_conversion][wav]", s16, s32)
+TEMPLATE_TEST_CASE("Packed 24 bits", "[sample_conversion]", float, double)
+{
+  for(int channels : {1, 2, 3, 8})
+    for(int frames : {1, 2, 3, 7, 16, 31, 64, 255, 512, 517})
+    {
+      CAPTURE(channels, frames);
+      std::vector<test_signal<s24, TestType>> signals;
+      std::vector<const TestType*> in;
+      for(int c = 0; c < channels; c++)
+        signals.emplace_back(frames, c);
+      for(auto& s : signals)
+        in.push_back(s.in.data());
+
+      // Exactly the size of the samples: a fourth byte is out of the allocation
+      const auto n = std::size_t(channels) * frames;
+      const auto out = std::make_unique<unsigned char[]>(n * 3);
+      ossia::interleave<int32_t, 24, 3>(
+          in.data(), reinterpret_cast<int32_t*>(out.get()), channels, frames);
+
+      int different = 0;
+      for(int c = 0; c < channels; c++)
+        for(int k = 0; k < frames; k++)
+          different += read_s24_le(out.get() + (k * channels + c) * 3)
+                       != signals[c].expected[k];
+      CHECK(different == 0);
+    }
+}
+
+TEST_CASE("Packed 24 bits: nothing written after the last sample", "[sample_conversion]")
+{
+  const float samples[] = {-1.f, 0.5f, -1.f};
+  const float* in[] = {samples};
+  unsigned char out[12];
+  std::memset(out, 0x55, sizeof(out));
+  ossia::interleave<int32_t, 24, 3>(in, reinterpret_cast<int32_t*>(out), 1, 3);
+
+  const unsigned char expected[12]
+      = {0x00, 0x00, 0x80, 0xFF, 0xFF, 0x3F, 0x00, 0x00, 0x80, 0x55, 0x55, 0x55};
+  CHECK(std::memcmp(out, expected, sizeof(out)) == 0);
+}
+
+TEMPLATE_TEST_CASE("WAV written above 0 dBFS", "[sample_conversion][wav]", s16, s24, s32)
 {
   static constexpr int channels = 2;
   static constexpr int frames = 1000;
@@ -305,9 +357,18 @@ TEMPLATE_TEST_CASE("WAV written above 0 dBFS", "[sample_conversion][wav]", s16, 
     for(int c = 0; c < channels; c++)
     {
       const auto* p = raw.data() + (k * channels + c) * size;
-      typename TestType::sample s;
-      std::memcpy(&s, p, size);
-      different += s != signals[c].expected[k];
+      int64_t value{};
+      if constexpr(size == 3)
+      {
+        value = read_s24_le(p);
+      }
+      else
+      {
+        typename TestType::sample s;
+        std::memcpy(&s, p, size);
+        value = s;
+      }
+      different += value != signals[c].expected[k];
     }
   CHECK(different == 0);
 }
