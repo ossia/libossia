@@ -9,6 +9,8 @@
 #include <ossia/network/oscquery/host_info.hpp>
 
 #include <atomic>
+#include <memory>
+#include <vector>
 
 namespace osc
 {
@@ -144,6 +146,8 @@ private:
 
   void ws_send_message(const std::string& str);
   void ws_send_binary_message(const std::string& str);
+  template <typename Addr>
+  void ws_send_osc_message(const Addr& addr, const value& val);
   void ws_send_message(const rapidjson::StringBuffer& str);
   bool query_connected();
   void query_stop();
@@ -154,7 +158,16 @@ private:
 
   void on_ws_disconnected() { m_hasWS = false; }
 
-  std::unique_ptr<osc::sender<oscquery::osc_outbound_visitor>> m_oscSender;
+  struct osc_sender_entry
+  {
+    std::string ip;
+    uint16_t port{};
+    std::unique_ptr<osc::sender<oscquery::osc_outbound_visitor>> sender;
+  };
+  //! Written by the WebSocket thread only; the senders live until the protocol
+  //! is destroyed, so a push that loaded one keeps a valid object
+  std::vector<osc_sender_entry> m_oscSenders;
+  std::atomic<osc::sender<oscquery::osc_outbound_visitor>*> m_oscSender{};
   std::unique_ptr<osc::receiver> m_oscServer;
   std::unique_ptr<ossia::net::websocket_client_interface> m_websocketClient;
   std::atomic_bool m_hasWS{};
