@@ -135,6 +135,19 @@ public:
     m_decoder.receive(proc{*this, std::move(f)});
   }
 
+  //! Nothing read is handed on from now on; waits for what is being handed on
+  //! on another thread. Not to be called with a lock that what it is handed to
+  //! takes.
+  void stop_receiving() { m_decoder.m_receiving.stop(); }
+
+  //! Runs f while nothing read is handed on, e.g. to change what it is handed
+  //! to. Not to be called with a lock that this takes.
+  template <typename F>
+  void with_receive_lock(F&& f)
+  {
+    m_decoder.m_receiving.with_lock(std::forward<F>(f));
+  }
+
   void close()
   {
     if(m_port.is_open())
@@ -165,7 +178,7 @@ public:
 
   // Guards the handlers posted by connect() and close(), which would otherwise
   // run on a destroyed socket. The pending *reads* are guarded by the decoder's
-  // own token. See lifetime_token.
+  // receive_guard. See lifetime_token.
   lifetime_token m_lifetime;
 };
 }

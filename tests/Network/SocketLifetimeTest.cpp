@@ -13,11 +13,14 @@
 #include <ossia/network/sockets/udp_socket.hpp>
 #include <ossia/network/sockets/unix_socket.hpp>
 
+#include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/write.hpp>
 
 #include <chrono>
 #include <memory>
 #include <optional>
+#include <thread>
 
 /**
  * Destroying a socket that still has a read outstanding.
@@ -156,6 +159,136 @@ TEST_CASE("test_serial_fixed_length_destroyed_with_pending_read", "test_socket_l
 TEST_CASE("test_serial_line_destroyed_with_pending_read", "test_socket_lifetime")
 {
   serial_read_outlives_socket<ossia::net::line_framing>();
+}
+#endif
+
+#if !defined(_WIN32)
+namespace
+{
+//! A serial_socket stopped between two frames hands the second one to nobody,
+//! and is destroyed with its read still pending afterwards.
+template <typename Framing>
+void serial_stopped_hands_nothing(const std::string& frame)
+{
+  pty_pair pty;
+  if(!pty.valid())
+    SKIP("could not allocate a pseudo-terminal");
+
+  boost::asio::io_context ctx;
+  ossia::net::serial_configuration conf;
+  conf.port = pty.slave;
+  auto sock = std::make_unique<ossia::net::serial_socket<Framing>>(conf, ctx);
+  sock->connect();
+  drain(ctx);
+
+  int received = 0;
+  sock->receive([&](const unsigned char*, std::size_t) { received++; });
+
+  // What is written to the master reaches the slave a little later
+  auto run_for_a_while = [&] {
+    for(int i = 0; i < 20; i++)
+    {
+      ctx.run_for(std::chrono::milliseconds(5));
+      ctx.restart();
+    }
+  };
+
+  REQUIRE(::write(pty.master, frame.data(), frame.size()) == ssize_t(frame.size()));
+  run_for_a_while();
+  REQUIRE(received == 1);
+
+  sock->stop_receiving();
+  REQUIRE(::write(pty.master, frame.data(), frame.size()) == ssize_t(frame.size()));
+  run_for_a_while();
+  CHECK(received == 1);
+
+  sock.reset();
+  drain(ctx);
+  CHECK(received == 1);
+}
+}
+
+TEST_CASE("test_serial_socket_stopped_hands_nothing", "test_socket_lifetime")
+{
+  serial_stopped_hands_nothing<ossia::net::no_framing>("x");
+}
+
+TEST_CASE("test_serial_slip_stopped_hands_nothing", "test_socket_lifetime")
+{
+  serial_stopped_hands_nothing<ossia::net::slip_framing>("\xC0x\xC0");
+}
+
+TEST_CASE("test_serial_cobs_stopped_hands_nothing", "test_socket_lifetime")
+{
+  serial_stopped_hands_nothing<ossia::net::cobs_framing>(std::string("\x02x\0", 3));
+}
+
+TEST_CASE("test_serial_size_prefix_stopped_hands_nothing", "test_socket_lifetime")
+{
+  serial_stopped_hands_nothing<ossia::net::size_prefix_framing>(
+      std::string("\0\0\0\x01x", 5));
+}
+namespace
+{
+//! A serial_socket destroyed by its callback, with a second frame in the same
+//! read: the decoder hands nothing more on and is not read again.
+template <typename Framing>
+void serial_destroyed_by_its_callback(const std::string& frame)
+{
+  pty_pair pty;
+  if(!pty.valid())
+    SKIP("could not allocate a pseudo-terminal");
+
+  boost::asio::io_context ctx;
+  ossia::net::serial_configuration conf;
+  conf.port = pty.slave;
+  auto sock = std::make_unique<ossia::net::serial_socket<Framing>>(conf, ctx);
+  sock->connect();
+  drain(ctx);
+
+  int received = 0;
+  sock->receive([&](const unsigned char*, std::size_t) {
+    received++;
+    sock.reset();
+  });
+
+  const std::string frames = frame + frame;
+  REQUIRE(::write(pty.master, frames.data(), frames.size()) == ssize_t(frames.size()));
+  for(int i = 0; i < 20 && sock; i++)
+  {
+    ctx.run_for(std::chrono::milliseconds(5));
+    ctx.restart();
+  }
+  drain(ctx);
+  CHECK(received == 1);
+  CHECK(!sock);
+}
+}
+
+TEST_CASE("test_serial_socket_destroyed_by_its_callback", "test_socket_lifetime")
+{
+  serial_destroyed_by_its_callback<ossia::net::no_framing>("x");
+}
+
+TEST_CASE("test_serial_slip_destroyed_by_its_callback", "test_socket_lifetime")
+{
+  serial_destroyed_by_its_callback<ossia::net::slip_framing>("\xC0x\xC0");
+}
+
+TEST_CASE("test_serial_cobs_destroyed_by_its_callback", "test_socket_lifetime")
+{
+  serial_destroyed_by_its_callback<ossia::net::cobs_framing>(std::string("\x02x\0", 3));
+}
+
+TEST_CASE("test_serial_stx_etx_destroyed_by_its_callback", "test_socket_lifetime")
+{
+  serial_destroyed_by_its_callback<ossia::net::stx_etx_framing>("\x02x\x03");
+}
+
+TEST_CASE("test_serial_size_prefix_destroyed_by_its_callback", "test_socket_lifetime")
+{
+  serial_destroyed_by_its_callback<ossia::net::size_prefix_framing>(
+      std::string("\0\0\0\x01x", 5));
 }
 #endif
 
@@ -489,3 +622,98 @@ TEST_CASE(
   CHECK(!sock);
 }
 #endif
+
+namespace
+{
+struct counter
+{
+  int value{};
+  void operator()() { value++; }
+};
+}
+
+TEST_CASE("test_tcp_client_whose_peer_is_absent", "test_socket_lifetime")
+{
+  // A refused connection: the client fails once and does not read for ever
+  // on its closed socket, whichever of connect() and receive() comes first
+  for(bool receive_first : {false, true})
+  {
+    boost::asio::io_context ctx;
+    uint16_t port{};
+    {
+      boost::asio::ip::tcp::acceptor closed{
+          ctx, {boost::asio::ip::make_address("127.0.0.1"), 0}};
+      port = closed.local_endpoint().port();
+    }
+
+    ossia::net::outbound_socket_configuration conf;
+    conf.host = "127.0.0.1";
+    conf.port = port;
+    using client
+        = ossia::net::framed_client<ossia::net::tcp_client, ossia::net::slip_framing>;
+    client sock{conf, ctx};
+    counter failed;
+    sock.on_fail.connect(&failed);
+
+    if(receive_first)
+      sock.receive([](const unsigned char*, std::size_t) {});
+    sock.connect();
+    if(!receive_first)
+      sock.receive([](const unsigned char*, std::size_t) {});
+
+    std::size_t handlers = 0;
+    for(int i = 0; i < 200 && handlers < 10000; i++)
+    {
+      handlers += ctx.poll();
+      ctx.restart();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    INFO("receive first: " << receive_first);
+    CHECK(handlers < 20);
+    CHECK(failed.value == 1);
+  }
+}
+
+TEST_CASE("test_tcp_client_reads_again_after_it_reconnects", "test_socket_lifetime")
+{
+  boost::asio::io_context ctx;
+  auto work = boost::asio::make_work_guard(ctx);
+  boost::asio::ip::tcp::acceptor acceptor{
+      ctx, {boost::asio::ip::make_address("127.0.0.1"), 0}};
+
+  ossia::net::outbound_socket_configuration conf;
+  conf.host = "127.0.0.1";
+  conf.port = acceptor.local_endpoint().port();
+  using client
+      = ossia::net::framed_client<ossia::net::tcp_client, ossia::net::slip_framing>;
+  client sock{conf, ctx};
+  int received = 0;
+  counter failed;
+  sock.on_fail.connect(&failed);
+  sock.receive([&](const unsigned char*, std::size_t) { received++; });
+
+  // SLIP: END, "abc", END
+  const unsigned char frame[] = {0xC0, 'a', 'b', 'c', 0xC0};
+  for(int round = 1; round <= 2; round++)
+  {
+    boost::asio::ip::tcp::socket peer{ctx};
+    bool accepted = false;
+    acceptor.async_accept(peer, [&](boost::system::error_code ec) { accepted = !ec; });
+    sock.connect();
+    for(int i = 0; i < 500 && !(accepted && sock.connected()); i++)
+      ctx.run_for(std::chrono::milliseconds(5));
+    INFO("round " << round << ", failures " << failed.value);
+    REQUIRE(accepted);
+    REQUIRE(sock.connected());
+
+    boost::asio::write(peer, boost::asio::buffer(frame));
+    for(int i = 0; i < 500 && received < round; i++)
+      ctx.run_for(std::chrono::milliseconds(5));
+    CHECK(received == round);
+
+    boost::system::error_code ec;
+    peer.close(ec);
+    for(int i = 0; i < 20; i++)
+      ctx.run_for(std::chrono::milliseconds(5));
+  }
+}
