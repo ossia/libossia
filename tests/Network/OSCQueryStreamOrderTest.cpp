@@ -29,6 +29,10 @@
 #include <thread>
 #include <vector>
 
+#if defined(__linux__)
+#include <sys/socket.h>
+#endif
+
 using namespace std::chrono_literals;
 
 namespace
@@ -816,4 +820,130 @@ TEST_CASE("test_oscquery_stream_critical_value_while_it_starts", "[oscquery]")
     if(f.opcode == 0x9)
       c.send_frame(0xA, f.payload);
   CHECK(sink.received().empty());
+}
+
+namespace
+{
+// A client whose UDP socket, with the default receive buffer of Linux,
+// reads nothing until it is asked to
+struct busy_udp_client
+{
+  explicit busy_udp_client(uint16_t port)
+      : socket{io, {boost::asio::ip::make_address("127.0.0.1"), port}}
+  {
+#if defined(__linux__)
+    // Linux doubles what it is given, and asio halves what it reads
+    int size = 212992 / 2;
+    ::setsockopt(socket.native_handle(), SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
+    socklen_t len = sizeof(size);
+    ::getsockopt(socket.native_handle(), SOL_SOCKET, SO_RCVBUF, &size, &len);
+    buffer = size;
+#endif
+  }
+
+  // The number at the start of each datagram's argument, in their order
+  std::vector<int> read_all()
+  {
+    std::vector<int> numbers;
+    socket.non_blocking(true);
+    char buf[2048];
+    for(;;)
+    {
+      boost::system::error_code ec;
+      const auto n = socket.receive(boost::asio::buffer(buf), 0, ec);
+      if(ec)
+        return numbers;
+      numbers.push_back(number_of({buf, n}));
+    }
+  }
+
+  // /f carries a float, /text a string that starts with a number
+  static int number_of(std::string_view osc)
+  {
+    if(osc.starts_with(std::string_view{"/f\0\0,f\0\0", 8}) && osc.size() == 12)
+      return int(recording_sink::decode(osc.data() + 8));
+    if(osc.starts_with(std::string_view{"/text\0\0\0,s\0\0", 12}))
+      return std::atoi(osc.data() + 12);
+    return -1;
+  }
+
+  boost::asio::io_context io;
+  boost::asio::ip::udp::socket socket;
+  int buffer{};
+};
+
+// A ping of the client and its pong: what the server did on reading the
+// frames before it is done
+bool round_trip(paused_ws_client& c, std::vector<int>& on_ws)
+{
+  c.send_frame(0x9, "rt");
+  paused_ws_client::frame f;
+  while(c.read_frame(f, clock_type::now() + 3s))
+  {
+    if(f.opcode == 0xA && f.payload == "rt")
+      return true;
+    if(f.opcode != 0x9 && f.opcode != 0xA)
+      on_ws.push_back(busy_udp_client::number_of(f.payload));
+  }
+  return false;
+}
+}
+
+TEST_CASE("test_oscquery_stream_burst_fits_a_receive_buffer", "[oscquery]")
+{
+  // At the pong, what waited reaches UDP at once. A client that reads nothing
+  // meanwhile, with the default receive buffer of Linux, gets all of it: what
+  // would not fit goes over the WebSocket instead
+#if !defined(__linux__)
+  SKIP("the charge of a datagram is measured on Linux");
+#endif
+  const bool asio = GENERATE(false, true);
+  const bool texts = GENERATE(false, true);
+  INFO((asio ? "asio server" : "server"));
+  INFO((texts ? "texts of 900 bytes" : "floats"));
+  const uint16_t osc = asio ? 1849 : 1848, ws = asio ? 5849 : 5848;
+  const uint16_t udp = asio ? 10845 : 10844;
+  exposed_device d{asio, osc, ws};
+  busy_udp_client busy{udp};
+  REQUIRE(busy.buffer == 212992);
+  paused_ws_client c{ws};
+  REQUIRE(c.connected);
+  REQUIRE(d.wait_for_client());
+
+  c.send_text(start_streaming(udp));
+  std::string ping;
+  REQUIRE(next_ping(c, ping));
+  const int values = int(ossia::oscquery::stream_queue::slot_count);
+  for(int i = 0; i < values; i++)
+  {
+    if(texts)
+    {
+      std::string t = std::to_string(i);
+      t.resize(900, ' ');
+      d.text->push_value(t);
+    }
+    else
+      d.f->push_value(float(i));
+  }
+  c.send_frame(0xA, ping);
+  std::vector<int> on_ws;
+  REQUIRE(round_trip(c, on_ws));
+
+  const auto on_udp = busy.read_all();
+  // Past the charge, the values that waited again, for a ping that has no
+  // pong, come over the WebSocket within its time
+  paused_ws_client::frame f;
+  const auto deadline = clock_type::now() + 3s;
+  while(on_ws.size() + on_udp.size() < std::size_t(values) && c.read_frame(f, deadline))
+    if(f.opcode != 0x9 && f.opcode != 0xA)
+      on_ws.push_back(busy_udp_client::number_of(f.payload));
+  INFO("over UDP: " << on_udp.size() << ", over the WebSocket: " << on_ws.size());
+  if(!texts)
+    CHECK(on_ws.empty());
+  std::vector<int> all = on_ws;
+  all.insert(all.end(), on_udp.begin(), on_udp.end());
+  std::vector<int> expected(values);
+  for(int i = 0; i < values; i++)
+    expected[i] = i;
+  CHECK(all == expected);
 }

@@ -156,8 +156,7 @@ bool queue_for_stream(
   const auto n = osc_writer::write_message(client.pending.next_slot(), addr, val);
   if(n == 0)
     return false;
-  client.pending.commit(n);
-  return true;
+  return client.pending.commit(n);
 }
 }
 
