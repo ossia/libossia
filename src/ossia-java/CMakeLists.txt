@@ -56,6 +56,8 @@ if(APPLE)
   set(JAVA_FOLDERS darwin-aarch64 darwin-x86-64)
   set(JAVA_NAME libossia.dylib)
 elseif(WIN32)
+  # Ossia.java loads "ossia", and the library is built as ossia_x64.dll
+  set(JAVA_NAME ossia.dll)
   if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     set(JAVA_FOLDERS win32-x86-64)
   else()
