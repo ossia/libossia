@@ -307,8 +307,8 @@ TEST_CASE("test_multiplex_first_listener_while_a_protocol_is_exposed", "[multipl
 {
   // The protocol being exposed has passed `a`, and is held on `b`: a first
   // listener of `a` added then reaches it
-  two_parameters f;
   std::atomic_bool destroyed{};
+  two_parameters f;
   auto p = std::make_unique<observing_protocol>(destroyed);
   auto& proto = *p;
   proto.block_on = f.b;
@@ -332,9 +332,9 @@ TEST_CASE("test_multiplex_first_listener_while_a_protocol_is_exposed", "[multipl
 
 TEST_CASE("test_multiplex_last_listener_while_a_protocol_is_exposed", "[multiplex]")
 {
+  std::atomic_bool destroyed{};
   two_parameters f;
   auto it = f.a->add_callback([](const ossia::value&) {});
-  std::atomic_bool destroyed{};
   auto p = std::make_unique<observing_protocol>(destroyed);
   auto& proto = *p;
   proto.block_on = f.b;
@@ -363,8 +363,8 @@ TEST_CASE("test_multiplex_protocol_removed_while_it_is_exposed", "[multiplex]")
   // once that is done
   for(bool by_clear : {false, true})
   {
-    two_parameters f;
     std::atomic_bool destroyed{};
+    two_parameters f;
     auto p = std::make_unique<observing_protocol>(destroyed);
     auto& proto = *p;
     proto.block_on = f.b;
@@ -412,10 +412,10 @@ TEST_CASE("test_multiplex_protocol_that_throws_when_exposed", "[multiplex]")
 {
   // A protocol whose set_device() throws, e.g. an OSCQuery server whose port
   // is taken: the protocols exposed and removed after it are still destroyed
+  std::atomic_bool destroyed{};
   two_parameters f;
   CHECK_THROWS(f.mux.expose_to(std::make_unique<throwing_protocol>()));
 
-  std::atomic_bool destroyed{};
   f.mux.expose_to(std::make_unique<observing_protocol>(destroyed));
   REQUIRE(f.mux.get_protocols().size() == 1);
   f.mux.clear();
@@ -424,9 +424,9 @@ TEST_CASE("test_multiplex_protocol_that_throws_when_exposed", "[multiplex]")
 
 TEST_CASE("test_multiplex_device_given_to_a_protocol_that_throws", "[multiplex]")
 {
+  std::atomic_bool first_destroyed{}, later_destroyed{};
   two_parameters f;
   ossia::net::multiplex_protocol mux;
-  std::atomic_bool first_destroyed{}, later_destroyed{};
   mux.expose_to(std::make_unique<observing_protocol>(first_destroyed));
   mux.expose_to(std::make_unique<throwing_protocol>());
   CHECK_THROWS(mux.set_device(f.device));

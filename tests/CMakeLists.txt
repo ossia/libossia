@@ -73,6 +73,7 @@ if(NOT WIN32)
   # The same over TCP, Unix stream, serial (a pseudo-terminal) and WebSocket
   ossia_add_test(OSCStreamReleaseUnderTrafficTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSCStreamReleaseUnderTrafficTest.cpp")
   ossia_add_test(OSC_TCP_SlipTest   "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSC_TCP_SlipTest.cpp")
+  ossia_add_test(FramedServerAcceptWriteTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/FramedServerAcceptWriteTest.cpp")
   ossia_add_test(OSC_WS_Test   "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSC_WS_Test.cpp")
   ossia_add_test(WebSocketClientTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/WebSocketClientTest.cpp")
   ossia_add_test(WebSocketClientFramesTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/WebSocketClientFramesTest.cpp")
