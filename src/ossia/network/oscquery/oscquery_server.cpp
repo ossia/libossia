@@ -435,8 +435,17 @@ void oscquery_server_protocol::stop()
 {
   // Withdraw the announcements first: clients that look the server up by name
   // stop finding it before its connections close, and a server stopped but
-  // not destroyed is no longer announced.
-  disable_zeroconf();
+  // not destroyed is no longer announced, even by set_zeroconf_servers().
+  {
+    net::zeroconf_server ws, osc;
+    {
+      std::lock_guard lock{m_zeroconfMutex};
+      m_zeroconfStopped = true;
+      m_disableZeroconf = true;
+      std::swap(ws, m_zeroconfServerWS);
+      std::swap(osc, m_zeroconfServerOSC);
+    }
+  }
 
   try
   {
@@ -729,26 +738,35 @@ catch(...)
 
 void oscquery_server_protocol::disable_zeroconf()
 {
+  net::zeroconf_server ws, osc;
+  std::lock_guard lock{m_zeroconfMutex};
   m_disableZeroconf = true;
-  m_zeroconfServerWS = {};
-  m_zeroconfServerOSC = {};
+  std::swap(ws, m_zeroconfServerWS);
+  std::swap(osc, m_zeroconfServerOSC);
 }
 
 void oscquery_server_protocol::set_zeroconf_servers(
     net::zeroconf_server oscquery_server, net::zeroconf_server osc_server)
 {
-  m_zeroconfServerWS = std::move(oscquery_server);
-  m_zeroconfServerOSC = std::move(osc_server);
+  std::lock_guard lock{m_zeroconfMutex};
+  if(m_zeroconfStopped)
+    return;
+  std::swap(m_zeroconfServerWS, oscquery_server);
+  std::swap(m_zeroconfServerOSC, osc_server);
 }
 
 void oscquery_server_protocol::update_zeroconf()
 {
-  if(m_disableZeroconf)
-    return;
+  {
+    std::lock_guard lock{m_zeroconfMutex};
+    if(m_disableZeroconf)
+      return;
+  }
 
+  net::zeroconf_server ws, osc;
   try
   {
-    m_zeroconfServerWS = net::make_zeroconf_server(
+    ws = net::make_zeroconf_server(
         get_device().get_name(), "_oscjson._tcp", "", m_wsPort, 0);
   }
   catch(const std::exception& e)
@@ -762,7 +780,7 @@ void oscquery_server_protocol::update_zeroconf()
 
   try
   {
-    m_zeroconfServerOSC = net::make_zeroconf_server(
+    osc = net::make_zeroconf_server(
         get_device().get_name(), "_osc._udp", "", m_oscPort, 0);
   }
   catch(const std::exception& e)
@@ -773,6 +791,12 @@ void oscquery_server_protocol::update_zeroconf()
   {
     logger().error("oscquery_server_protocol::update_zeroconf: error.");
   }
+
+  std::lock_guard lock{m_zeroconfMutex};
+  if(m_disableZeroconf)
+    return;
+  std::swap(m_zeroconfServerWS, ws);
+  std::swap(m_zeroconfServerOSC, osc);
 }
 
 ossia::net::server_reply oscquery_server_protocol::on_WSrequest(

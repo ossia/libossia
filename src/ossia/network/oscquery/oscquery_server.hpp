@@ -159,7 +159,11 @@ private:
   bool m_wsListens{};
 
   bool m_echo{};
+  //! The announcements are installed and withdrawn under it, and destroyed
+  //! out of it; once stopped, none is installed
+  std::mutex m_zeroconfMutex;
   bool m_disableZeroconf{};
+  bool m_zeroconfStopped{};
   std::atomic_bool m_applyAccess{};
 
   // TODO could we make an intermediate base class for oscquery_{server,mirror}

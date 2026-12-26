@@ -18,6 +18,8 @@
 
 #include <spdlog/sinks/ostream_sink.h>
 
+#include <atomic>
+#include <functional>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -41,6 +43,18 @@ bool announced(const std::string& name)
   }
   return ossia::any_of(devices, [&](const auto& d) { return d.name == name; });
 }
+
+//! Runs a context on a thread, and stops and joins it however the test leaves
+struct context_thread
+{
+  std::shared_ptr<ossia::net::network_context> ctx;
+  std::thread thread{[c = ctx] { c->run(); }};
+  ~context_thread()
+  {
+    ctx->context.stop();
+    thread.join();
+  }
+};
 
 std::string unique_name(const char* what)
 {
@@ -113,19 +127,32 @@ TEST_CASE(
       "A");
   find_or_create_node(*dev, "/foo").create_parameter(val_type::FLOAT);
 
-  std::atomic_bool polling{true};
-  std::thread poller{[&] {
-    while(polling)
+  struct poller_thread
+  {
+    std::shared_ptr<ossia::net::network_context> ctx;
+    std::atomic_bool polling{true};
+    std::thread thread{[this] {
+      while(polling)
+      {
+        ctx->context.poll();
+        ctx->context.restart();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }};
+    void join()
     {
-      ctx->context.poll();
-      ctx->context.restart();
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      polling = false;
+      if(thread.joinable())
+        thread.join();
     }
-  }};
-  auto c = std::make_unique<ossia_test::raw_ws_client>(5722);
-  REQUIRE(c->connected());
-  polling = false;
-  poller.join();
+    ~poller_thread() { join(); }
+  };
+  auto c = std::unique_ptr<ossia_test::raw_ws_client>{};
+  {
+    poller_thread poller{ctx};
+    c = std::make_unique<ossia_test::raw_ws_client>(5722);
+    REQUIRE(c->connected());
+  }
 
   dev.reset();
   c.reset();
@@ -146,7 +173,7 @@ TEST_CASE(
   auto ctx = std::make_shared<ossia::net::network_context>();
   auto proto = new ossia::oscquery_asio::oscquery_server_protocol{ctx, 1723, 5723};
   generic_device dev{std::unique_ptr<protocol_base>(proto), "A"};
-  std::thread t{[ctx] { ctx->run(); }};
+  context_thread t{ctx};
   {
     ossia_test::raw_ws_client c{5723};
     REQUIRE(c.connected());
@@ -154,8 +181,6 @@ TEST_CASE(
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  ctx->context.stop();
-  t.join();
 }
 
 namespace
@@ -241,10 +266,8 @@ TEST_CASE(
         std::make_unique<ossia::oscquery_asio::oscquery_server_protocol>(
             ctx, 1725, 5725),
         "A"};
-    std::thread t{[ctx] { ctx->run(); }};
+    context_thread t{ctx};
     clients_that_leave(5725);
-    ctx->context.stop();
-    t.join();
   });
   INFO(log);
   REQUIRE(log.find("on_connectionOpen") == std::string::npos);
@@ -285,8 +308,12 @@ struct closing_server
   ~closing_server()
   {
     done = true;
+    // A blocking accept() does not return when its acceptor is closed from
+    // another thread: a connection wakes it
+    boost::asio::io_context io;
+    boost::asio::ip::tcp::socket wake{io};
     boost::system::error_code ec;
-    acceptor.close(ec);
+    wake.connect(acceptor.local_endpoint(), ec);
     thread.join();
   }
   int port() const { return acceptor.local_endpoint().port(); }
@@ -344,10 +371,38 @@ TEST_CASE(
   boost::asio::write(sock, boost::asio::buffer(handshake), ec);
   std::string answer;
   char buf[512];
-  while(!ec)
-  {
-    auto n = sock.read_some(boost::asio::buffer(buf), ec);
-    answer.append(buf, n);
-  }
+  bool ended = false;
+  std::function<void()> next = [&] {
+    sock.async_read_some(
+        boost::asio::buffer(buf), [&](boost::system::error_code e, std::size_t n) {
+      answer.append(buf, n);
+      if(e)
+        ended = true;
+      else
+        next();
+    });
+  };
+  next();
+  io.run_for(std::chrono::seconds(5));
+  CHECK(ended);
   CHECK(answer.find(" 101 ") == std::string::npos);
+}
+
+TEST_CASE(
+    "test_oscquery_asio_stopped_from_two_threads",
+    "test_oscquery_asio_stopped_from_two_threads")
+{
+  // The host and a value callback can both stop it: the announcements are
+  // withdrawn once, under a lock
+  for(int i = 0; i < 20; i++)
+  {
+    auto ctx = std::make_shared<ossia::net::network_context>();
+    auto proto = new ossia::oscquery_asio::oscquery_server_protocol{ctx, 0, 0};
+    generic_device dev{std::unique_ptr<protocol_base>(proto), "A"};
+    context_thread t{ctx};
+    std::thread a{[&] { proto->stop(); }};
+    std::thread b{[&] { proto->stop(); }};
+    a.join();
+    b.join();
+  }
 }
