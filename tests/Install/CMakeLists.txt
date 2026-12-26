@@ -23,6 +23,7 @@ file(GLOB _headers RELATIVE "${_inc}"
   "${_inc}/ossia/network/common/websocket_log_sink.hpp"
   "${_inc}/ossia/detail/base64.hpp"
 )
+list(FILTER _headers EXCLUDE REGEX "websocket_client_emscripten|/socketio/")
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   list(FILTER _headers EXCLUDE REGEX "can_socket")
 endif()
