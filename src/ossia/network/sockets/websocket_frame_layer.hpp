@@ -6,6 +6,7 @@
 #include <boost/beast/core/error.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -42,6 +43,12 @@ public:
 
   //! Bytes read from the socket since construction, frames of any kind
   uint64_t bytes_received() const noexcept { return m_bytes_received; }
+
+  //! When bytes were last read from the socket; the epoch before any
+  std::chrono::steady_clock::time_point last_received() const noexcept
+  {
+    return m_last_received;
+  }
 
   template <typename MutableBufferSequence, typename ReadHandler>
   auto async_read_some(const MutableBufferSequence& buffers, ReadHandler&& handler)
@@ -234,6 +241,8 @@ private:
       {
         m_layer.m_buffer.commit(n);
         m_layer.m_bytes_received += n;
+        if(n > 0)
+          m_layer.m_last_received = std::chrono::steady_clock::now();
         if(ec)
           return this->complete_now(ec, std::size_t{0});
         if(m_layer.readable() == 0)
@@ -274,6 +283,7 @@ private:
   boost::beast::flat_buffer m_buffer;
   uint64_t m_frame_left{};
   uint64_t m_bytes_received{};
+  std::chrono::steady_clock::time_point m_last_received{};
   int m_headers_end{};
   int m_inline_depth{};
   bool m_frames{};

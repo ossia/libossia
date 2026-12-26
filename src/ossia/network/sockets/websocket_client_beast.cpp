@@ -137,7 +137,6 @@ struct websocket_client_beast::session : std::enable_shared_from_this<session>
     std::uint64_t epoch{};
     std::chrono::steady_clock::time_point last_received{}, next_ping{};
     std::chrono::milliseconds ping_interval{}, idle_timeout{};
-    uint64_t bytes_seen{};
     bool ping_in_flight{};
     bool writing{};
     bool close_sent{};
@@ -452,17 +451,18 @@ private:
     auto ping = ms{ping_interval_ms.load()};
     if(ping.count() <= 0 || ping >= idle)
     {
+      const auto used = std::max(idle / 2, min_ping_interval);
       ossia::logger().warn(
           "WebSocket: a ping interval of {} ms does not fit an idle timeout of {} ms, "
           "{} ms is used",
-          ping.count(), idle.count(), (idle / 2).count());
-      ping = idle / 2;
+          ping.count(), idle.count(), used.count());
+      ping = used;
     }
+    ping = std::max(ping, min_ping_interval);
     const auto now = std::chrono::steady_clock::now();
     a->ping_interval = ping;
     a->idle_timeout = idle;
-    a->bytes_seen = a->ws.next_layer().bytes_received();
-    a->last_received = now;
+    a->last_received = std::max(now, a->ws.next_layer().last_received());
     a->next_ping = now + ping;
     arm_keepalive(a);
   }
@@ -487,11 +487,7 @@ private:
       return;
 
     const auto now = std::chrono::steady_clock::now();
-    if(const auto bytes = a->ws.next_layer().bytes_received(); bytes != a->bytes_seen)
-    {
-      a->bytes_seen = bytes;
-      a->last_received = now;
-    }
+    a->last_received = std::max(a->last_received, a->ws.next_layer().last_received());
 
     if(now - a->last_received >= a->idle_timeout)
     {
