@@ -16,8 +16,15 @@ namespace ossia::oscquery
 class stream_queue
 {
 public:
-  static constexpr std::size_t slot_count = 256;
+  static constexpr std::size_t slot_count = 128;
   static constexpr std::size_t slot_size = 1024;
+  //! The default receive buffer of Linux, and what it is charged for a
+  //! datagram: measured, 964 bytes for a small one, 2304 for 900 to 1024 bytes
+  static constexpr std::size_t receive_buffer = 212992;
+  static constexpr std::size_t charge(std::size_t n) noexcept
+  {
+    return n <= 128 ? 1024 : 2304;
+  }
 
   stream_queue() = default;
   stream_queue(const stream_queue&) = delete;
@@ -36,6 +43,7 @@ public:
     m_sizes.assign(slot_count, 0);
     m_head = 0;
     m_count = 0;
+    m_charge = 0;
   }
 
   //! Network thread; what is held is dropped
@@ -48,6 +56,7 @@ public:
     m_sizes.clear();
     m_head = 0;
     m_count = 0;
+    m_charge = 0;
   }
 
   bool prepared() const noexcept { return !m_slots.empty(); }
@@ -63,10 +72,15 @@ public:
     return {s.data(), s.size()};
   }
 
-  void commit(std::size_t n) noexcept
+  //! False if the packets held would no longer fit a receive buffer
+  [[nodiscard]] bool commit(std::size_t n) noexcept
   {
+    if(m_charge + charge(n) > receive_buffer)
+      return false;
     m_sizes[index(m_count)] = n;
     m_count++;
+    m_charge += charge(n);
+    return true;
   }
 
   bool push(const char* data, std::size_t n) noexcept
@@ -75,8 +89,7 @@ public:
     if(slot.size() < n)
       return false;
     std::memcpy(slot.data(), data, n);
-    commit(n);
-    return true;
+    return commit(n);
   }
 
   //! Hands each packet, oldest first, to f(const char*, std::size_t), then
@@ -91,6 +104,7 @@ public:
     }
     m_head = 0;
     m_count = 0;
+    m_charge = 0;
   }
 
 private:
@@ -103,6 +117,7 @@ private:
   std::vector<std::size_t> m_sizes;
   std::size_t m_head{};
   std::size_t m_count{};
+  std::size_t m_charge{};
 };
 
 //! A writer of the OSC value visitors that puts what they write in a queue
