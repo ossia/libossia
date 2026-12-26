@@ -437,6 +437,18 @@ void oscquery_server_protocol_base::set_device(net::device_base& dev)
 
 void oscquery_server_protocol_base::stop()
 {
+  // Withdraw the announcement first: clients that look the server up by name
+  // stop finding it before its connections close, and a server stopped but
+  // not destroyed is no longer announced.
+  {
+    net::zeroconf_server withdrawn;
+    {
+      std::lock_guard lock{m_zeroconfMutex};
+      m_stopped = true;
+      withdrawn = std::move(m_zeroconfServerWS);
+    }
+  }
+
   try
   {
     if(ossia::net::running_value_callbacks())
@@ -743,10 +755,16 @@ catch(...)
 
 void oscquery_server_protocol_base::update_zeroconf()
 {
+  if(m_stopped)
+    return;
+
   try
   {
-    m_zeroconfServerWS = net::make_zeroconf_server(
+    auto announced = net::make_zeroconf_server(
         get_device().get_name(), "_oscjson._tcp", "", m_wsPort, 0);
+    std::lock_guard lock{m_zeroconfMutex};
+    if(!m_stopped)
+      std::swap(m_zeroconfServerWS, announced);
   }
   catch(const std::exception& e)
   {
@@ -812,7 +830,7 @@ oscquery_server_protocol::oscquery_server_protocol(
 
 void oscquery_server_protocol::set_device(ossia::net::device_base& dev)
 {
-  if(!m_oscOpen && !m_oscStopped)
+  if(!m_oscOpen && !m_stopped)
   {
     m_oscServer->open();
     m_oscOpen = true;
@@ -825,7 +843,7 @@ void oscquery_server_protocol::set_device(ossia::net::device_base& dev)
 
   oscquery_server_protocol_base::set_device(dev);
 
-  if(!m_oscReceiving && !m_oscStopped)
+  if(!m_oscReceiving && !m_stopped)
   {
     m_oscServer->receive(
         [this](const char* data, std::size_t sz) { process_raw_osc_data(data, sz); });
@@ -837,11 +855,17 @@ void oscquery_server_protocol::set_device(ossia::net::device_base& dev)
 
 void oscquery_server_protocol::update_zeroconf()
 {
+  if(m_stopped)
+    return;
+
   try
   {
     int port = ossia::get<ossia::net::udp_server_configuration>(m_oscConf[0]).port;
-    m_zeroconfServerOSC
+    auto announced
         = net::make_zeroconf_server(get_device().get_name(), "_osc._udp", "", port, 0);
+    std::lock_guard lock{m_zeroconfMutex};
+    if(!m_stopped)
+      std::swap(m_zeroconfServerOSC, announced);
   }
   catch(const std::exception& e)
   {
@@ -855,11 +879,18 @@ void oscquery_server_protocol::update_zeroconf()
 
 void oscquery_server_protocol::stop()
 {
+  {
+    net::zeroconf_server withdrawn;
+    {
+      std::lock_guard lock{m_zeroconfMutex};
+      m_stopped = true;
+      withdrawn = std::move(m_zeroconfServerOSC);
+    }
+  }
   if(ossia::net::running_value_callbacks())
     m_oscServer->close_without_waiting();
   else
     m_oscServer->close();
-  m_oscStopped = true;
   oscquery_server_protocol_base::stop();
 }
 

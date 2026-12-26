@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <mutex>
 namespace osc
 {
 template <typename T>
@@ -163,6 +164,9 @@ protected:
 
   std::unique_ptr<ossia::net::websocket_server_interface> m_websocketServer;
 
+  //! The announcements are installed and withdrawn under it, and destroyed
+  //! out of it
+  std::mutex m_zeroconfMutex;
   net::zeroconf_server m_zeroconfServerWS;
 
   // What we expose over OSC
@@ -183,6 +187,7 @@ protected:
   // The local ports
   uint16_t m_wsPort{};
   bool m_wsListens{};
+  std::atomic_bool m_stopped{};
 
   // Will only send changes through WS
   std::atomic_bool m_forceWS{};
@@ -210,7 +215,6 @@ private:
   std::shared_ptr<osc_receiver_impl> m_oscServer;
   bool m_oscOpen{};
   bool m_oscReceiving{};
-  bool m_oscStopped{};
 
   net::zeroconf_server m_zeroconfServerOSC;
 };
