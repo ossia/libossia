@@ -358,7 +358,9 @@ public:
     {
       jack_client_t* client = *m_client;
       activated = false;
-      jack_deactivate(client);
+      // Deactivated: JACK calls process no more
+      if(jack_deactivate(client) == 0)
+        stop_received = true;
       for(auto port : this->input_ports)
         jack_port_unregister(client, port);
       for(auto port : this->output_ports)

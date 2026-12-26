@@ -127,6 +127,8 @@ public:
     m_active = false;
     if(m_runThread.joinable())
       m_runThread.join();
+    // The thread is gone: no tick sees the stop if it was held past sync()
+    stop_received = true;
   }
 
   ~dummy_engine() override { stop(); }

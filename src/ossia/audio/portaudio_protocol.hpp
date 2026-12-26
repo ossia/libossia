@@ -166,8 +166,11 @@ public:
     {
       if(auto ec = Pa_AbortStream(stream); ec != paNoError)
         ossia::logger().warn("PortAudio: stopping the stream: {}", Pa_GetErrorText(ec));
+      // Closed: no callback after this
       if(auto ec = Pa_CloseStream(stream); ec != paNoError)
         ossia::logger().warn("PortAudio: closing the stream: {}", Pa_GetErrorText(ec));
+      else
+        stop_received = true;
     }
   }
 
