@@ -10,6 +10,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <limits>
 #include <memory>
@@ -40,6 +41,8 @@ public:
     for(std::size_t c = 0; c < m_levels.size(); c++)
       o.channel(c).assign(frames, m_levels[c]);
   }
+
+  void set_levels(std::vector<double> levels) { m_levels = std::move(levels); }
 
   ossia::audio_outlet audio_out;
 
@@ -157,6 +160,158 @@ TEST_CASE("An automated gain that is not finite is ignored", "[dataflow][interva
     c.interval->audio_out.gain_inlet.data.write_value(bad, 0);
     check_levels(c.tick(), {0.25, 0.25});
   }
+}
+
+TEST_CASE(
+    "A gain that is not finite leaves the last one that was",
+    "[dataflow][interval][gain]")
+{
+  const auto bad = GENERATE(
+      std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity());
+  Chain c{{1.}};
+  auto& out = c.interval->audio_out;
+
+  // In the same buffer as a valid one
+  out.gain_inlet.data.write_value(0.25f, 0);
+  out.gain_inlet.data.write_value(bad, 0);
+  check_levels(c.tick(), {0.25});
+
+  // Written to the port directly
+  out.gain = bad;
+  check_levels(c.tick(), {0.25});
+  CHECK(out.gain == 0.25);
+}
+
+TEST_CASE("An automated gain applies from its frame on", "[dataflow][interval][gain]")
+{
+  Chain c{{1., 1.}};
+  c.tick();
+  auto& gain = c.interval->audio_out.gain_inlet.data;
+
+  SECTION("a mute at the end")
+  {
+    gain.write_value(0.f, 12);
+    const auto out = c.tick();
+    for(int i = 0; i < 12; i++)
+      CHECK(out[1][i] == 1.);
+    CHECK(out[1][12] == Catch::Approx(0.75));
+    CHECK(out[1][frames - 1] == Catch::Approx(0.));
+    check_levels(c.tick(), {0., 0.});
+  }
+
+  SECTION("a mute and its end")
+  {
+    gain.write_value(0.f, 4);
+    gain.write_value(0.f, 6);
+    gain.write_value(1.f, 12);
+    const auto out = c.tick();
+    CHECK(out[0][3] == 1.);
+    CHECK(out[0][4] == Catch::Approx(0.5));
+    for(int i = 5; i < 12; i++)
+      CHECK(out[0][i] == Catch::Approx(0.));
+    CHECK(out[0][12] == Catch::Approx(0.25));
+    CHECK(out[0][frames - 1] == Catch::Approx(1.));
+  }
+
+  SECTION("the messages of a cable after those of another one")
+  {
+    gain.write_value(1.f, 12);
+    gain.write_value(0.f, 4);
+    const auto out = c.tick();
+    CHECK(out[0][3] == 1.);
+    CHECK(out[0][11] == Catch::Approx(0.));
+    CHECK(out[0][frames - 1] == Catch::Approx(1.));
+    check_levels(c.tick(), {1., 1.});
+  }
+
+  SECTION("the last of those of the same frame")
+  {
+    gain.write_value(0.25f, 4);
+    gain.write_value(1.f, 0);
+    gain.write_value(0.5f, 4);
+    c.tick();
+    check_levels(c.tick(), {0.5, 0.5});
+  }
+
+  SECTION("past what was played")
+  {
+    gain.write_value(0.f, frames + 3);
+    check_levels(c.tick(), {1., 1.});
+    const auto out = c.tick();
+    CHECK(out[0][0] == Catch::Approx(1. - 1. / frames));
+    CHECK(out[0][frames - 1] == Catch::Approx(0.));
+    check_levels(c.tick(), {0., 0.});
+  }
+}
+
+TEST_CASE("Many gain messages from several cables", "[dataflow][interval][gain]")
+{
+  static constexpr int count = 1024;
+  ossia::audio_outlet out;
+  out.data.set_channels(1);
+  const auto tick = [&] {
+    out.data.channel(0).assign(count, 1.);
+    out.post_process();
+  };
+  tick();
+
+  for(int cable = 0; cable < 4; cable++)
+    for(int i = 0; i < count; i++)
+      out.gain_inlet.data.write_value(cable == 3 ? float(i) / count : 0.f, i);
+  tick();
+  for(int i = 1; i < count; i++)
+    REQUIRE(out.data.channel(0)[i] == Catch::Approx(double(i) / count));
+}
+
+TEST_CASE(
+    "A mute that comes while a sound gives no frames is not heard later",
+    "[dataflow][interval][gain]")
+{
+  ossia::audio_outlet out;
+  const auto tick = [&](std::size_t n) {
+    out.data.set_channels(2);
+    for(auto& chan : out.data.get())
+      chan.assign(n, 1.);
+    out.post_process();
+  };
+  tick(frames);
+  out.gain_inlet.data.write_value(0.f, 0);
+  tick(0);
+  out.gain_inlet.data.clear();
+  tick(frames);
+  for(const auto& chan : out.data.get())
+    for(double s : chan)
+      CHECK(s == 0.);
+}
+
+TEST_CASE("An automated gain ramps on a channel that appears", "[dataflow][interval][gain]")
+{
+  Chain c{{1.}};
+  if(GENERATE(false, true))
+    c.tick();
+  c.source->set_levels({1., 1.});
+  c.interval->audio_out.gain_inlet.data.write_value(0.f, 12);
+  const auto out = c.tick();
+  REQUIRE(out.size() == 2);
+  for(const auto& chan : out)
+  {
+    CHECK(chan[11] == 1.);
+    CHECK(chan[12] == Catch::Approx(0.75));
+    CHECK(chan[frames - 1] == Catch::Approx(0.));
+  }
+}
+
+TEST_CASE("A channel that appears has its gain at once", "[dataflow][interval][gain]")
+{
+  Chain c{{1.}};
+  c.tick();
+  c.source->set_levels({1., 1.});
+  c.interval->audio_out.gain = 0.;
+  const auto out = c.tick();
+  REQUIRE(out.size() == 2);
+  CHECK(out[0][0] > 0.5);
+  for(double s : out[1])
+    CHECK(s == 0.);
 }
 
 TEST_CASE("A unity interval passes its input through", "[dataflow][interval][gain]")
