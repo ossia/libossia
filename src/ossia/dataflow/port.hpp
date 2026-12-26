@@ -321,8 +321,17 @@ private:
     this->child_inlets.resize(2);
     this->child_inlets[0] = &gain_inlet;
     this->child_inlets[1] = &pan_inlet;
+    m_gain_messages.reserve(64);
   }
 
+  struct gain_message
+  {
+    int64_t at{};
+    uint32_t order{};
+    float gain{};
+  };
+  // Those of the tick, by time.
+  std::vector<gain_message> m_gain_messages;
   ossia::double_vector m_pan;
   // What post_process last applied, when the weights changed since.
   ossia::double_vector m_applied_pan;
