@@ -5,6 +5,7 @@
 #include <ossia/network/generic/generic_device.hpp>
 #include <ossia/network/generic/generic_parameter.hpp>
 #include <ossia/network/oscquery/oscquery_mirror.hpp>
+#include <ossia/network/oscquery/oscquery_server.hpp>
 #include <ossia/network/sockets/websocket_client_interface.hpp>
 #include <ossia/protocols/oscquery/oscquery_client_asio.hpp>
 #include <ossia/protocols/oscquery/oscquery_mirror_asio.hpp>
@@ -686,14 +687,17 @@ namespace
 //! the test reads, or "/" with namespace_body if there is one
 struct host_info_stub
 {
-  explicit host_info_stub(std::string ns = {})
+  //! osc_ip: the address it announces, where its UDP socket is bound
+  explicit host_info_stub(std::string ns = {}, std::string osc_ip = "127.0.0.1")
       : namespace_body{std::move(ns)}
   {
     namespace asio = boost::asio;
-    sink.open(asio::ip::udp::v4());
-    sink.bind({asio::ip::address_v4::loopback(), 0});
+    const auto address = asio::ip::make_address(osc_ip);
+    sink.open(address.is_v6() ? asio::ip::udp::v6() : asio::ip::udp::v4());
+    sink.bind({address, 0});
     sink.non_blocking(true);
-    body = R"_({"NAME":"stub","OSC_IP":"127.0.0.1","OSC_TRANSPORT":"UDP","OSC_PORT":)_"
+    body = R"_({"NAME":"stub","OSC_IP":")_" + osc_ip
+           + R"_(","OSC_TRANSPORT":"UDP","OSC_PORT":)_"
            + std::to_string(sink.local_endpoint().port()) + R"_(,"EXTENSIONS":{}})_";
     asio::co_spawn(ioc, accept_loop(), asio::detached);
     thread = std::thread{[this] { ioc.run(); }};
@@ -1115,4 +1119,75 @@ TEST_CASE(
       return std::find(seen.begin(), seen.end(), v) != seen.end();
     }));
   }
+}
+
+namespace
+{
+bool has_ipv6_loopback()
+{
+  boost::asio::io_context io;
+  boost::system::error_code ec;
+  boost::asio::ip::tcp::socket s{io};
+  s.open(boost::asio::ip::tcp::v6(), ec);
+  if(ec)
+    return false;
+  s.bind({boost::asio::ip::address_v6::loopback(), 0}, ec);
+  return !ec;
+}
+}
+
+TEST_CASE("asio mirror: over the IPv6 loopback it reaches the legacy server over UDP", "[oscquery][mirror]")
+{
+  // The legacy server receives OSC on IPv4 only: asked over ::1, its
+  // HOST_INFO says 127.0.0.1, where the mirror sends its values
+  if(!has_ipv6_loopback())
+    SKIP("no IPv6 loopback");
+  auto legacy = std::make_unique<ossia::oscquery::oscquery_server_protocol>(0, 0);
+  legacy->disable_zeroconf();
+  auto& legacy_proto = *legacy;
+  generic_device server{std::move(legacy), "legacy"};
+  auto server_param
+      = create_node(server.get_root_node(), "/f").create_parameter(ossia::val_type::FLOAT);
+  REQUIRE(legacy_proto.get_ws_port() > 0);
+
+  auto ctx = std::make_shared<network_context>();
+  auto proto = std::make_unique<mirror_protocol>(
+      ctx, "ws://[::1]:" + std::to_string(legacy_proto.get_ws_port()));
+  auto& p = *proto;
+  generic_device dev{std::move(proto), "mirror"};
+  REQUIRE(p.update(dev.get_root_node()));
+  REQUIRE(pump_until(ctx->context, [&] { return p.osc_connected(); }));
+  CHECK(p.get_host_info().osc_ip == std::optional<std::string>{"127.0.0.1"});
+
+  auto param = find_node(dev.get_root_node(), "/f")->get_parameter();
+  REQUIRE(param);
+  const auto deadline = std::chrono::steady_clock::now() + 3s;
+  bool received = false;
+  while(!received && std::chrono::steady_clock::now() < deadline)
+  {
+    param->push_value(0.75f);
+    pump_for(ctx->context, 20ms);
+    received = server_param->value() == ossia::value{0.75f};
+  }
+  CHECK(received);
+}
+
+TEST_CASE("asio mirror: a server that announces an IPv6 address gets its OSC there", "[oscquery][mirror]")
+{
+  if(!has_ipv6_loopback())
+    SKIP("no IPv6 loopback");
+  host_info_stub stub{{}, "::1"};
+  auto ctx = std::make_shared<network_context>();
+  beast_test::context_runner runner{ctx};
+  auto proto = std::make_unique<mirror_protocol>(ctx, url(stub.port(), "http"));
+  auto& p = *proto;
+  generic_device dev{std::move(proto), "mirror"};
+  REQUIRE(beast_test::wait_until([&] { return p.osc_connected(); }));
+
+  auto& node = ossia::net::create_node(dev.get_root_node(), "/f");
+  auto param = node.create_parameter(ossia::val_type::FLOAT);
+  CHECK(beast_test::wait_until([&] {
+    param->push_value(0.5f);
+    return stub.drain() > 0;
+  }));
 }
