@@ -318,12 +318,31 @@ void audio_outlet::post_process()
       return std::pair{m.at, m.order};
     });
 
+  std::size_t frames = 0;
+  for(const auto& chan : data)
+    frames = std::max(frames, chan.size());
+
+  if(upmix != upmix_mode::none)
+  {
+    const std::size_t in = data.channels();
+    const std::size_t out = upmix_channels;
+    if(in > 0 && in < out)
+    {
+      data.set_channels(out);
+      for(std::size_t c = in; c < out; c++)
+      {
+        auto& chan = data.channel(c);
+        if(upmix == upmix_mode::repeat)
+          chan.assign(data.channel(c % in).begin(), data.channel(c % in).end());
+        else
+          chan.clear();
+        chan.resize(frames);
+      }
+    }
+  }
+
   // TODO pan inlet
   const std::size_t C = data.channels();
-  std::size_t frames = 0;
-  for(std::size_t c = 0; c < C; c++)
-    frames = std::max(frames, data.channel(c).size());
-
   if(frames == 0)
   {
     if(!messages.empty())

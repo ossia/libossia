@@ -3,12 +3,15 @@
 
 #include <ossia/detail/config.hpp>
 
+#include <ossia/audio/audio_parameter.hpp>
+#include <ossia/audio/audio_protocol.hpp>
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/graph/graph.hpp>
 #include <ossia/dataflow/graph_edge_helpers.hpp>
 #include <ossia/dataflow/bench_state.hpp>
 #include <ossia/dataflow/nodes/forward_node.hpp>
 #include <ossia/dataflow/telemetry.hpp>
+#include <ossia/network/generic/generic_device.hpp>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -25,6 +28,8 @@ class constant_source final : public ossia::nonowning_graph_node
 {
 public:
   bool silent{};
+  //! Per channel, a frame and its level: instead of the constants.
+  std::vector<std::pair<int, double>> impulse;
 
   explicit constant_source(std::vector<double> levels)
       : m_levels{std::move(levels)}
@@ -39,6 +44,16 @@ public:
     auto& o = *audio_out;
     if(silent)
       return;
+    if(!impulse.empty())
+    {
+      o.set_channels(impulse.size());
+      for(std::size_t c = 0; c < impulse.size(); c++)
+      {
+        o.channel(c).assign(frames, 0.);
+        o.channel(c)[impulse[c].first] = impulse[c].second;
+      }
+      return;
+    }
     o.set_channels(m_levels.size());
     for(std::size_t c = 0; c < m_levels.size(); c++)
       o.channel(c).assign(frames, m_levels[c]);
@@ -64,13 +79,18 @@ struct Chain
   std::shared_ptr<ossia::nodes::forward_node> parent
       = std::make_shared<ossia::nodes::forward_node>();
 
-  explicit Chain(std::vector<double> levels, const ossia::graph_setup_options& opt = {})
+  explicit Chain(
+      std::vector<double> levels, const ossia::graph_setup_options& opt = {},
+      bool add_nodes = true)
       : g{ossia::make_graph(opt)}
       , source{std::make_shared<constant_source>(std::move(levels))}
   {
-    g->add_node(source);
-    g->add_node(interval);
-    g->add_node(parent);
+    if(add_nodes)
+    {
+      g->add_node(source);
+      g->add_node(interval);
+      g->add_node(parent);
+    }
     g->connect(ossia::make_glutton_edge(*g, 0, 0, source, interval));
     g->connect(ossia::make_glutton_edge(*g, 0, 0, interval, parent));
   }
@@ -409,6 +429,18 @@ TEST_CASE("A pan change ramps on every channel", "[dataflow][interval][pan]")
   check_levels(c.tick(), expected);
 }
 
+TEST_CASE(
+    "A channel that appears has its pan weight at once", "[dataflow][interval][pan]")
+{
+  Chain c{{1.}};
+  c.interval->audio_out.set_pan({1., 0.});
+  c.tick();
+
+  c.interval->audio_out.upmix = ossia::audio_outlet::upmix_mode::repeat;
+  c.interval->audio_out.upmix_channels = 2;
+  check_levels(c.tick(), {1., 0.});
+}
+
 TEST_CASE("Channels past the pan weights keep unity", "[dataflow][interval][pan]")
 {
   Chain c{{1., 1., 1., 1.}};
@@ -454,4 +486,197 @@ TEST_CASE("A benchmarked graph times the nodes that have a tap", "[dataflow][ben
   c.source->set_levels({0.5});
   check_levels(c.tick(), {0.5});
   CHECK(tap->pending.runs == 1);
+}
+
+TEST_CASE("A mono interval repeated to stereo can be panned", "[dataflow][interval][upmix]")
+{
+  Chain c{{1.}};
+  c.interval->audio_out.upmix = ossia::audio_outlet::upmix_mode::repeat;
+  c.interval->audio_out.upmix_channels = 2;
+  c.interval->audio_out.set_pan({1., 0.25});
+  check_levels(c.tick(), {1., 0.25});
+}
+
+TEST_CASE("Repeating wraps the channels around", "[dataflow][interval][upmix]")
+{
+  Chain c{{0.1, 0.2}};
+  c.interval->audio_out.upmix = ossia::audio_outlet::upmix_mode::repeat;
+  c.interval->audio_out.upmix_channels = 5;
+  check_levels(c.tick(), {0.1, 0.2, 0.1, 0.2, 0.1});
+}
+
+TEST_CASE("Padding adds silent channels", "[dataflow][interval][upmix]")
+{
+  Chain c{{0.5}};
+  c.interval->audio_out.upmix = ossia::audio_outlet::upmix_mode::pad;
+  c.interval->audio_out.upmix_channels = 3;
+  check_levels(c.tick(), {0.5, 0., 0.});
+}
+
+TEST_CASE("A signal already wide enough is left as it is", "[dataflow][interval][upmix]")
+{
+  Chain c{{0.1, 0.2, 0.3}};
+  c.interval->audio_out.upmix = ossia::audio_outlet::upmix_mode::repeat;
+  c.interval->audio_out.upmix_channels = 2;
+  check_levels(c.tick(), {0.1, 0.2, 0.3});
+
+  Chain silent{{}};
+  silent.interval->audio_out.upmix = ossia::audio_outlet::upmix_mode::repeat;
+  silent.interval->audio_out.upmix_channels = 2;
+  CHECK(silent.tick().empty());
+}
+
+TEST_CASE("Two mono sources are repeated from the first buffer on", "[dataflow][interval][upmix]")
+{
+  // What a node is prepared for before it plays.
+  CHECK(ossia::audio_inlet{}.data.channels() == 2);
+  // A cable brings its nodes in the graph too.
+  const bool add_nodes = GENERATE(false, true);
+  Chain c{{0.25}, {}, add_nodes};
+  auto other = std::make_shared<constant_source>(std::vector<double>{0.25});
+  if(add_nodes)
+    c.g->add_node(other);
+  c.g->connect(ossia::make_glutton_edge(*c.g, 0, 0, other, c.interval));
+  c.interval->audio_out.upmix = ossia::audio_outlet::upmix_mode::repeat;
+  c.interval->audio_out.upmix_channels = 2;
+  c.interval->audio_out.set_pan({0., 1.});
+  for(int i = 0; i < 2; i++)
+  {
+    other->request(
+        ossia::simple_token_request{ossia::time_value{0}, ossia::time_value{frames}});
+    check_levels(c.tick(), {0., 0.5});
+  }
+}
+
+TEST_CASE("Channels are padded over the longest one", "[dataflow][interval][upmix]")
+{
+  ossia::audio_outlet out;
+  out.upmix = ossia::audio_outlet::upmix_mode::pad;
+  out.upmix_channels = 4;
+  // A sound that starts on the second channel
+  out.data.set_channels(2);
+  out.data.channel(0).clear();
+  out.data.channel(1).assign(frames, 0.5);
+  out.post_process();
+  REQUIRE(out.data.channels() == 4);
+  for(int c : {2, 3})
+  {
+    CHECK(out.data.channel(c).size() == std::size_t(frames));
+    for(double s : out.data.channel(c))
+      CHECK(s == 0.);
+  }
+}
+
+TEST_CASE("Repeating a channel without samples gives silence", "[dataflow][interval][upmix]")
+{
+  ossia::audio_outlet out;
+  out.upmix = ossia::audio_outlet::upmix_mode::repeat;
+  out.upmix_channels = 4;
+  out.data.set_channels(2);
+  out.data.channel(0).clear();
+  out.data.channel(1).assign(frames, 0.5);
+  out.post_process();
+  REQUIRE(out.data.channels() == 4);
+  for(int c : {2, 3})
+  {
+    REQUIRE(out.data.channel(c).size() == std::size_t(frames));
+    for(double s : out.data.channel(c))
+      CHECK(s == (c == 2 ? 0. : 0.5));
+  }
+}
+
+TEST_CASE("New ports have the channels of the cables from the first buffer on", "[dataflow][upmix]")
+{
+  struct ported final : ossia::nonowning_graph_node
+  {
+    std::string label() const noexcept override { return "ported"; }
+    std::size_t channels{};
+    void run(const ossia::token_request&, ossia::exec_state_facade) noexcept override
+    {
+      channels = m_inlets[0]->target<ossia::audio_port>()->channels();
+    }
+    ~ported() override
+    {
+      for(auto in : m_inlets)
+        delete in;
+      m_inlets.clear();
+    }
+  };
+  std::shared_ptr<ossia::graph_interface> g
+      = ossia::make_graph(ossia::graph_setup_options{});
+  ossia::execution_state e;
+  auto source = std::make_shared<constant_source>(std::vector<double>{1.});
+  auto node = std::make_shared<ported>();
+  node->root_inputs().push_back(new ossia::audio_inlet);
+  g->add_node(source);
+  g->add_node(node);
+  g->connect(ossia::make_glutton_edge(*g, 0, 0, source, node));
+  const auto tick = [&] {
+    const ossia::simple_token_request tk{
+        ossia::time_value{0}, ossia::time_value{frames}};
+    source->request(tk);
+    node->request(tk);
+    e.bufferSize = frames;
+    e.begin_tick();
+    g->state(e);
+    e.commit();
+    return node->channels;
+  };
+  CHECK(tick() == 1);
+  ossia::recabler{node, g, {new ossia::audio_inlet}, {}}();
+  CHECK(tick() == 1);
+  CHECK(tick() == 1);
+}
+
+TEST_CASE("An address carries the channels that are written to it", "[dataflow][upmix]")
+{
+  ossia::audio_protocol* proto{};
+  ossia::net::generic_device dev{
+      [&] {
+    auto p = std::make_unique<ossia::audio_protocol>();
+    proto = p.get();
+    return p;
+  }(),
+      "audio"};
+  proto->setup_tree(0, 2);
+  ossia::execution_state st;
+  st.set_policy({.commit = ossia::tick_setup_options::Merged});
+  st.register_device(&dev);
+  st.apply_device_changes();
+
+  auto& address = *proto->main_audio_out;
+  ossia::audio_port mono;
+  mono.set_channels(1);
+  mono.channel(0).assign(frames, 1.);
+  for(int i = 0; i < 2; i++)
+  {
+    ossia::audio_inlet in{address};
+    in.data.set_channels(0);
+    st.begin_tick();
+    st.insert(address, mono);
+    st.find_and_copy(address, in);
+    CHECK(in.data.channels() == 1);
+    st.commit();
+  }
+}
+
+TEST_CASE("Repeated channels keep the place of each sample", "[dataflow][interval][upmix]")
+{
+  Chain c{{0.}};
+  c.source->impulse = {{5, 0.5}, {9, -1.}};
+  auto& out = c.interval->audio_out;
+  out.upmix = ossia::audio_outlet::upmix_mode::repeat;
+  out.upmix_channels = 4;
+  out.gain = 0.5;
+  out.set_pan({1., 1., 0.5, 0.25});
+  const auto& res = c.tick();
+  REQUIRE(res.size() == 4);
+  for(int i = 0; i < frames; i++)
+  {
+    INFO(i);
+    CHECK(res[0][i] == Catch::Approx(i == 5 ? 0.25 : 0.));
+    CHECK(res[1][i] == Catch::Approx(i == 9 ? -0.5 : 0.));
+    CHECK(res[2][i] == Catch::Approx(i == 5 ? 0.125 : 0.));
+    CHECK(res[3][i] == Catch::Approx(i == 9 ? -0.125 : 0.));
+  }
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include <ossia/dataflow/for_each_port.hpp>
 #include <ossia/dataflow/graph/graph_interface.hpp>
 #include <ossia/dataflow/graph_edge.hpp>
 #include <ossia/dataflow/graph_node.hpp>
@@ -176,6 +177,7 @@ struct recabler
     using namespace std;
     swap(node->root_inputs(), inls);
     swap(node->root_outputs(), outls);
+    reset_inlet_channels(*node);
   }
 };
 
