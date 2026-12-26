@@ -232,9 +232,10 @@ public:
     if(payload.size() > 125 || m_stopped.load(std::memory_order_relaxed))
       return false;
 
+    // Counted, but beyond the limit: one ping for each start of a stream does
+    // not disconnect a client whose queue is full, and is not lost either
     const std::size_t cost = payload.size() + detail::ws_send_queue::frame_overhead;
-    if(!reserve(cost))
-      return false;
+    m_queued.fetch_add(cost, std::memory_order_relaxed);
 
     if(!enqueue_frame(char(0x89), payload))
     {
