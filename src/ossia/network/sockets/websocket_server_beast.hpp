@@ -17,7 +17,9 @@ struct websocket_server_limits
 {
   //! From the TCP connection to a complete HTTP request
   std::chrono::milliseconds http_request_timeout{5000};
-  //! Without the client reading anything of an HTTP reply
+  //! For the system to take each 64 KiB part of an HTTP reply. A client
+  //! that reads slowly but steadily can still reach it while the system
+  //! buffers of the connection drain
   std::chrono::milliseconds http_response_timeout{30000};
   //! WebSocket opening handshake
   std::chrono::milliseconds ws_handshake_timeout{5000};

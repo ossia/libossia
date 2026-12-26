@@ -6,6 +6,7 @@
 #include <ossia/network/sockets/websocket_simple_beast.hpp>
 
 #include <boost/asio/read.hpp>
+#include <boost/asio/read_until.hpp>
 
 #include "BeastServerTestUtils.hpp"
 #include "include_catch.hpp"
@@ -196,6 +197,73 @@ TEST_CASE("ws_server_http_slow_reader", "[ws_server][http]")
   server.reset();
 }
 
+namespace
+{
+//! Reads a large HTTP reply in parts; every read has a deadline
+struct timed_reply_reader
+{
+  boost::asio::io_context& io;
+  tcp::socket& s;
+  std::string head;
+  std::size_t body{};
+  boost::system::error_code ec;
+
+  //! The status line and the headers; what came after them counts as body
+  bool read_head(ms timeout)
+  {
+    bool done = false;
+    std::size_t n = 0;
+    io.restart();
+    boost::asio::async_read_until(
+        s, boost::asio::dynamic_buffer(head), "\r\n\r\n",
+        [&](boost::system::error_code e, std::size_t k) {
+      ec = e;
+      n = k;
+      done = true;
+    });
+    if(!finish(done, timeout))
+      return false;
+    body = head.size() - n;
+    head.resize(n);
+    return true;
+  }
+
+  //! n more bytes of the body
+  bool read_body(std::size_t n, ms timeout)
+  {
+    std::vector<char> part(n);
+    bool done = false;
+    io.restart();
+    boost::asio::async_read(
+        s, boost::asio::buffer(part), [&](boost::system::error_code e, std::size_t k) {
+      ec = e;
+      body += k;
+      done = true;
+    });
+    return finish(done, timeout);
+  }
+
+  bool finish(const bool& done, ms timeout)
+  {
+    io.run_for(timeout);
+    if(!done)
+    {
+      boost::system::error_code ignored;
+      s.close(ignored);
+      io.restart();
+      io.run_for(1s);
+      ec = boost::asio::error::timed_out;
+    }
+    return !ec;
+  }
+
+  int status() const
+  {
+    return head.starts_with("HTTP/1.1 ") ? std::atoi(head.c_str() + 9) : 0;
+  }
+};
+}
+
 TEST_CASE("ws_server_http_reply_is_bounded_by_silence", "[ws_server][http]")
 {
   constexpr std::size_t size = 64 * 1024 * 1024;
@@ -220,28 +288,27 @@ TEST_CASE("ws_server_http_reply_is_bounded_by_silence", "[ws_server][http]")
   s.connect({boost::asio::ip::make_address("127.0.0.1"), server.local_port()});
   boost::asio::write(s, boost::asio::buffer(get_request("/")));
 
-  std::vector<char> part(size / 40);
-  std::size_t got = 0;
-  boost::system::error_code ec;
-  auto read_part = [&] { got += boost::asio::read(s, boost::asio::buffer(part), ec); };
+  timed_reply_reader r{io, s};
+  REQUIRE(r.read_head(5s));
+  CHECK(r.status() == 200);
+  CHECK(r.head.find("Content-Length: " + std::to_string(size) + "\r\n") != std::string::npos);
+  const std::size_t part = size / 40;
+  auto next_part = [&] { return r.read_body(std::min(part, size - r.body), 5s); };
 
   SECTION("a client that keeps reading gets the whole reply")
   {
     // 4 s in all, four times the limit
-    while(!ec)
-    {
-      read_part();
+    while(r.body < size && next_part())
       std::this_thread::sleep_for(100ms);
-    }
-    CHECK(got > size);
+    CHECK(r.body == size);
   }
   SECTION("a client that stops reading does not")
   {
-    read_part();
+    REQUIRE(next_part());
     std::this_thread::sleep_for(3s);
-    while(!ec)
-      read_part();
-    CHECK(got < size);
+    while(r.body < size && next_part())
+      ;
+    CHECK(r.body < size);
   }
 }
 
