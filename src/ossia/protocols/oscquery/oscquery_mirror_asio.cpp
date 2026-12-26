@@ -630,17 +630,82 @@ void oscquery_mirror_asio_protocol::on_host_info(
       info.osc_port = std::stoi(m_queryPort);
   }
 
+  if(udp)
+  {
+    // A host name, as in ws://localhost:5678, is resolved on the network
+    // context: the UDP sender needs an address
+    auto host = asio_to_ip(*info.osc_ip);
+    boost::system::error_code ec;
+    boost::asio::ip::make_address(host, ec);
+    if(ec)
+    {
+      resolve_osc_host(run, std::move(info), std::move(host));
+      return;
+    }
+    install_host_info(run, std::move(info), std::move(host));
+  }
+  else
+  {
+    install_host_info(run, std::move(info), {});
+  }
+}
+
+void oscquery_mirror_asio_protocol::resolve_osc_host(
+    async_state& run, ossia::oscquery::host_info info, std::string host)
+{
+  auto current = current_run();
+  if(current.get() != &run)
+    return;
+  const auto port = std::to_string(*info.osc_port);
+  auto resolver = std::make_shared<boost::asio::ip::udp::resolver>(m_ctx->context);
+  resolver->async_resolve(
+      host, port,
+      [resolver, weak = std::weak_ptr<async_state>{current}, info = std::move(info),
+       host](
+          const boost::system::error_code& ec,
+          const boost::asio::ip::udp::resolver::results_type& results) mutable {
+    auto state = weak.lock();
+    if(!state)
+      return;
+    async_run_scope scope{*state};
+    if(!scope)
+      return;
+    if(ec || results.empty())
+    {
+      ossia::logger().error(
+          "OSCQuery mirror: cannot resolve {} for OSC: {}", host, ec.message());
+      state->self.install_host_info(*state, std::move(info), {});
+      return;
+    }
+    // The legacy OSCQuery server listens on IPv4 only: IPv4 first
+    auto chosen = results.begin();
+    for(auto it = results.begin(); it != results.end(); ++it)
+    {
+      if(it->endpoint().address().is_v4())
+      {
+        chosen = it;
+        break;
+      }
+    }
+    state->self.install_host_info(
+        *state, std::move(info), chosen->endpoint().address().to_string());
+  });
+}
+
+void oscquery_mirror_asio_protocol::install_host_info(
+    async_state& run, ossia::oscquery::host_info info, std::string osc_address)
+{
   {
     ossia::lock_t life{m_lifecycleMutex};
     if(run.gate.closed() || m_async_state.get() != &run)
       return;
     ossia::lock_t lock{m_hostInfoMutex};
     m_host_info = info;
-    if(!udp)
+    if(osc_address.empty())
       return;
 
     const ossia::net::outbound_socket_configuration conf{
-        .host = asio_to_ip(*info.osc_ip), .port = uint16_t(*info.osc_port)};
+        .host = osc_address, .port = uint16_t(*info.osc_port)};
     const boost::asio::ip::udp::endpoint target{
         boost::asio::ip::make_address(conf.host), conf.port};
 
