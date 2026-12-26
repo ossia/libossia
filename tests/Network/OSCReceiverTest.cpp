@@ -7,9 +7,13 @@
 
 #include <ossia/network/osc/detail/receiver.hpp>
 
+#include <oscpack/osc/OscOutboundPacketStream.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string_view>
 #include <thread>
@@ -195,3 +199,84 @@ TEST_CASE("test_osc_receiver_descriptors_above_fd_setsize", "test_osc_receiver")
     ::close(fd);
 }
 #endif
+
+namespace
+{
+void send_raw(unsigned int port, const char* data, std::size_t size)
+{
+  oscpack::UdpTransmitSocket s{oscpack::IpEndpointName("127.0.0.1", port)};
+  s.Send(data, size);
+}
+}
+
+/**
+ * osc::receiver stopped by its handler for a message that was queued before
+ * run(): run() waited for the loop to be running while stop() waited for
+ * run() to return.
+ */
+TEST_CASE("test_osc_receiver_stopped_by_a_queued_message", "test_osc_receiver")
+{
+  const char message[] = {'/', 'p', 'i', 'n', 'g', 0, 0, 0, ',', 0, 0, 0};
+  for(int i = 0; i < 20; i++)
+  {
+    std::atomic_bool entered{false}, stopped{false};
+    osc::receiver* self{};
+    osc::receiver r{
+        0, [&](const oscpack::ReceivedMessage&, const oscpack::IpEndpointName&) {
+      if(entered.exchange(true))
+        return;
+      self->stop();
+      stopped = true;
+    }};
+    self = &r;
+    REQUIRE(r.port() != 0);
+    send_raw(r.port(), message, sizeof(message));
+
+    std::atomic_bool ran{false};
+    std::thread running{[&] {
+      r.run();
+      ran = true;
+    }};
+    for(int k = 0; k < 400 && !(ran && stopped); k++)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    if(!ran)
+    {
+      std::fprintf(stderr, "run() and stop() wait for each other\n");
+      std::_Exit(1);
+    }
+    running.join();
+    CHECK(stopped);
+  }
+}
+
+/**
+ * osc::receiver stopped by the first message of a bundle hands on none of
+ * the others.
+ */
+TEST_CASE("test_osc_receiver_stopped_inside_a_bundle", "test_osc_receiver")
+{
+  std::atomic_int handled{0};
+  std::atomic_bool stopped{false};
+  osc::receiver* self{};
+  osc::receiver r{0, [&](const oscpack::ReceivedMessage&, const oscpack::IpEndpointName&) {
+    if(handled++ == 0)
+    {
+      self->stop();
+      stopped = true;
+    }
+  }};
+  self = &r;
+  r.run();
+
+  char buffer[256];
+  oscpack::OutboundPacketStream p{buffer, sizeof(buffer)};
+  p << oscpack::BeginBundleImmediate() << oscpack::BeginMessage("/a")
+    << oscpack::EndMessage() << oscpack::BeginMessage("/b") << oscpack::EndMessage()
+    << oscpack::BeginMessage("/c") << oscpack::EndMessage() << oscpack::EndBundle();
+  send_raw(r.port(), p.Data(), p.Size());
+
+  for(int k = 0; k < 400 && !stopped; k++)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  CHECK(handled == 1);
+}

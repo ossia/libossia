@@ -112,6 +112,13 @@ public:
 }
 namespace osc
 {
+//! A listener that hands nothing more on once it is stopped, even the rest
+//! of the bundle it is handling
+class stoppable_listener : public oscpack::OscPacketListener
+{
+public:
+  std::atomic_bool m_stopped{};
+};
 
 template <typename MessageHandler>
 /**
@@ -119,7 +126,7 @@ template <typename MessageHandler>
  *
  * Listens to OSC messages and handles them.
  */
-class listener final : public oscpack::OscPacketListener
+class listener final : public stoppable_listener
 {
 public:
   listener(MessageHandler msg)
@@ -130,6 +137,8 @@ public:
   void ProcessMessage(
       const oscpack::ReceivedMessage& m, const oscpack::IpEndpointName& ip) override
   {
+    if(m_stopped.load(std::memory_order_relaxed))
+      return;
     try
     {
       m_messageHandler(m, ip);
@@ -220,12 +229,14 @@ public:
       stop();
 
     m_started = false;
-    m_runThread = ossia::thread([this] {
+    m_entered = false;
+    m_left = std::make_shared<left_behind>();
+    m_runThread = ossia::thread([this, left = m_left] {
       m_runThreadId = std::this_thread::get_id();
       ossia::set_thread_name("ossia osc");
       run_impl();
     });
-    while(!m_running)
+    while(!m_entered)
       std::this_thread::sleep_for(std::chrono::microseconds(1));
     m_started.store(true, std::memory_order_release);
   }
@@ -233,6 +244,7 @@ public:
   void run_impl()
   {
     m_running = true;
+    m_entered = true;
     // Retried while running only: once stop() has begun, a failure is the
     // socket being shut down under the loop.
     while(m_running)
@@ -258,12 +270,22 @@ public:
       // Waits for run() to be done with this.
       while(!m_started.load(std::memory_order_acquire))
         std::this_thread::yield();
+      if(m_impl)
+        m_impl->m_stopped = true;
       if(m_socket)
         m_socket->AsynchronousBreak();
       if(m_runThread.joinable())
         m_runThread.detach();
-      (void)m_socket.release();
-      (void)m_impl.release();
+      if(m_left)
+      {
+        m_left->socket = std::move(m_socket);
+        m_left->impl = std::move(m_impl);
+      }
+      else
+      {
+        (void)m_socket.release();
+        (void)m_impl.release();
+      }
       return;
     }
 
@@ -339,12 +361,21 @@ public:
 
 private:
   unsigned int m_port = 0;
-  std::unique_ptr<oscpack::OscPacketListener> m_impl;
+  std::unique_ptr<stoppable_listener> m_impl;
   std::atomic<std::thread::id> m_runThreadId{};
   std::atomic_bool m_started{};
   std::unique_ptr<oscpack::ReceiveSocket> m_socket;
 
+  //! What a stop from a handler leaves to the thread, which frees it when it ends
+  struct left_behind
+  {
+    std::unique_ptr<stoppable_listener> impl;
+    std::unique_ptr<oscpack::ReceiveSocket> socket;
+  };
+  std::shared_ptr<left_behind> m_left;
+
   ossia::thread m_runThread;
   std::atomic_bool m_running = false;
+  std::atomic_bool m_entered = false;
 };
 }
