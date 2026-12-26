@@ -8,7 +8,10 @@
 
 #include <smallfun.hpp>
 
+#include <array>
 #include <memory>
+#include <mutex>
+#include <stdexcept>
 
 /**
  * \file expression_fwd.hpp
@@ -26,11 +29,12 @@ using expression_result_callback
 
 class expression_callback_container
 {
-  using mutex = ossia::audio_spin_mutex;
   using lock_guard = std::lock_guard<ossia::audio_spin_mutex>;
 
 public:
   using T = expression_result_callback;
+  static constexpr std::size_t max_callbacks = 2;
+
   expression_callback_container() noexcept = default;
   expression_callback_container(const expression_callback_container& other) = delete;
   expression_callback_container(expression_callback_container&& other) noexcept = delete;
@@ -42,13 +46,8 @@ public:
 
   virtual ~expression_callback_container() = default;
 
-  /**
-   * @brief impl How the callbackas are stored.
-   * A list is used since iterators to other callbacks
-   * must not be invalidated upon removal.
-   */
-  using impl = typename ossia::static_vector<T, 2>;
-  using iterator = typename impl::iterator;
+  //! Identifies a callback until it is removed: the other callbacks do not move
+  using iterator = T*;
 
   /**
    * @brief add_callback Add a new callback.
@@ -59,11 +58,33 @@ public:
   {
     if(callback.allocated())
     {
-      lock_guard lck{m_mutx};
-      auto it = m_callbacks.insert(m_callbacks.begin(), std::move(callback));
-      if(m_callbacks.size() == 1)
+      std::lock_guard hooks{m_hooks};
+      T* slot{};
+      bool first{};
+      {
+        lock_guard lck{m_mutx};
+        for(auto& s : m_slots)
+        {
+          if(!s.allocated())
+          {
+            slot = &s;
+            break;
+          }
+        }
+        if(!slot)
+        {
+#if defined(__cpp_exceptions)
+          throw std::length_error{"an expression has at most two callbacks"};
+#else
+          return {};
+#endif
+        }
+        *slot = std::move(callback);
+        first = ++m_count == 1;
+      }
+      if(first)
         on_first_callback_added();
-      return it;
+      return slot;
     }
     else
     {
@@ -78,13 +99,27 @@ public:
   /**
    * @brief remove_callback Removes a callback identified by an iterator.
    * @param it Iterator to remove.
+   *
+   * Once it returns, the callback does not run on any thread. Must not be
+   * called from a callback of this expression.
    */
   void remove_callback(iterator it)
   {
-    lock_guard lck{m_mutx};
-    if(m_callbacks.size() == 1)
+    if(!it)
+      return;
+    std::lock_guard hooks{m_hooks};
+    bool last{};
+    {
+      lock_guard lck{m_mutx};
+      if(!it->allocated())
+        return;
+      last = m_count == 1;
+    }
+    if(last)
       on_removing_last_callback();
-    m_callbacks.erase(it);
+    lock_guard lck{m_mutx};
+    *it = T{};
+    m_count--;
   }
 
   /**
@@ -94,7 +129,7 @@ public:
   std::size_t callback_count() const
   {
     lock_guard lck{m_mutx};
-    return m_callbacks.size();
+    return m_count;
   }
 
   /**
@@ -104,7 +139,7 @@ public:
   bool callbacks_empty() const
   {
     lock_guard lck{m_mutx};
-    return m_callbacks.empty();
+    return m_count == 0;
   }
 
   /**
@@ -115,9 +150,9 @@ public:
   void send(Args&&... args)
   {
     lock_guard lck{m_mutx};
-    for(auto& callback : m_callbacks)
+    for(auto& callback : m_slots)
     {
-      if(callback)
+      if(callback.allocated())
         callback(std::forward<Args>(args)...);
     }
   }
@@ -127,10 +162,18 @@ public:
    */
   void callbacks_clear()
   {
-    lock_guard lck{m_mutx};
-    if(!m_callbacks.empty())
+    std::lock_guard hooks{m_hooks};
+    bool any{};
+    {
+      lock_guard lck{m_mutx};
+      any = m_count != 0;
+    }
+    if(any)
       on_removing_last_callback();
-    m_callbacks.clear();
+    lock_guard lck{m_mutx};
+    for(auto& s : m_slots)
+      s = T{};
+    m_count = 0;
   }
 
 protected:
@@ -141,6 +184,9 @@ protected:
    * subclasses wishing to perform special actions.
    * For instance, when the last callback is removed,
    * stop listening somewhere...
+   *
+   * They run without the lock that send() takes: they add or remove the
+   * listeners of parameters, whose writers may be in send() meanwhile.
    *
    * \see \ref on_removing_last_callback
    */
@@ -154,8 +200,10 @@ protected:
   virtual void on_removing_last_callback() { }
 
 private:
-  impl m_callbacks TS_GUARDED_BY(m_mutx);
+  std::array<T, max_callbacks> m_slots TS_GUARDED_BY(m_mutx);
+  std::size_t m_count TS_GUARDED_BY(m_mutx){};
   mutable ossia::audio_spin_mutex m_mutx;
+  std::mutex m_hooks;
 };
 
 //using expression_callback_container = callback_container<expression_result_callback>;
