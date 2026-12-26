@@ -11,6 +11,7 @@
 #include <ossia/network/common/path.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <utility>
 
 namespace ossia
@@ -155,6 +156,11 @@ public:
   friend struct midi_outlet;
 };
 
+namespace telemetry
+{
+struct meter_tap;
+}
+
 struct OSSIA_EXPORT audio_inlet : public ossia::inlet
 {
   audio_inlet() noexcept = default;
@@ -183,7 +189,13 @@ struct OSSIA_EXPORT audio_inlet : public ossia::inlet
     return audio_port::which;
   }
 
+  void pre_process() override;
+
   ossia::audio_port data;
+
+  //! When set, pre_process feeds it what the inlet receives, once every
+  //! source has been mixed in. Swap it in and out from the audio thread only.
+  std::shared_ptr<ossia::telemetry::meter_tap> meter;
 };
 
 struct OSSIA_EXPORT midi_inlet : public ossia::inlet
@@ -249,7 +261,6 @@ struct OSSIA_EXPORT value_inlet : public ossia::inlet
 };
 
 struct audio_outlet;
-
 struct OSSIA_EXPORT audio_outlet : public ossia::outlet
 {
   audio_outlet() noexcept { init(); }
@@ -314,6 +325,10 @@ struct OSSIA_EXPORT audio_outlet : public ossia::outlet
   ossia::value_inlet pan_inlet;
 
   ossia::audio_port data;
+
+  //! When set, post_process feeds it what the outlet carries after gain and
+  //! pan. Swap it in and out from the audio thread only.
+  std::shared_ptr<ossia::telemetry::meter_tap> meter;
 
 private:
   void init() noexcept
