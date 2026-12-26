@@ -951,6 +951,8 @@ TEST_CASE(
     "asio mirror: values pushed over its WebSocket while it reconnects",
     "[oscquery][mirror]")
 {
+  std::mutex seen_mutex;
+  std::vector<float> seen;
   oscquery_test_server server;
   auto ctx = std::make_shared<network_context>();
   auto proto = std::make_unique<mirror_protocol>(ctx, url(server.ws_port()));
@@ -984,8 +986,6 @@ TEST_CASE(
   pusher.join();
   CHECK(pushed > 0);
 
-  std::mutex seen_mutex;
-  std::vector<float> seen;
   server.param->add_callback([&](const ossia::value& v) {
     std::lock_guard l{seen_mutex};
     seen.push_back(ossia::convert<float>(v));
