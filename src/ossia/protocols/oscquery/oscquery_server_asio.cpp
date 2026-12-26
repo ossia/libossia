@@ -327,6 +327,20 @@ bool oscquery_server_protocol_base::echo_incoming_message(
   // we know that the value is valid
   // Push to all clients except ours
   auto critical = addr.get_critical();
+
+  auto& pool = buffer_pool::instance();
+  std::optional<buffer_pool::buffer> ws_message;
+  auto ws_send = [&](oscquery_client& client) {
+    if(!ws_message)
+    {
+      ws_message = pool.acquire();
+      osc_value_write_visitor<net::parameter_base, osc_extended_policy> vis{
+          addr, ossia::net::osc_address(addr), *ws_message};
+      val.apply(vis);
+    }
+    m_websocketServer->send_binary_message(
+        client.connection, {ws_message->data(), ws_message->size()});
+  };
   if(!critical)
   {
     lock_t lock(m_clientsMutex);
@@ -365,8 +379,7 @@ bool oscquery_server_protocol_base::echo_incoming_message(
           {
             oscquery::json_query_answerer::pending_to_websocket(*this, client);
             client.ws_since_ping = true;
-            m_websocketServer->send_binary_message(
-                client.connection, ossia::oscquery::osc_writer::to_message(addr, val));
+            ws_send(client);
           }
         }
       }
@@ -387,13 +400,13 @@ bool oscquery_server_protocol_base::echo_incoming_message(
               "Out: {} {}", addr.get_node().osc_address(), val);
         }
         oscquery::json_query_answerer::pending_to_websocket(*this, client);
-
-        m_websocketServer->send_binary_message(
-            client.connection, ossia::oscquery::osc_writer::to_message(addr, val));
+        ws_send(client);
       }
     }
   }
 
+  if(ws_message)
+    pool.release(std::move(*ws_message));
   return true;
 }
 

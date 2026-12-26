@@ -204,6 +204,21 @@ struct osc_value_write_visitor
     result.resize(i);
   }
 
+  void operator()(ossia::impulse v) const noexcept
+  {
+    const std::size_t sz
+        = pattern_size(address_pattern.size()) + 8 + oscpack::RoundUp4(sizeof(v));
+    result.resize(sz);
+    std::size_t i = write_string(address_pattern, result.data());
+
+    if(auto ep = ossia::net::get_extended_type(parameter))
+      i += static_policy{parameter.get_unit()}(result.data() + i, v, *ep);
+    else
+      i += static_policy{parameter.get_unit()}(result.data() + i, v);
+
+    result.resize(i);
+  }
+
   void operator()(const std::string& v) const noexcept
   {
     const std::size_t sz
