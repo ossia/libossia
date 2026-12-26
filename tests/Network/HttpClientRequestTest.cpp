@@ -1131,7 +1131,10 @@ TEST_CASE("http_client_lines_and_bodies_are_bounded", "http_client_lines_and_bod
        "HTTP/1.1 200 OK\r\nX-Endless: " + long_line,
        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + zeros
            + "3\r\nabc\r\n0\r\n\r\n",
-       std::string("HTTP/1.1 200 OK\r\nContent-Length: 300000000\r\n\r\nabc")})
+       std::string("HTTP/1.1 200 OK\r\nContent-Length: 300000000\r\n\r\nabc"),
+       std::string("HTTP/1.1 200 OK\r\nContent-Length: 3000000000\r\n\r\nabc"),
+       std::string("HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551615\r\n\r\nabc"),
+       std::string("HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999\r\n\r\nabc")})
   {
     framing_server srv;
     srv.hold_open = true;
@@ -1141,6 +1144,18 @@ TEST_CASE("http_client_lines_and_bodies_are_bounded", "http_client_lines_and_bod
     REQUIRE(res.finished);
     CHECK(res.got_error);
     CHECK(!res.got_response);
+  }
+
+  for(std::string size : {"3000000000", "99999999999999999999"})
+  {
+    framing_server srv;
+    srv.hold_open = true;
+    srv.response = "HTTP/1.1 200 OK\r\nContent-Length: " + size + "\r\n\r\n";
+    auto res = request_with_deadline(srv, "HEAD", "/");
+    INFO(size);
+    REQUIRE(res.finished);
+    CHECK(res.got_response);
+    CHECK(res.body.empty());
   }
 }
 

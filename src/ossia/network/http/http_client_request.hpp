@@ -3,13 +3,14 @@
 
 #include <ossia/detail/case_insensitive.hpp>
 #include <ossia/detail/fmt.hpp>
+#include <ossia/detail/from_chars.hpp>
 #include <ossia/detail/logger.hpp>
-#include <ossia/detail/parse_relax.hpp>
 
 #include <boost/asio.hpp>
 
 #include <algorithm>
 #include <charconv>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -337,8 +338,14 @@ private:
     {
       if(auto sz = http_header_value(header, "Content-Length"))
       {
-        if(auto num = ossia::parse_relax<int>(*sz))
-          m_contentLength = *num;
+        std::uint64_t num{};
+        const auto end = sz->data() + sz->size();
+        const auto [ptr, ec] = ossia::from_chars(sz->data(), end, num);
+        if(ec == std::errc::result_out_of_range
+           || (ec == std::errc{} && num > std::uint64_t(INT64_MAX)))
+          m_contentLength = INT64_MAX;
+        else if(ec == std::errc{})
+          m_contentLength = std::int64_t(num);
       }
       else if(auto te = http_header_value(header, "Transfer-Encoding"))
       {
@@ -392,7 +399,7 @@ private:
     {
       if(std::size_t(m_contentLength) > http_max_body)
         fail("HTTP body too large");
-      else if(m_contentLength <= (int)m_response.size())
+      else if(std::size_t(m_contentLength) <= m_response.size())
       {
         finish_read(boost::asio::error::eof, size);
       }
@@ -424,7 +431,7 @@ private:
     {
       // EOF only delimits the body when no Content-Length was advertised:
       // otherwise the peer closed before sending the announced payload.
-      if(m_contentLength > 0 && (int)m_response.size() < m_contentLength)
+      if(m_contentLength > 0 && m_response.size() < std::size_t(m_contentLength))
       {
         ossia::logger().error(
             "HTTP Error: {}: response truncated before Content-Length", m_target);
@@ -644,7 +651,7 @@ private:
   tcp::socket m_socket;
   boost::asio::streambuf m_response;
   bool m_lineTooLong{};
-  int m_contentLength{-1};
+  std::int64_t m_contentLength{-1};
   std::size_t m_chunkRemaining{};
   std::string m_body;
   bool m_chunked{};
