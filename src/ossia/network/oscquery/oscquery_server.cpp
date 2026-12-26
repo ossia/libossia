@@ -214,6 +214,8 @@ bool oscquery_server_protocol::push_impl(const T& addr, const ossia::value& v)
           m_logger.outbound_logger->info(
               "Out: {} {}", ossia::net::osc_address(addr), val);
         }
+        // A value of the same parameter that waits must not come after it
+        json_query_answerer::pending_to_websocket(*this, client);
         if(ws_message.empty())
           ws_message = osc_writer::to_message(addr, val);
         m_websocketServer->send_binary_message(client.connection, ws_message);
@@ -351,7 +353,7 @@ bool oscquery_server_protocol::echo_incoming_message(
           m_logger.outbound_logger->info(
               "Out: {} {}", addr.get_node().osc_address(), val);
         }
-
+        json_query_answerer::pending_to_websocket(*this, client);
         m_websocketServer->send_binary_message(
             client.connection, osc_writer::to_message(addr, val));
       }

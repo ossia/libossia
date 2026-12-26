@@ -5,6 +5,7 @@
 #include <ossia/network/context.hpp>
 #include <ossia/network/generic/generic_device.hpp>
 #include <ossia/network/generic/generic_parameter.hpp>
+#include <ossia/network/base/node_attributes.hpp>
 #include <ossia/network/oscquery/detail/stream_queue.hpp>
 #include <ossia/network/oscquery/oscquery_server.hpp>
 #include <ossia/protocols/oscquery/oscquery_server_asio.hpp>
@@ -172,6 +173,12 @@ struct udp_sink
   std::atomic_int received{0};
 };
 
+struct client_counter
+{
+  std::atomic_int n{0};
+  void on_connected(const std::string&) { n++; }
+};
+
 // Either OSCQuery server, exposing a float /f and a string /text
 struct exposed_device
 {
@@ -180,16 +187,20 @@ struct exposed_device
     if(asio)
     {
       ctx = std::make_shared<ossia::net::network_context>();
+      auto proto
+          = std::make_unique<ossia::oscquery_asio::oscquery_server_protocol>(ctx, osc, ws);
+      asio_server = proto.get();
+      proto->onClientConnected.connect<&client_counter::on_connected>(clients);
       device = std::make_unique<ossia::net::generic_device>(
-          std::make_unique<ossia::oscquery_asio::oscquery_server_protocol>(ctx, osc, ws),
-          "stream_order");
+          std::move(proto), "stream_order");
       net = std::thread{[c = ctx] { c->run(); }};
     }
     else
     {
+      auto proto = std::make_unique<ossia::oscquery::oscquery_server_protocol>(osc, ws);
+      proto->onClientConnected.connect<&client_counter::on_connected>(clients);
       device = std::make_unique<ossia::net::generic_device>(
-          std::make_unique<ossia::oscquery::oscquery_server_protocol>(osc, ws),
-          "stream_order");
+          std::move(proto), "stream_order");
     }
     auto& root = device->get_root_node();
     f = ossia::net::create_node(root, "/f").create_parameter(ossia::val_type::FLOAT);
@@ -208,7 +219,18 @@ struct exposed_device
     device.reset();
   }
 
+  //! Once the server has taken a client, values pushed reach it
+  bool wait_for_client(std::chrono::milliseconds t = 3000ms)
+  {
+    const auto until = clock_type::now() + t;
+    while(clients.n == 0 && clock_type::now() < until)
+      std::this_thread::sleep_for(1ms);
+    return clients.n > 0;
+  }
+
+  client_counter clients;
   std::shared_ptr<ossia::net::network_context> ctx;
+  ossia::oscquery_asio::oscquery_server_protocol* asio_server{};
   std::unique_ptr<ossia::net::generic_device> device;
   std::thread net;
   ossia::net::parameter_base* f{};
@@ -601,6 +623,7 @@ TEST_CASE("test_oscquery_stream_order_around_its_ping", "[oscquery]")
   recording_sink sink{udp};
   paused_ws_client c{ws};
   REQUIRE(c.connected);
+  REQUIRE(d.wait_for_client());
 
   for(int i = 0; i < 10; i++)
     d.f->push_value(float(i));
@@ -674,4 +697,123 @@ TEST_CASE("test_oscquery_stream_pushes_allocate_nothing", "[oscquery]")
   counting_allocations = false;
   CHECK(allocations == 0);
   CHECK(sink.wait_for(200, 3000ms));
+}
+
+namespace
+{
+// "/f 2.0" as another controller sends it to the server's OSC port
+void send_f_from_elsewhere(uint16_t osc_port, float v)
+{
+  char msg[12] = {'/', 'f', 0, 0, ',', 'f', 0, 0};
+  uint32_t bits;
+  std::memcpy(&bits, &v, 4);
+  for(int i = 0; i < 4; i++)
+    msg[8 + i] = char(bits >> (24 - 8 * i));
+  boost::asio::io_context io;
+  boost::asio::ip::udp::socket s{io, boost::asio::ip::udp::v4()};
+  s.send_to(
+      boost::asio::buffer(msg), {boost::asio::ip::make_address("127.0.0.1"), osc_port});
+}
+}
+
+TEST_CASE("test_oscquery_stream_echo_while_it_starts", "[oscquery]")
+{
+  // A local value waits for the stream, then another controller sends a newer
+  // one, which the server echoes: the client gets them in that order
+  const bool asio = GENERATE(false, true);
+  INFO((asio ? "asio server" : "server"));
+  const uint16_t osc = asio ? 1843 : 1842, ws = asio ? 5843 : 5842;
+  const uint16_t udp = asio ? 10840 : 10839;
+  exposed_device d{asio, osc, ws};
+  d.device->set_echo(true);
+  recording_sink sink{udp};
+  paused_ws_client c{ws};
+  REQUIRE(c.connected);
+
+  c.send_text(start_streaming(udp));
+  std::string ping;
+  REQUIRE(next_ping(c, ping));
+
+  d.f->push_value(1.f);
+  send_f_from_elsewhere(osc, 2.f);
+  const auto until = clock_type::now() + 3s;
+  while(d.f->value() != ossia::value{2.f} && clock_type::now() < until)
+    std::this_thread::sleep_for(1ms);
+  REQUIRE(d.f->value() == ossia::value{2.f});
+
+  c.send_frame(0xA, ping);
+  // What went over the WebSocket comes before what goes over UDP
+  std::vector<float> on_ws;
+  paused_ws_client::frame f;
+  const auto deadline = clock_type::now() + 3s;
+  while(on_ws.size() + sink.received().size() < 2 && clock_type::now() < deadline)
+  {
+    if(c.read_frame(f, clock_type::now() + 10ms))
+    {
+      if(f.opcode == 0x9)
+        c.send_frame(0xA, f.payload);
+      else if(is_f(f))
+        on_ws.push_back(recording_sink::decode(f.payload.data() + 8));
+    }
+  }
+  auto all = on_ws;
+  for(float v : sink.received())
+    all.push_back(v);
+  CHECK(all == std::vector<float>{1.f, 2.f});
+}
+
+TEST_CASE("test_oscquery_stream_critical_value_while_it_starts", "[oscquery]")
+{
+  // A value waits for the stream, then the same parameter goes over the
+  // WebSocket: its critical flag set, or, with the asio server, all values
+  // forced over it as a cue's recall does. What waited comes first, and
+  // nothing older comes after
+  const bool asio = GENERATE(false, true);
+  const bool forced = GENERATE(false, true);
+  if(forced && !asio)
+    return;
+  INFO((asio ? "asio server" : "server") << (forced ? ", forced" : ", critical"));
+  const uint16_t osc = asio ? (forced ? 1847 : 1845) : 1844;
+  const uint16_t ws = asio ? (forced ? 5847 : 5845) : 5844;
+  const uint16_t udp = asio ? (forced ? 10843 : 10842) : 10841;
+  exposed_device d{asio, osc, ws};
+  recording_sink sink{udp};
+  paused_ws_client c{ws};
+  REQUIRE(c.connected);
+
+  c.send_text(start_streaming(udp));
+  std::string ping;
+  REQUIRE(next_ping(c, ping));
+
+  d.f->push_value(1.f);
+  if(forced)
+  {
+    d.asio_server->set_force_ws(true);
+    d.f->push_value(2.f);
+    d.asio_server->set_force_ws(false);
+  }
+  else
+  {
+    ossia::net::set_critical(d.f->get_node(), true);
+    d.f->push_value(2.f);
+    ossia::net::set_critical(d.f->get_node(), false);
+  }
+
+  // The client reads and answers its pings until the stream is open
+  std::vector<float> order;
+  paused_ws_client::frame f;
+  const auto deadline = clock_type::now() + 3s;
+  while(order.size() < 2 && c.read_frame(f, deadline))
+  {
+    if(f.opcode == 0x9)
+      c.send_frame(0xA, f.payload);
+    else if(is_f(f))
+      order.push_back(recording_sink::decode(f.payload.data() + 8));
+  }
+  REQUIRE(order == std::vector<float>{1.f, 2.f});
+  const auto settle = clock_type::now() + 300ms;
+  while(c.read_frame(f, settle))
+    if(f.opcode == 0x9)
+      c.send_frame(0xA, f.payload);
+  CHECK(sink.received().empty());
 }
