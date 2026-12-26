@@ -80,6 +80,8 @@ public:
       SDL_CloseAudioDevice(m_deviceId);
       m_activated = false;
     }
+    // SDL_CloseAudioDevice() waits for the device's thread: no callback after it
+    stop_received = true;
     // Not SDL_Quit(): other parts of ossia (joystick, gamecontroller, sensors,
     // haptics) may be using SDL at the same time.
     if(m_initialized)

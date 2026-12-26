@@ -138,6 +138,8 @@ public:
     audio_engine::stop();
     shutdown();
     m_activated = false;
+    // shutdown() joined the thread: no tick sees the stop after this
+    stop_received = true;
   }
 
   ~alsa_engine() override { stop(); }

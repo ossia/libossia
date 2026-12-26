@@ -60,3 +60,25 @@ TEST_CASE("The dummy engine starts without channels or buffer size", "[audio][en
   CHECK(engine.effective_inputs == 0);
   CHECK(engine.effective_outputs == 0);
 }
+
+// A tick held past what stop() waits for: once stop() has joined the thread,
+// no tick comes to see the stop, and the engine says it was received, so that
+// what waits for it to let go of its tick does not wait for ever.
+TEST_CASE("The dummy engine acknowledges a stop it waited for", "[audio][engine]")
+{
+  ossia::dummy_engine engine{48000, 256};
+  std::atomic_bool entered{};
+  // Held until stop() is done waiting for a tick and only joins the thread:
+  // the loop does not tick again after this one
+  engine.set_tick([&](const ossia::audio_tick_state&) {
+    entered = true;
+    while(engine.running())
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  });
+  for(int i = 0; i < 2000 && !entered; i++)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  REQUIRE(entered);
+
+  engine.stop();
+  CHECK(engine.stop_received);
+}

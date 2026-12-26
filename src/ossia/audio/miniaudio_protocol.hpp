@@ -381,6 +381,11 @@ public:
     }
     m_active = false;
     m_aggregate.reset();
+#if !defined(__EMSCRIPTEN__)
+    // ma_device_uninit() waits for the device's thread: no callback after it.
+    // Not with WebAudio, whose callbacks are not on a thread it waits for.
+    stop_received = true;
+#endif
   }
 
   ~miniaudio_engine() override { stop(); }
