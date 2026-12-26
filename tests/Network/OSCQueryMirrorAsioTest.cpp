@@ -17,6 +17,7 @@
 #include <boost/asio/ip/udp.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -130,6 +131,69 @@ TEST_CASE("legacy mirror: destroyed without a device", "[oscquery][mirror]")
   auto proto = std::make_unique<ossia::oscquery::oscquery_mirror_protocol>(url(1));
   proto.reset();
   SUCCEED();
+}
+
+namespace
+{
+//! A legacy mirror connected to a scripted server that announced `host_info`,
+//! once the mirror has handled it
+struct legacy_mirror_on_peer
+{
+  explicit legacy_mirror_on_peer(const std::string& host_info)
+      : proto{new ossia::oscquery::oscquery_mirror_protocol(
+          url(peer.port()), free_udp_port())}
+      , dev{std::unique_ptr<ossia::oscquery::oscquery_mirror_protocol>(proto), "mirror"}
+  {
+    proto->set_command_callback([this] { handled = true; });
+    peer.send(true, host_info);
+    peer.send(true, R"_({"COMMAND":"PATH_ADDED"})_");
+    REQUIRE(ossia::test::wait_until([&] { return handled.load(); }));
+    param = create_node(dev.get_root_node(), "/f").create_parameter(ossia::val_type::FLOAT);
+  }
+
+  ws_test_peer peer;
+  std::atomic_bool handled{};
+  ossia::oscquery::oscquery_mirror_protocol* proto{};
+  generic_device dev;
+  parameter_base* param{};
+};
+
+const std::string osc_f_half{"/f\0\0,f\0\0\x3f\0\0\0", 12};
+}
+
+TEST_CASE(
+    "legacy mirror: values stay on the WebSocket for an IPv6 OSC server",
+    "[oscquery][mirror][ipv6]")
+{
+  legacy_mirror_on_peer m{
+      R"_({"NAME":"v6","OSC_IP":"2001:db8::1","OSC_PORT":1234,"OSC_TRANSPORT":"UDP","EXTENSIONS":{}})_"};
+  CHECK(m.proto->push(*m.param, ossia::value{0.5f}));
+  CHECK(ossia::test::wait_until([&] {
+    auto msgs = m.peer.messages();
+    return std::ranges::find(msgs, osc_f_half) != msgs.end();
+  }));
+}
+
+TEST_CASE(
+    "legacy mirror: an IPv4-mapped OSC address is sent to over UDP",
+    "[oscquery][mirror][ipv6]")
+{
+  boost::asio::io_context io;
+  boost::asio::ip::udp::socket sink{io, {boost::asio::ip::address_v4::loopback(), 0}};
+  legacy_mirror_on_peer m{
+      R"_({"NAME":"mapped","OSC_IP":"::ffff:127.0.0.1","OSC_PORT":)_"
+      + std::to_string(sink.local_endpoint().port())
+      + R"_(,"OSC_TRANSPORT":"UDP","EXTENSIONS":{}})_"};
+  CHECK(m.proto->push(*m.param, ossia::value{0.5f}));
+
+  std::array<char, 64> buf{};
+  std::size_t received = 0;
+  sink.async_receive(boost::asio::buffer(buf), [&](auto ec, std::size_t n) {
+    if(!ec)
+      received = n;
+  });
+  io.run_for(2s);
+  CHECK(std::string(buf.data(), received) == osc_f_half);
 }
 
 TEST_CASE("asio mirror: open and close slots see the new state", "[oscquery][mirror]")
