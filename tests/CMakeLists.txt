@@ -446,4 +446,52 @@ else()
     "${CMAKE_CURRENT_BINARY_DIR}/testdata/qml/Ossia/qmldir")
 endif()
 
+# Tests that use fixed ports take a lock for each of them: ctest -j runs at
+# the same time only tests that share none. The locks hold within one ctest
+# call, not between two builds on one machine. Those marked (read) are read
+# from the sources, the others were measured with strace on bind() and
+# connect(). The legacy mirror binds 10203 unless it is given a port.
+set(OSSIA_TEST_FIXED_PORTS
+  "OSCTest:9996,9997"
+  "DeviceTest:9996,9997,13579,13580"                          # (read)
+  "QtTest:1234,5678"                                          # (read)
+  "QmlTest:5678,10203"                                        # (read)
+  "MultiplexTest:9996,9997,9998,1234,5678"                     # (read)
+  "OSC_TCP_CobsTest:1234"
+  "OSC_TCP_SizeTest:1234"
+  "OSC_TCP_SlipTest:1234"
+  "OSC_UDPTest:4478,9875"
+  "OSC_WS_Test:8086"
+  "WSLoggerTest:5567"
+  "HttpClientRequestTest:19999"
+  "SocketLifetimeTest:23451,23452"
+  "OSCDeviceReleaseUnderTrafficTest:23461,23471,23481,23491,23501,23511,23512,23521,23522,23531,23532,23541"
+  "OSCQueryTest:1234,1246,5678,5696,5697,10000,10001,10020"    # (read)
+  "OSCQueryDeviceTest:1234,4567,5678,10203"                   # (read)
+  "OSCQueryDenseTest:5478,5678"                               # (read)
+  "OSCQueryEchoThreadsTest:1740,5740,11740,11741"             # (read)
+  "OSCQueryAccessTest:1770,1771,5770,5771"                    # (read)
+  "OSCQuerySenderTest:1730,5730,41730"                        # (read)
+  "OSCQueryStreamingPortTest:1814,1815,1816,5814,5815"        # (read)
+  "OSCQueryMirrorHostInfoLockTest:1800,5800,10800"            # (read)
+  "OSCQuerySetDeviceTest:1796,1797,5796,5797"                 # (read)
+  "OSCQueryStopUdpTest:1795,5795"                             # (read)
+  "OSCQueryTreeCallbackTest:1234,5678,10203"                  # (read)
+  "OSCQueryValueCallbackTest:1234,5678,10203"                 # (read)
+  "OSCQueryRename:1234,5678,10001"                            # (read)
+  "MinuitTest:13579,13580"                                    # (read)
+  "Cpp98Test:1234,5678,10203"                                 # (read)
+  "api_c:1745,5745,10203"                                     # (read)
+)
+foreach(entry ${OSSIA_TEST_FIXED_PORTS})
+  string(REPLACE ":" ";" entry "${entry}")
+  list(GET entry 0 name)
+  list(GET entry 1 ports)
+  if(TEST ossia_target_${name})
+    string(REPLACE "," ";" ports "${ports}")
+    list(TRANSFORM ports PREPEND "port_")
+    set_tests_properties(ossia_target_${name} PROPERTIES RESOURCE_LOCK "${ports}")
+  endif()
+endforeach()
+
 include(CTest)
