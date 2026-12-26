@@ -39,6 +39,34 @@ bool wait_for(F f, std::chrono::milliseconds timeout)
   return f();
 }
 
+//! A blocking accept() does not return when its acceptor is closed from
+//! another thread: a connection wakes it
+void wake_accept(const tcp::acceptor& acceptor)
+{
+  boost::asio::io_context io;
+  tcp::socket s{io};
+  boost::beast::error_code ec;
+  s.connect(acceptor.local_endpoint(), ec);
+}
+
+//! Runs a context on a thread, and stops and joins it however the test leaves
+struct context_thread
+{
+  boost::asio::io_context& ctx;
+  std::thread thread;
+  template <typename F>
+  context_thread(boost::asio::io_context& c, F f)
+      : ctx{c}
+      , thread{std::move(f)}
+  {
+  }
+  ~context_thread()
+  {
+    ctx.stop();
+    thread.join();
+  }
+};
+
 // A server that takes one connection and sends nothing. Alive, it reads, and
 // so answers the pings; frozen, it reads nothing after the handshake, as a
 // machine gone would.
@@ -82,8 +110,7 @@ struct silent_server
   ~silent_server()
   {
     done = true;
-    boost::beast::error_code ec;
-    acceptor.close(ec);
+    wake_accept(acceptor);
     thread.join();
   }
   std::string url() const
@@ -146,10 +173,15 @@ TEST_CASE("ws_client_pings_at_its_interval", "[websocket]")
   silent_server s{true};
   client c{s.url(), 4000ms, 100ms};
   REQUIRE(wait_for([&] { return c.ws.connected(); }, 2000ms));
+  const auto start = std::chrono::steady_clock::now();
+  const int before = s.pings;
   std::this_thread::sleep_for(1000ms);
-  INFO("pings received by the server: " << s.pings.load());
-  CHECK(s.pings >= 6);
-  CHECK(s.pings <= 12);
+  const int pings = s.pings - before;
+  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - start);
+  INFO("pings received by the server: " << pings << " in " << elapsed.count() << " ms");
+  CHECK(pings >= 6);
+  CHECK(pings <= elapsed / 100ms + 2);
   CHECK(c.ws.connected());
 }
 
@@ -200,20 +232,35 @@ TEST_CASE("ws_client_without_idle_timeout_keeps_a_frozen_server", "[websocket]")
 TEST_CASE("ws_client_destroyed_with_a_ping_in_flight", "[websocket]")
 {
   // The context keeps running after the client is gone, as a device's shared
-  // network context does: what the keepalive left pending reaches nothing
+  // network context does: what the keepalive left pending reaches nothing.
+  // The server reads nothing and the client has filled the connection, so
+  // the ping that the keepalive starts cannot be written.
   silent_server s{false};
   boost::asio::io_context ctx;
   auto ws = std::make_unique<ossia::net::websocket_client_beast>(ctx);
-  ws->set_idle_timeout(100ms);
+  struct close_counter
+  {
+    std::atomic_int n{0};
+    void on_close() { n++; }
+  } closes;
+  ws->set_idle_timeout(10s);
+  ws->set_ping_interval(50ms);
+  ws->on_close.connect<&close_counter::on_close>(closes);
   ws->connect(s.url());
-  std::thread t{[&] { ctx.run_for(1500ms); }};
+  auto guard = boost::asio::make_work_guard(ctx);
+  context_thread t{ctx, [&] { ctx.run(); }};
   REQUIRE(wait_for([&] { return ws->connected(); }, 1000ms));
-  std::this_thread::sleep_for(70ms);
+
+  const std::string chunk(1 << 20, 'x');
+  for(int i = 0; i < 16; i++)
+    ws->send_binary_message(chunk);
+  std::this_thread::sleep_for(300ms);
+  REQUIRE(ws->connected());
+
   ws->stop();
   ws.reset();
-  t.join();
-  ctx.restart();
-  ctx.run_for(300ms);
+  std::this_thread::sleep_for(300ms);
+  CHECK(closes.n == 0);
 }
 
 namespace
@@ -250,8 +297,8 @@ struct scripted_server
   ~scripted_server()
   {
     done = true;
-    boost::beast::error_code ec;
-    acceptor.close(ec);
+    for(int i = 0; i < 2; i++)
+      wake_accept(acceptor);
     thread.join();
   }
   std::string url() const
@@ -325,7 +372,7 @@ TEST_CASE("ws_client_reconnected_after_a_part_of_a_message", "[websocket]")
   ws.on_close.connect<&close_counter::on_close>(closes);
   ws.connect(s.url());
   auto guard = boost::asio::make_work_guard(ctx);
-  std::thread t{[&] { ctx.run(); }};
+  context_thread t{ctx, [&] { ctx.run(); }};
   REQUIRE(wait_for([&] { return closes.n.load() == 1; }, 3000ms));
   ws.connect(s.url());
   CHECK(wait_for([&] {
@@ -338,9 +385,6 @@ TEST_CASE("ws_client_reconnected_after_a_part_of_a_message", "[websocket]")
     CHECK(messages[0] == "hello");
   }
   ws.stop();
-  guard.reset();
-  ctx.stop();
-  t.join();
 }
 
 TEST_CASE("ws_client_stopped_on_another_thread_arms_no_more_keepalive", "[websocket]")
@@ -354,10 +398,47 @@ TEST_CASE("ws_client_stopped_on_another_thread_arms_no_more_keepalive", "[websoc
   ws.set_ping_interval(20ms);
   ws.connect(s.url());
   auto ran_out = std::async(std::launch::async, [&] { ctx.run(); });
+  struct stop_on_exit
+  {
+    boost::asio::io_context& ctx;
+    ~stop_on_exit() { ctx.stop(); }
+  } stopper{ctx};
   REQUIRE(wait_for([&] { return ws.connected(); }, 2000ms));
   std::this_thread::sleep_for(100ms);
   ws.stop();
   CHECK(ran_out.wait_for(2000ms) == std::future_status::ready);
-  ctx.stop();
-  ran_out.wait();
+}
+
+TEST_CASE("ws_client_counts_its_silence_from_the_last_bytes", "[websocket]")
+{
+  // A message, then nothing: the connection closes one idle timeout after
+  // the message, not after the next tick of the keepalive has seen it
+  std::atomic<std::chrono::steady_clock::time_point::rep> sent{};
+  scripted_server s{1, [&](int, tcp::socket& sock, std::atomic_bool& done) {
+    std::this_thread::sleep_for(100ms);
+    write_bytes(sock, std::string_view{"\x81\x02hi", 4});
+    sent = std::chrono::steady_clock::now().time_since_epoch().count();
+    while(!done)
+      std::this_thread::sleep_for(10ms);
+  }};
+  client c{s.url(), 1000ms, 900ms};
+  REQUIRE(wait_for([&] { return c.ws.connected(); }, 2000ms));
+  REQUIRE(wait_for([&] { return c.closed.load(); }, 4000ms));
+  const auto closed = std::chrono::steady_clock::now();
+  REQUIRE(sent != 0);
+  const auto after = std::chrono::duration_cast<std::chrono::milliseconds>(
+      closed
+      - std::chrono::steady_clock::time_point{std::chrono::steady_clock::duration{sent}});
+  INFO("closed " << after.count() << " ms after the message");
+  CHECK(after >= 900ms);
+  CHECK(after < 1500ms);
+}
+
+TEST_CASE("ws_client_with_the_smallest_idle_timeout_does_not_flood", "[websocket]")
+{
+  silent_server s{true};
+  client c{s.url(), 1ms};
+  std::this_thread::sleep_for(300ms);
+  INFO("pings received by the server: " << s.pings.load());
+  CHECK(s.pings <= 30);
 }

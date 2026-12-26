@@ -32,6 +32,7 @@ public:
   static constexpr std::chrono::milliseconds default_close_timeout{1'000};
   static constexpr std::chrono::milliseconds default_ping_interval{5'000};
   static constexpr std::chrono::milliseconds default_idle_timeout{15'000};
+  static constexpr std::chrono::milliseconds min_ping_interval{10};
 
   websocket_client_beast(boost::asio::io_context& ctx);
 
@@ -59,7 +60,8 @@ public:
   void set_connect_timeout(std::chrono::milliseconds t) noexcept;
 
   /// The client pings the server at this interval. Above 0 and below the idle
-  /// timeout, or half the idle timeout is used. Before connect().
+  /// timeout, or half the idle timeout is used; at least min_ping_interval.
+  /// Before connect().
   void set_ping_interval(std::chrono::milliseconds t) noexcept;
 
   /// With nothing at all from the server for this long, any frame or part of
