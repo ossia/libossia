@@ -391,10 +391,10 @@ public:
     return OscMode::on_received_message(*this, m);
   }
 
-  //! Connections are accepted from here rather than from the constructor (the
-  //! server is bound there): what they receive is applied on the thread of the
-  //! context to the device, which may still be being constructed on another
-  //! thread until it calls this.
+  //! Connections are accepted from here rather than from the constructor:
+  //! what they receive is applied on the thread of the context to the device,
+  //! which may still be being constructed on another thread until it calls
+  //! this.
   void set_device(ossia::net::device_base& dev) override
   {
     if(m_receive_started)
@@ -533,7 +533,7 @@ public:
   }
 
   //! Reception starts here rather than in the constructor (which connects,
-  //! except a WebSocket client: see websocket_simple_client::receive): what
+  //! except a WebSocket client: see websocket_simple_client_beast::receive): what
   //! the client receives is applied on the thread of the context to the
   //! device, which may still be being constructed on another thread until it
   //! calls this.
