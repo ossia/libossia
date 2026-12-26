@@ -179,11 +179,21 @@ public:
             }
           };
 
+          // The legacy server receives OSC on IPv4 only: asked over the IPv6
+          // loopback, it says where its OSC is received
+          std::string_view osc_ip;
+          if constexpr(requires { proto.get_osc_port(); })
+          {
+            if(local_client_ip == "::1")
+              osc_ip = "127.0.0.1";
+          }
+
           int ws_port = proto.m_websocketServer->local_port();
           if(ws_port == 0)
             ws_port = proto.get_ws_port();
           return oscquery::json_writer::query_host_info(
-              proto.get_device().get_name(), transports(), local_client_ip, ws_port);
+              proto.get_device().get_name(), transports(), local_client_ip, ws_port,
+              osc_ip);
         }
       }
       return {};
