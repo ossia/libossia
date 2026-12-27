@@ -8,6 +8,7 @@
 
 #include <ossia/dataflow/dataflow_fwd.hpp>
 #include <ossia/dataflow/exec_state_facade.hpp>
+#include <ossia/dataflow/node_state.hpp>
 #include <ossia/dataflow/token_request.hpp>
 #include <ossia/detail/small_vector.hpp>
 #include <ossia/detail/string_view.hpp>
@@ -24,6 +25,7 @@ namespace telemetry
 {
 struct bench_tap;
 }
+struct bypass_buffers;
 struct timed_value;
 struct typed_value;
 class state;
@@ -246,6 +248,54 @@ public:
   [[nodiscard]] bool muted() const noexcept { return m_muted; }
 
   /**
+   * A bypassed node no longer runs: what enters the inlet of the route comes
+   * out of its outlet unchanged, and its other outlets give nothing. Its sound
+   * fades from one to the other, during which the node still runs; the notes
+   * it was given and those it holds are released.
+   *
+   * What it holds in memory is kept: a delay still has its content when it
+   * runs again. A node that is also muted is muted.
+   *
+   * The route is only followed by a node that has bypass_buffers.
+   */
+  void set_bypass(bool b, bypass_route route = {}) noexcept;
+  [[nodiscard]] bool bypassed() const noexcept { return m_bypass.bypassed; }
+  [[nodiscard]] node_state state() const noexcept
+  {
+    return m_muted               ? node_state::muted
+           : m_bypass.bypassed ? node_state::bypassed
+                               : node_state::active;
+  }
+
+  //! Gives the node what its fades use, made outside of the execution thread.
+  //! What it had, if anything, is left in @p b, to be released there too.
+  void set_bypass_buffers(std::unique_ptr<bypass_buffers>& b) noexcept;
+  [[nodiscard]] bypass_buffers* bypass_storage() const noexcept
+  {
+    return m_bypass_buffers.get();
+  }
+
+  //! Where the input goes through; not valid if it does not.
+  [[nodiscard]] bypass_route passing_route() const noexcept;
+
+  /**
+   * The inlet whose content is what \p out has: that of a node that forwards,
+   * or of the route of a bypassed one. Null for what the node makes.
+   */
+  [[nodiscard]] const ossia::inlet* passed_inlet(const ossia::outlet& out) const noexcept;
+
+  bypass_control& bypass_state() noexcept { return m_bypass; }
+  [[nodiscard]] const bypass_control& bypass_state() const noexcept { return m_bypass; }
+
+  /**
+   * Called for each request in place of run() while the node is bypassed, for
+   * the nodes whose inputs and outputs are not in their ports (textures...).
+   * The ports themselves are passed through by the graph.
+   */
+  virtual void
+  run_pass_through(const token_request&, bypass_route, exec_state_facade) noexcept;
+
+  /**
    * Indicates that the node implementation does manipulate the floating-point environment
    */
   [[nodiscard]]
@@ -294,6 +344,16 @@ public:
   }
 
   virtual void all_notes_off() noexcept;
+
+  /**
+   * The inlet whose content \p out hands over as it is, for a node that only
+   * passes it on; null for a node that computes what it outputs.
+   *
+   * Textures and geometries are not in the ports: whoever renders follows this
+   * to the nodes that make them.
+   */
+  [[nodiscard]] virtual const ossia::inlet*
+  forwarded_inlet(const ossia::outlet& out) const noexcept;
 
   /**
    * The process this node plays for has stopped: the notes its MIDI outlets
@@ -346,6 +406,7 @@ public:
 protected:
   // Next to the size of requested_tokens: it is all that is read, at each buffer,
   // of the nodes that do not play.
+  bypass_control m_bypass{};
   bool m_executed{};
   bool m_not_threadable : 1 {};
   bool m_not_fp_safe : 1 {};
@@ -382,6 +443,7 @@ public:
 protected:
   inlets m_inlets;
   outlets m_outlets;
+  std::unique_ptr<bypass_buffers> m_bypass_buffers;
   int64_t m_processed_frames{};
   int64_t m_transport_frames{};
 
