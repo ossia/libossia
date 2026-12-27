@@ -257,6 +257,131 @@ TEST_CASE("The pressure follows the note, the rest goes to all", "[note_rack]")
   CHECK(b->received == events{{150, "cc 64"}, {400, "cc 64"}});
 }
 
+TEST_CASE("A pad plays all the notes of its range, as far apart as the keys", "[note_rack][range]")
+{
+  rack_rig r;
+  auto a = r.add_pad(36);
+  a->last = 48;
+  a->settings.sends = 60;
+  r.update();
+
+  SECTION("each key has its own note, and its own end")
+  {
+    r.to_play
+        = {note(true, 35, 10),  note(true, 36, 100), note(true, 40, 110),
+           note(true, 48, 120), note(true, 49, 130), note(false, 40, 200),
+           note(false, 36, 300), note(false, 48, 310)};
+    r.run_to(512);
+    CHECK(
+        a->received
+        == events{
+            {100, "on 60"},
+            {110, "on 64"},
+            {120, "on 72"},
+            {200, "off 64"},
+            {300, "off 60"},
+            {310, "off 72"}});
+    CHECK(a->state->strikes.empty());
+    // Those of its range were played
+    CHECK(r.rack->unanswered[1].load() == ((1u << (35 - 32)) | (1u << (49 - 32))));
+  }
+  SECTION("the pressure of a key goes to its note")
+  {
+    r.to_play
+        = {note(true, 36, 100), note(true, 43, 110), pressure(43, 50, 200),
+           pressure(36, 50, 210)};
+    r.run_to(512);
+    CHECK(only(a->received, "cc") == events{{200, "cc 67"}, {210, "cc 60"}});
+  }
+  SECTION("what it sends stays a note")
+  {
+    a->settings.sends = 120;
+    r.update();
+    r.to_play
+        = {note(true, 44, 100), note(true, 48, 110), note(false, 44, 200),
+           note(false, 48, 300)};
+    r.run_to(512);
+    CHECK(only(a->received, "on") == events{{100, "on 127"}, {110, "on 127"}});
+    // A voice held twice is stopped once more to start again
+    CHECK(only(a->received, "off") == events{{110, "off 127"}, {300, "off 127"}});
+  }
+  SECTION("any key cuts, and any key closes a pad that is toggled")
+  {
+    auto b = r.add_pad(60);
+    a->cuts = {1};
+    a->settings.toggled = true;
+    r.update();
+    r.to_play
+        = {note(true, 60, 100), note(true, 45, 600), note(false, 45, 700),
+           note(true, 38, 1300)};
+    r.run_to(2048);
+    CHECK(only(b->received, "cc 120") == events{{600 + fade, "cc 120"}});
+    CHECK(only(a->received, "on") == events{{600, "on 69"}});
+    CHECK(only(a->received, "off") == events{{1300, "off 69"}});
+    CHECK(a->state->strikes.empty());
+  }
+  SECTION("all notes off ends all of them")
+  {
+    r.to_play = {note(true, 36, 100), note(true, 43, 110), cc(123, 0, 200)};
+    r.run_to(512);
+    const auto at = [&](std::string_view what) { return !only(a->received, what).empty(); };
+    CHECK((at("cc 123") || (at("off 60") && at("off 67"))));
+  }
+}
+
+TEST_CASE("The keys that are held end whatever the range is by then", "[note_rack][range]")
+{
+  rack_rig r;
+  auto a = r.add_pad(36);
+  a->last = 48;
+  r.update();
+  r.to_play
+      = {note(true, 36, 100), note(true, 42, 110), note(true, 48, 120),
+         note(false, 42, 600), note(false, 48, 610), note(false, 36, 620)};
+  r.run_to(512);
+  REQUIRE(only(a->received, "on").size() == 3);
+
+  SECTION("shorter")
+  {
+    a->last = 40;
+  }
+  SECTION("one note")
+  {
+    a->last = 0;
+  }
+  SECTION("elsewhere, and transposed")
+  {
+    a->note = 80;
+    a->last = 90;
+    a->settings.sends = 12;
+  }
+  r.update();
+  r.run_to(1024);
+  CHECK(
+      only(a->received, "off")
+      == events{{600, "off 66"}, {610, "off 72"}, {620, "off 60"}});
+  CHECK(a->state->strikes.empty());
+}
+
+TEST_CASE("Two pads share the notes that both have", "[note_rack][range]")
+{
+  rack_rig r;
+  auto low = r.add_pad(36);
+  auto high = r.add_pad(48);
+  low->last = 52;
+  high->last = 60;
+  high->settings.sends = 0;
+  r.update();
+  r.to_play
+      = {note(true, 40, 100), note(true, 50, 110), note(true, 58, 120),
+         note(false, 50, 200)};
+  r.run_to(512);
+  CHECK(
+      low->received
+      == events{{100, "on 64"}, {110, "on 74"}, {200, "off 74"}});
+  CHECK(high->received == events{{110, "on 2"}, {120, "on 10"}, {200, "off 2"}});
+}
+
 TEST_CASE("A muted pad cuts nothing, a pad without a graph does", "[note_rack]")
 {
   rack_rig r;

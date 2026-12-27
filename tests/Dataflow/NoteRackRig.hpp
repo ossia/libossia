@@ -24,6 +24,7 @@ struct rack_rig
     rack_pad::settings settings{};
     uint32_t graph{};
     uint8_t note{};
+    uint8_t last{};
     bool enabled{true};
     std::vector<int> cuts;
 
@@ -253,6 +254,7 @@ struct rack_rig
           .settings = p->settings,
           .graph = p->graph,
           .note = p->note,
+          .last_note = p->last,
           .enabled = p->enabled};
       for(int c : p->cuts)
         x.cuts.set(c);

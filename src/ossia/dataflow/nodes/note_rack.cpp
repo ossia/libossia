@@ -37,7 +37,9 @@ void note_rack_node::layout::finish()
   for(int i = 0; i < std::ssize(pads); i++)
   {
     const auto& p = pads[i];
-    answers[p.note & 0x7F].set(i);
+    const int first = p.note & 0x7F;
+    for(int n = first, last = std::max(first, p.last_note & 0x7F); n <= last; n++)
+      answers[n].set(i);
     enabled.set(i, p.enabled);
     if(p.graph == 0)
       continue;
@@ -562,11 +564,13 @@ void note_rack_node::strike(int i, const libremidi::ump& m, bool asked) noexcept
   auto& to = p.out->messages;
   const uint32_t w = m.data[0];
   p.midi1 = (w >> 28) == CMIDI2_MESSAGE_TYPE_MIDI_1_CHANNEL;
+  const int key = (w >> 8) & 0x7F;
+  const int from_lowest = key - (m_layout.pads[i].note & 0x7F);
   rack_pad::strike s{
       .group = uint8_t((w >> 24) & 0xF),
       .channel = uint8_t((w >> 16) & 0xF),
-      .key = uint8_t((w >> 8) & 0x7F),
-      .sent = p.now.sends,
+      .key = uint8_t(key),
+      .sent = uint8_t(std::clamp(p.now.sends + from_lowest, 0, 127)),
       .asked = asked};
   const auto known
       = ossia::find_if(p.strikes, [&](const auto& o) { return o.same_key(s); });

@@ -118,7 +118,8 @@ struct OSSIA_EXPORT rack_pad
     //! Takes the other side down, 0 leaves both as they are.
     float pan{0.f};
     float volume{1.f};
-    //! The note that the graph receives.
+    //! The note that the graph receives for the lowest one of the pad. The others
+    //! are as far from it as their keys are.
     uint8_t sends{60};
     //! A hit starts it and holds its notes, the next one ends them. Otherwise:
     //! while a note is held.
@@ -219,6 +220,8 @@ public:
       //! 0: none.
       uint32_t graph{};
       uint8_t note{};
+      //! It answers to all of them up to there; below note: to that one only.
+      uint8_t last_note{};
       //! Neither muted nor put aside by the solo of another.
       bool enabled{true};
       //! The pads that a hit of this one cuts.
