@@ -641,6 +641,94 @@ TEST_CASE("launcher: down, up, down in a buffer", "[launcher]")
   }
 }
 
+TEST_CASE("launcher: what is asked before the start is for the start", "[launcher]")
+{
+  // The scene 1 starts with the interval, as whatever its clips wait for otherwise
+  const double r = GENERATE(0., 1.);
+  auto ptr = make();
+  auto& f = *ptr;
+  f.add(0, 1, 1, looped(400)).launch.rate = r;
+  f.add(0, 2, 2, looped(400)).launch.rate = r;
+  f.add(1, 1, 3, looped(400)).launch.rate = r;
+  f.clock->set_first(1);
+  f.publish();
+
+  // The two lanes together
+  hits scene, other;
+  for(int i = 0; i < 6; i++)
+  {
+    scene.push_back({i * 100, 1. + 3.});
+    other.push_back({i * 100, 2. + 3.});
+  }
+  SECTION("nothing: the scene")
+  {
+    f.root->start();
+    f.play(576);
+    CHECK(f.heard() == scene);
+  }
+  SECTION("a clip: its lane plays it, and the others the scene")
+  {
+    f.press(2);
+    f.root->start();
+    f.play(576);
+    CHECK(f.heard() == other);
+    CHECK(f.status(0).playing == 2);
+    CHECK(f.status(1).playing == 3);
+  }
+  SECTION("a clip, between two bars: its lane waits, without the scene")
+  {
+    f.press(2);
+    f.root->start();
+    f.root->offset(at(300));
+    f.play(1600);
+    // On the next bar, 700 samples later
+    const int64_t begins = r > 0. ? 700 : 0;
+    const auto heard = f.heard();
+    const auto first = ossia::find_if(
+        heard, [](const hit& h) { return h.value == 2. || h.value == 2. + 3.; });
+    REQUIRE(first != heard.end());
+    CHECK(first->sample == begins);
+    // The other lane is alone until then
+    CHECK(std::all_of(heard.begin(), first, [](const hit& h) { return h.value == 3.; }));
+    CHECK(ossia::none_of(
+        heard, [](const hit& h) { return h.value == 1. || h.value == 1. + 3.; }));
+    CHECK(f.status(0).playing == 2);
+  }
+  SECTION("only for this start")
+  {
+    f.press(2);
+    f.root->start();
+    f.play(576);
+    f.root->stop();
+    f.g.state(*f.st);
+    const auto from = int64_t(f.out->samples.size());
+    f.root->start();
+    f.play(576);
+    CHECK(f.status(0).playing == 1);
+    CHECK(f.heard(from).front() == hit{from, 1. + 3.});
+  }
+}
+
+TEST_CASE("launcher: a toggle that waits to start again is stopped", "[launcher]")
+{
+  auto ptr = make();
+  auto& f = *ptr;
+  f.add(0, 1, 1, looped(400)).launch.mode = launch_mode::toggle;
+  f.start();
+  f.play_to(64);
+  f.ask(launcher_request::press, 1, 5, 0.);
+  // On the next bar
+  f.ask(launcher_request::start, 1, 20, 1.);
+  f.play(64);
+  CHECK(f.status(0).playing == 1);
+  CHECK(f.status(0).waits == lane_status::start);
+  f.ask(launcher_request::press, 1, 0, 0.);
+  f.play(1500);
+  CHECK(f.heard() == hits{{69, 1.}});
+  CHECK(f.status(0).playing == -1);
+  CHECK(f.status(0).waits == lane_status::nothing);
+}
+
 TEST_CASE("launcher: a released gate which waited does not start", "[launcher]")
 {
   auto ptr = make();
