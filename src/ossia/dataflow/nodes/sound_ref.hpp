@@ -34,6 +34,16 @@ public:
     m_sampler.set_sound(hdl, channels, sampleRate);
   }
 
+  //! See sound_processing_info::prepare_start()
+  void prepare_start(
+      double timeline_tempo, ossia::exec_state_facade e, time_value from = {})
+  {
+    m_sampler.refresh();
+    if(m_sampler.channels())
+      sound_processing_info::prepare_start(
+          m_sampler, timeline_tempo, e, int(m_sampler.m_dataSampleRate), from);
+  }
+
   void run(const ossia::token_request& t, ossia::exec_state_facade e) noexcept override
   {
     read_file_inlet();

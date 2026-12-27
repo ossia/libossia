@@ -73,7 +73,10 @@ struct repitch_stretcher
     while(int(repitchers.size()) < channels)
     {
       repitchers.emplace_back(preset, bufferSize);
+      repitchers.back().input_buffer.reserve(4 * bufferSize);
     }
+    input_channels.reserve(channels);
+    output_buffer.reserve(4 * bufferSize);
   }
 
   std::vector<float*> input_channels;
@@ -85,7 +88,16 @@ struct repitch_stretcher
   // libsamplerate auto-pads its FIR ring; see src_sinc.c:1175.
   [[nodiscard]] static constexpr int64_t start_delay() noexcept { return 0; }
 
-  void transport(int64_t date) { next_sample_to_read = date; }
+  void transport(int64_t date) noexcept
+  {
+    next_sample_to_read = date;
+    for(auto& r : repitchers)
+    {
+      if(r.resampler)
+        src_reset(r.resampler);
+      r.data.clear();
+    }
+  }
 
   template <typename T>
   void
@@ -169,7 +181,7 @@ struct repitch_stretcher
       while(num_samples_available < samples_to_write)
       {
         audio_fetcher.fetch_audio_backward(
-            next_sample_to_read, samples_to_read, input_channels.data());
+            next_sample_to_read - 1, samples_to_read, input_channels.data());
 
         SRC_DATA data;
         for(std::size_t i = 0; i < chan; ++i)
