@@ -764,6 +764,35 @@ void launcher::add_event(const event& e) noexcept
 void launcher::take_events(const token_request& tok) noexcept
 {
   m_events.clear();
+  const auto take_requests = [&](request_order at_start) {
+    const int32_t end = tok.start_sample >= 0 && tok.length_sample > 0
+                            ? tok.start_sample + tok.length_sample
+                            : std::numeric_limits<int32_t>::max();
+    auto kept = m_requests.begin();
+    for(auto& q : m_requests)
+    {
+      if(q.buffer >= 0 && q.buffer != m_buffer)
+        q.request.sample = -1;
+      q.buffer = m_buffer;
+      if(q.request.sample >= end)
+      {
+        *kept++ = q;
+        continue;
+      }
+      event e;
+      e.request = q.request;
+      e.order = q.order;
+      if(m_starting)
+        e.order.date = std::max(e.order.date, at_start.date);
+      e.into = into_of(q.request.sample);
+      add_event(e);
+    }
+    m_requests.erase(kept, m_requests.end());
+  };
+  // What was asked before the start is for the start: its lanes do not play the
+  // scene that is there.
+  if(m_starting)
+    take_requests(m_scenes ? m_scenes->project(tok).order : request_order{});
   if(m_scenes)
   {
     const auto span = m_scenes->project(tok);
@@ -793,28 +822,8 @@ void launcher::take_events(const token_request& tok) noexcept
     }
   }
   m_new_run = false;
-
-  const int32_t end = tok.start_sample >= 0 && tok.length_sample > 0
-                          ? tok.start_sample + tok.length_sample
-                          : std::numeric_limits<int32_t>::max();
-  auto kept = m_requests.begin();
-  for(auto& q : m_requests)
-  {
-    if(q.buffer >= 0 && q.buffer != m_buffer)
-      q.request.sample = -1;
-    q.buffer = m_buffer;
-    if(q.request.sample >= end)
-    {
-      *kept++ = q;
-      continue;
-    }
-    event e;
-    e.request = q.request;
-    e.order = q.order;
-    e.into = into_of(q.request.sample);
-    add_event(e);
-  }
-  m_requests.erase(kept, m_requests.end());
+  if(!std::exchange(m_starting, false))
+    take_requests({});
 
   if(!m_content->m_triggered.empty())
   {
@@ -960,7 +969,8 @@ void launcher::press(lane& l, placed_clip& c, double rate, int64_t into) noexcep
     case launch_mode::toggle:
       if(plays)
       {
-        if(l.next.kind != lane_status::nothing)
+        // Not only what makes it start again
+        if(l.next.kind != lane_status::nothing && l.next.clip != &c)
           return take_back(l, into);
         return ask_stop(l, c, rate, into);
       }
@@ -2000,6 +2010,7 @@ void launcher::state(const token_request& tok)
 void launcher::start()
 {
   m_new_run = true;
+  m_starting = true;
   for(const auto c : m_content->m_triggered)
     c->trigger->skip();
 }

@@ -1780,17 +1780,6 @@ TEST_CASE("The first scene starts with its interval", "[scene_clock][first]")
     f.run(1);
     CHECK(f.seen == changes{{0, 0, 3, scene_source::gui}});
   }
-  SECTION("skipped once")
-  {
-    f.clock->skip_first();
-    f.root->start();
-    f.run(2);
-    CHECK(f.seen.empty());
-    f.root->stop();
-    f.root->start();
-    f.run(1);
-    CHECK(f.seen.size() == 1);
-  }
 }
 
 TEST_CASE("A marker that rounds to the end of its buffer opens the next one",

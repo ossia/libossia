@@ -206,8 +206,7 @@ void scene_clock::apply_markers(const token_request& tok, span sp) noexcept
 void scene_clock::apply_first(const token_request& tok, span sp) noexcept
 {
   const bool opening = std::exchange(m_opening, false);
-  const bool skipped = std::exchange(m_skip_first, false);
-  if(!opening || skipped || find(m_first) < 0 || m_current >= 0 || m_at_end >= 0
+  if(!opening || find(m_first) < 0 || m_current >= 0 || m_at_end >= 0
      || !m_requests.empty())
     return;
   const auto marker
@@ -953,7 +952,6 @@ void scene_clock::stop() noexcept
   m_changes.clear();
   m_ticked_until = 0;
   m_opening = false;
-  m_skip_first = false;
   m_at_end = -1;
   if(m_current >= 0)
     m_seq++;
@@ -968,10 +966,9 @@ void scene_clock::stop() noexcept
 void scene_clock::seek() noexcept
 {
   const auto scene = seek_scope::is_known() ? m_sought.scene : -1;
-  const bool opening = m_opening, skip = m_skip_first;
+  const bool opening = m_opening;
   stop();
   m_opening = opening;
-  m_skip_first = skip;
   m_sought.scene = scene;
 }
 

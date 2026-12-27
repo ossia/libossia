@@ -573,6 +573,8 @@ private:
   uint64_t m_random{0x9E3779B97F4A7C15ull};
   std::atomic<uint32_t> m_refused{};
   bool m_new_run{true};
+  //! Nothing was played since the start
+  bool m_starting{true};
   bool m_backwards{};
   //! There are late stops.
   bool m_late{};

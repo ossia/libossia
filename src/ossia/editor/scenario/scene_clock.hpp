@@ -262,8 +262,6 @@ public:
   //! The scene that starts with the interval, unless a marker or a request gives one
   //! there. -1: none
   void set_first(int32_t scene) noexcept { m_first = scene; }
-  //! Not the next time: something else was asked
-  void skip_first() noexcept { m_skip_first = true; }
   [[nodiscard]] bool has_markers() const noexcept { return !m_markers.empty(); }
 
   //! The latest request wins: without room for it the oldest goes. Returns
@@ -491,7 +489,6 @@ private:
   uint32_t m_refused{};
   //! The interval has started, and nothing of it was played
   bool m_opening{};
-  bool m_skip_first{};
 
   scene_snapshot m_published;
   ossia::triple_buffer<scene_snapshot> m_snapshot;
