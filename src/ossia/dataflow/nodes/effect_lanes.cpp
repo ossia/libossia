@@ -88,7 +88,7 @@ struct effect_grid_node::visitor
       self.flush(tk, tick, position);
   }
   void main_point() const noexcept { }
-  void after_main_point(int64_t) const noexcept { }
+  void after_point(int64_t) const noexcept { }
   void step(int i, int64_t n, double position, double unit, int64_t offset) const noexcept
   {
     auto& l = self.lanes[i];
@@ -534,6 +534,8 @@ void effect_grid_node::evaluate(const token_request& tk, double ratio) noexcept
   const bool joining = join(tk);
   if(joining)
     start_on_request(count);
+  if(turn(grid(), tk))
+    m_refresh = true;
   if(transport_requested || (joining && tick.timed))
   {
     transport_requested = false;

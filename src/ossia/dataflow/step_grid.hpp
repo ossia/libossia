@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <utility>
 
 namespace ossia
 {
@@ -224,9 +225,9 @@ struct step_tick
   //! The first sample the tick writes.
   int64_t start{};
   bool rewinding{};
-  //! Without musical time (no tempo anywhere) or going backwards, every lane
-  //! takes one step per point of the pattern's grid and plays it at once:
-  //! there is no musical position to schedule anything at.
+  //! Without musical time (no tempo anywhere) every lane takes one step per point
+  //! of the pattern's grid. Then, or going backwards, it plays it at once: nothing
+  //! is scheduled ahead.
   bool timed{};
 
   step_tick(const token_request& tk, double samplesratio) noexcept
@@ -318,6 +319,8 @@ public:
     reset();
     current = 0;
     origin = position;
+    m_rewinding = false;
+    m_lost = false;
   }
 
   static double quarters_in_bar(const token_request& tk) noexcept
@@ -409,9 +412,36 @@ public:
     }
     if(grid.length() <= 0 || grid.division() <= 0)
       return;
+    count_from_origin(grid, tk);
+  }
+
+  //! Once the pattern has an origin, before it walks a tick. The counters are put
+  //! where the tick starts if it goes the other way than the last one, since only
+  //! the position tells on which side of a point it turned, or if the last one had
+  //! more points than are walked. True if they were.
+  template <typename Grid>
+  bool turn(const Grid& grid, const token_request& tk) noexcept
+  {
+    const bool turned = std::exchange(m_rewinding, tk.backward()) != tk.backward();
+    const bool lost = std::exchange(m_lost, false);
+    if((!turned && !lost) || !ossia::safe_isfinite(origin)
+       || !ossia::safe_isfinite(tk.musical_start_position)
+       || tk.musical_start_position == tk.musical_end_position || grid.length() <= 0
+       || grid.division() <= 0)
+      return false;
+    count_from_origin(grid, tk);
+    return true;
+  }
+
+private:
+  template <typename Grid>
+  void count_from_origin(const Grid& grid, const token_request& tk) noexcept
+  {
+    const double at = tk.musical_start_position;
     const double bar = quarters_in_bar(tk);
     const double bar_line = tk.musical_start_last_bar;
     const int64_t steps = points_between(origin, at, bar_line, bar, grid.division());
+    m_counted_at = at;
     main_played = steps;
     current = int(steps % grid.length());
     const int n = std::min(int(grid.lane_count()), max_lanes);
@@ -420,6 +450,7 @@ public:
           = points_between(origin, at, bar_line, bar, grid.lane_division(i));
   }
 
+public:
   //! Puts the lanes flagged in resync_lane where they would be had they always
   //! played: a lane on the pattern's grid on its count, another on the points
   //! of its own grid since the origin. Calls resynced(i) for each.
@@ -549,7 +580,7 @@ public:
    *  - step(lane, n, position, unit, offset): lane `lane` starts its n-th step,
    *    at `position` in quarters, `unit` quarters long, `offset` samples into
    *    the tick;
-   *  - after_main_point(offset).
+   *  - after_point(offset).
    */
   template <typename Grid, typename Visitor>
   void walk(
@@ -573,19 +604,35 @@ public:
     // their own grid, but in time order with the others: what is due goes out
     // before each point, so nothing pushed later can fall before it.
     int count = 0;
+    bool all = true;
     const auto collect = [&](int div, bool main) {
+      int points = 0;
       tk.for_each_quantification_date(div, [&](const auto& q) {
+        points++;
         // Through the tick's one musical-position -> sample map, not through
         // the point's date: the date is truncated to a whole flick, so
         // flooring it into a sample rounds twice and puts the step a sample
         // before the metronome click on the same bar line.
         const int64_t offset = tk.physical_position(q.position, tick.ratio);
-        if(offset >= from && offset < to && count < max_points)
+        if(offset < from || offset >= to)
+          return;
+        // Counted from there, it has not been reached yet
+        if(tick.rewinding && m_counted_at == tk.musical_start_position
+           && q.position >= m_counted_at - 1e-9)
+          return;
+        if(count < max_points)
           m_points[count++] = {q.position, offset, div, main};
+        else
+          all = false;
       });
+      all &= points < token_request::max_quantification_points;
     };
     collect(division, true);
-    if(tick.timed)
+    // Without musical time every lane steps with the pattern
+    const bool own_grids
+        = tick.timed
+          || (tick.rewinding && tk.musical_end_position < tk.musical_start_position);
+    if(own_grids)
     {
       std::array<bool, max_division + 1> walked{};
       walked[division] = true;
@@ -600,9 +647,9 @@ public:
       }
       std::sort(
           m_points.begin(), m_points.begin() + count,
-          [](const grid_point& a, const grid_point& b) {
+          [back = tick.rewinding](const grid_point& a, const grid_point& b) {
         if(a.position != b.position)
-          return a.position < b.position;
+          return (a.position < b.position) != back;
         return a.main > b.main;
       });
     }
@@ -633,6 +680,7 @@ public:
           for(int i = 0; i < lane_count; i++)
             if(grid.leads(i) == bool(leads) && grid.lane_division(i) == q.division)
               step(i, q);
+        visitor.after_point(q.offset);
         continue;
       }
 
@@ -649,9 +697,9 @@ public:
       for(int leads = 1; leads >= 0; leads--)
         for(int i = 0; i < lane_count; i++)
           if(grid.leads(i) == bool(leads)
-             && (!tick.timed || grid.lane_division(i) == division))
+             && (!own_grids || grid.lane_division(i) == division))
             step(i, q);
-      visitor.after_main_point(q.offset);
+      visitor.after_point(q.offset);
 
       if(!tick.rewinding)
       {
@@ -659,6 +707,8 @@ public:
         main_played++;
       }
     }
+
+    m_lost |= !all;
   }
 
 private:
@@ -672,6 +722,11 @@ private:
     bool main{};
   };
   static constexpr int max_points = 2048;
+  //! Where the counters were last put from the position, in quarters.
+  double m_counted_at = std::numeric_limits<double>::quiet_NaN();
+  bool m_rewinding{};
+  //! The last tick had more points than were walked.
+  bool m_lost{};
   std::array<grid_point, max_points> m_points{};
 };
 }

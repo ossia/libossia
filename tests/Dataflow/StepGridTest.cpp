@@ -46,7 +46,7 @@ struct recorder
   {
     out.push_back({i, n, offset});
   }
-  void after_main_point(int64_t) const { }
+  void after_point(int64_t) const { }
 };
 
 //! 6000 samples per quarter: a sixteenth every 1500.
@@ -72,6 +72,7 @@ std::vector<stepped> play(W& w, const grid& g, int64_t from, int64_t to)
   std::vector<stepped> res;
   const auto tk = ticks(from, to);
   w.join(tk);
+  w.turn(g, tk);
   w.walk(
       g, tk, ossia::step_tick{tk, 1.}, 0, std::numeric_limits<int64_t>::max(),
       recorder{res});
@@ -100,6 +101,59 @@ TEST_CASE("step grid: rewinding crosses the same steps", "[step]")
   REQUIRE(back.size() == 2);
   CHECK(back[0].n == 2);
   CHECK(back[1].n == 1);
+}
+
+TEST_CASE("step grid: rewinding, a lane keeps to its own division", "[step][speed]")
+{
+  ossia::step_walker<> w;
+  const grid g{4, 16, {{1}, {2, 3, 8}, {3, 5, 7}}};
+  play(w, g, 0, 23000);
+  play(w, g, 23000, 7000);
+
+  ossia::step_walker<> there;
+  const auto tk = ticks(7000, 7100);
+  there.join(tk);
+  there.reposition(g, tk);
+  CHECK(w.main_played == there.main_played);
+  for(int i = 0; i < 3; i++)
+  {
+    CAPTURE(i);
+    CHECK(w.lanes[i].played == there.lanes[i].played);
+  }
+}
+
+TEST_CASE("step grid: turning anywhere, the steps are where they were", "[step][speed]")
+{
+  ossia::step_walker<> w;
+  const grid g{4, 16, {{1}, {2, 3, 8}}};
+  // On the point of a step, and between two
+  for(int64_t turn : {1500, 1501, 3000, 4000})
+    for(int64_t back : {0, 1, 1500, 1600, 3000})
+    {
+      CAPTURE(turn, back);
+      play(w, g, 0, turn);
+      if(back < turn)
+      {
+        play(w, g, turn, back);
+        play(w, g, back, turn);
+      }
+      play(w, g, turn, 9000);
+      CHECK(w.main_played == 6);
+      CHECK(w.lanes[0].played == 6);
+      CHECK(w.lanes[1].played == 3);
+      play(w, g, 9000, 0);
+    }
+}
+
+TEST_CASE("step grid: after more points than are walked, it lands on its step", "[step][speed]")
+{
+  ossia::step_walker<> w;
+  const grid g{4, 16, {{1}, {2, 3, 8}}};
+  play(w, g, 0, 1500 * 4001);
+  play(w, g, 1500 * 4001, 1500 * 4002);
+  CHECK(w.main_played == 4002);
+  CHECK(w.lanes[0].played == 4002);
+  CHECK(w.lanes[1].played == 2001);
 }
 
 TEST_CASE("step grid: a jump lands on the step that would play there", "[step]")

@@ -548,10 +548,13 @@ struct token_request
     return res;
   }
 
+  static constexpr int max_quantification_points = 1024;
+
   //! Calls `f` with every quantification point of this tick, in order, the
   //! way get_quantification_dates() lists them - without building the list,
   //! so that the audio thread can walk the points without allocating.
-  //! At most 1024 points: a tick spanning more means the rate is nonsense.
+  //! At most max_quantification_points: a tick spanning more means the rate is
+  //! nonsense.
   template <typename F>
   void for_each_quantification_date(double rate, F&& f) const noexcept
   {
@@ -618,7 +621,7 @@ struct token_request
       f(quantification_point{d, index, musical_position});
       // A tick spanning this many points means the rate is nonsense: stop
       // rather than run forever.
-      return ++count < 1024;
+      return ++count < max_quantification_points;
     };
 
     if(rate <= 1.)
