@@ -362,6 +362,38 @@ TEST_CASE("effect lanes, MIDI: all steps off, the output is the input", "[effect
           {3, "off 50"}, {10, "on 60"}, {11, "cc 64"}, {11, "cc 1"}, {700, "off 60"}});
 }
 
+TEST_CASE("effect lanes, MIDI: a panic goes through every lane, once", "[effects]")
+{
+  const bool parallel = GENERATE(false, true);
+  const int silence = GENERATE(120, 123);
+  const auto lanes = GENERATE("----", "1111", "-1-1");
+  const auto cut = GENERATE(lane_cut::both, lane_cut::input, lane_cut::output);
+  CAPTURE(parallel, silence, lanes, int(cut));
+  constexpr int count = 4;
+  midi_rig r{
+      {pattern({steps("----"), steps(lanes), steps("----"), steps(lanes)})}, count,
+      parallel};
+  std::vector<std::vector<event>> given(count);
+  for(int i = 0; i < count; i++)
+  {
+    r.lanes[i]->cut = cut;
+    r.fx[i]->f = [&given, i](midi_inlet& in, midi_outlet& out, const token_request& tk) {
+      for(const auto& m : in->messages)
+      {
+        given[i].emplace_back(m.timestamp + tk.prev_date.impl, text(m));
+        out->messages.push_back(m);
+      }
+    };
+  }
+  r.to_play = {cc(silence, 0, 200), cc(silence, 0, 2000)};
+  r.run_to(3000);
+  const auto name = "cc " + std::to_string(silence);
+  const std::vector<event> once{{200, name}, {2000, name}};
+  CHECK(r.heard == once);
+  for(const auto& lane : given)
+    CHECK(lane == once);
+}
+
 TEST_CASE("effect lanes, MIDI: a note ends where it began", "[effects]")
 {
   const bool parallel = GENERATE(false, true);
@@ -1609,7 +1641,10 @@ TEST_CASE("effect lanes, notes to sound: a channel told to be silent is not play
   {
     r.to_play = {note(true, 60, 100), other, cc(silence, 0, 200)};
     r.run_to(6000);
-    CHECK(of_first().empty());
+    CHECK(
+        of_first()
+        == std::vector<event>{{200, "cc " + std::to_string(silence)}});
+    std::erase_if(r.players[0]->given, [](auto& e) { return e.second.starts_with("cc"); });
     CHECK(
         r.players[0]->given
         == std::vector<event>{

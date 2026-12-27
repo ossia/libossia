@@ -1039,6 +1039,31 @@ struct audio_output
 };
 
 /// MIDI ///
+bool is_silence(const libremidi::ump& m) noexcept
+{
+  return silenced_channel(m) >= 0;
+}
+
+//! An All Notes Off and an All Sound Off go everywhere, whatever the lanes are: what
+//! the lanes let through of those is there twice. Returns how many messages are left.
+std::size_t drop_silences(
+    midi_messages& made, std::size_t count, const midi_messages& everywhere) noexcept
+{
+  if(ossia::none_of(everywhere, is_silence))
+    return count;
+  const auto end = made.begin() + count;
+  const auto left = std::remove_if(made.begin(), end, [&](const libremidi::ump& m) {
+    return is_silence(m) && ossia::any_of(everywhere, [&](const libremidi::ump& o) {
+      return o.timestamp == m.timestamp && o.data[0] == m.data[0]
+             && ((m.data[0] >> 28) == CMIDI2_MESSAGE_TYPE_MIDI_1_CHANNEL
+                 || o.data[1] == m.data[1]);
+    });
+  });
+  const auto res = std::size_t(left - made.begin());
+  made.erase(left, end);
+  return res;
+}
+
 //! What the lanes make, then what goes past them: a note that both hold ends with
 //! the last of them.
 class two_streams
@@ -1113,7 +1138,7 @@ public:
     },
         [&](const libremidi::ump& m, bool on) {
       held.track(m);
-      if(notes.route(m, on || always) & midi_lane_route::to_lane)
+      if((notes.route(m, on || always) & midi_lane_route::to_lane) || is_silence(m))
         out->messages.push_back(m);
     });
   }
@@ -1123,10 +1148,10 @@ private:
   void hear() noexcept
   {
     auto& heard = in[0]->messages;
-    const std::size_t made = heard.size();
+    const std::size_t made = drop_silences(heard, heard.size(), in[1]->messages);
     with_changes(lane->taken, in[1]->messages, false, [](const auto&) {
     }, [&](const libremidi::ump& m, bool on) {
-      if(past.route(m, on) & midi_lane_route::to_dry)
+      if((past.route(m, on) & midi_lane_route::to_dry) || is_silence(m))
         heard.push_back(m);
     });
     if(root_inputs()[0]->sources.empty())
@@ -1151,7 +1176,7 @@ private:
     const auto pass = [&](const libremidi::ump& m) {
       held.track(m);
       const note_message n{m};
-      if(n.ends() ? n.held(notes.lane) : on)
+      if(n.ends() ? n.held(notes.lane) : on || is_silence(m))
       {
         notes.lane.track(m);
         o.push_back(m);
@@ -1169,7 +1194,7 @@ private:
       }
       // What ends on this very sample is not started again.
       for(auto i = next; i < messages.size() && messages[i].timestamp == b.sample; i++)
-        if(note_message{messages[i]}.ends() || silenced_channel(messages[i]) >= 0)
+        if(note_message{messages[i]}.ends() || is_silence(messages[i]))
           held.track(messages[i]);
       const auto from = o.size();
       held.play(o, b.sample);
@@ -1284,13 +1309,14 @@ struct midi_output
   {
     o = lanes;
     sort_messages(o, 1);
-    const std::size_t wet = o.size();
+    const std::size_t wet = drop_silences(o, o.size(), dry);
     with_changes(routing.any[midi_port::which], dry, false, [](const auto&) {
     }, [&](const libremidi::ump& m, bool on) {
-      const bool goes_on = notes.route(m, on) & midi_lane_route::to_dry;
+      const bool goes_on
+          = (notes.route(m, on) & midi_lane_route::to_dry) || is_silence(m);
       // What was heard until now still ends.
       const note_message n{m};
-      const bool ends = n.ends() ? n.held(heard) : silenced_channel(m) >= 0;
+      const bool ends = n.ends() ? n.held(heard) : is_silence(m);
       if(!goes_on || (!routing.passes_input() && !ends))
         return;
       heard.track(m);

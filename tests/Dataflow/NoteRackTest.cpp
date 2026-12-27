@@ -257,6 +257,26 @@ TEST_CASE("The pressure follows the note, the rest goes to all", "[note_rack]")
   CHECK(b->received == events{{150, "cc 64"}, {400, "cc 64"}});
 }
 
+TEST_CASE("A panic goes through every pad", "[note_rack]")
+{
+  const int silence = GENERATE(120, 123);
+  rack_rig r;
+  auto played = r.add_pad(36);
+  auto closed = r.add_pad(38);
+  auto muted = r.add_pad(40);
+  muted->enabled = false;
+  r.update();
+  r.to_play = {note(true, 36, 100), cc(silence, 0, 200)};
+  r.run_to(512);
+  const std::pair<int64_t, std::string> all{200, "cc " + std::to_string(silence)};
+  CHECK(played->received == events{{100, "on 60"}, all});
+  CHECK(closed->received == events{all});
+  CHECK(muted->received == events{all});
+  // What each of them gives, as a pad that sounds does
+  std::erase_if(r.notes_heard, [&](const auto& e) { return e != all; });
+  CHECK(r.notes_heard == events{all, all, all});
+}
+
 TEST_CASE("A pad plays all the notes of its range, as far apart as the keys", "[note_rack][range]")
 {
   rack_rig r;
