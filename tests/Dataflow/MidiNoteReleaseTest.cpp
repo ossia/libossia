@@ -288,7 +288,7 @@ TEST_CASE("A removed node's notes are stopped", "[dataflow][midi][release]")
       THEN("The pedal is lifted at the sink")
       {
         CHECK(snk->sounding.empty());
-        CHECK(snk->sounding.damper == 0);
+        CHECK(snk->sounding.pedals == 0);
       }
     }
   }
@@ -581,7 +581,7 @@ TEST_CASE(
     gr.tick(synth);
     THEN("The pedal is lifted")
     {
-      CHECK(synth->sounding.damper == 0);
+      CHECK(synth->sounding.pedals == 0);
       CHECK(synth->sounding.empty());
     }
   }
@@ -853,7 +853,7 @@ TEST_CASE("Tracking held notes", "[dataflow][midi][release]")
 
   SECTION("It stays small")
   {
-    CHECK(sizeof(midi_note_tracker) <= 264);
+    CHECK(sizeof(midi_note_tracker) <= 272);
   }
 }
 

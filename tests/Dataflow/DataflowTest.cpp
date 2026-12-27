@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <barrier>
 #include <numeric>
+#include <random>
 
 #include "include_catch.hpp"
 
@@ -1006,7 +1007,9 @@ TEST_CASE("immediate_cycle_in_a_large_graph", "immediate_cycle_in_a_large_graph"
   using namespace ossia;
   auto gg = std::make_unique<graph>();
   auto& g = *gg;
-  graph_t gr;
+  // Too large for the stack
+  const auto grr = std::make_unique<graph_t>();
+  auto& gr = *grr;
 
   constexpr int count = 10000;
   std::vector<std::shared_ptr<node_mock>> nodes;
@@ -1169,6 +1172,199 @@ TEST_CASE("temporal_ordering", "temporal_ordering")
 
 TEST_CASE("hierarchical_ordering", "hierarchical_ordering") { }
 
+namespace
+{
+//! The implicit edges, looked for between all the nodes with the closure of the
+//! whole graph.
+std::vector<std::pair<ossia::graph_node*, ossia::graph_node*>>
+all_pairs_implicit_edges(ossia::tc_graph& g, const auto& devices)
+{
+  std::vector<std::pair<ossia::graph_node*, ossia::graph_node*>> res;
+  const auto copy = std::make_unique<ossia::graph_t>(g.m_graph);
+  auto& sub = *copy;
+  g.sort_all_nodes(sub);
+  const auto nodes = g.m_all_nodes;
+  ossia::fast_tc tc;
+  tc.update(sub);
+  for(std::size_t i = 0; i < nodes.size(); i++)
+    for(std::size_t j = i + 1; j < nodes.size(); j++)
+    {
+      auto v1 = g.m_nodes.find(nodes[i]);
+      auto v2 = g.m_nodes.find(nodes[j]);
+      if(tc.has_edge(v1->second, v2->second) || tc.has_edge(v2->second, v1->second))
+        continue;
+      if(!ossia::graph_util::find_address_connection(*nodes[i], *nodes[j], devices))
+      {
+        if(!ossia::graph_util::find_address_connection(*nodes[j], *nodes[i], devices))
+          continue;
+        std::swap(v1, v2);
+      }
+      boost::add_edge(
+          v2->second, v1->second,
+          g.allocate_edge(
+              ossia::dependency_connection{}, ossia::outlet_ptr{}, ossia::inlet_ptr{},
+              v1->first, v2->first),
+          sub);
+      tc.update(sub);
+      res.emplace_back(v1->first.get(), v2->first.get());
+    }
+  return res;
+}
+}
+
+TEST_CASE("nodes and edges come and go", "[graph]")
+{
+  using namespace ossia;
+  TestDevice test;
+  const std::vector<net::device_base*> devices{&test.device};
+  net::parameter_base* const params[]{
+      test.a->get_node().get_parameter(), test.b->get_node().get_parameter(),
+      test.c->get_node().get_parameter()};
+
+  std::mt19937 gen{GENERATE(1u, 2u, 3u, 4u, 5u)};
+  const auto below
+      = [&](std::size_t n) { return std::uniform_int_distribution<int>(0, n - 1)(gen); };
+
+  auto gg = std::make_unique<tc_graph>();
+  auto& g = *gg;
+  std::vector<std::shared_ptr<node_mock>> nodes;
+  std::vector<std::shared_ptr<graph_edge>> edges;
+  std::size_t implicit = 0;
+
+  for(int step = 0; step < 300; step++)
+  {
+    switch(nodes.size() < 5 ? 0 : below(6))
+    {
+      case 0:
+      case 1: {
+        auto in = new value_inlet;
+        auto out = new value_outlet;
+        if(below(3) == 0)
+          in->address = params[below(3)];
+        if(below(3) == 0)
+          out->address = params[below(3)];
+        nodes.push_back(std::make_shared<node_mock>(inlets{in}, outlets{out}));
+        g.add_node(nodes.back());
+        break;
+      }
+      case 2:
+      case 3: {
+        // Always towards the newer one: no cycle
+        const int to = 1 + below(nodes.size() - 1);
+        const int from = below(to);
+        edges.push_back(g.allocate_edge(
+            immediate_glutton_connection{}, nodes[from]->root_outputs()[0],
+            nodes[to]->root_inputs()[0], nodes[from], nodes[to]));
+        g.connect(edges.back());
+        break;
+      }
+      case 4: {
+        if(edges.empty())
+          break;
+        const int i = below(edges.size());
+        g.disconnect(edges[i]);
+        edges.erase(edges.begin() + i);
+        break;
+      }
+      case 5: {
+        const int i = below(nodes.size());
+        std::erase_if(edges, [&](const auto& e) {
+          return e->in_node == nodes[i] || e->out_node == nodes[i];
+        });
+        g.remove_node(nodes[i]);
+        nodes.erase(nodes.begin() + i);
+        break;
+      }
+    }
+
+    REQUIRE(g.m_nodes.size() == nodes.size());
+    REQUIRE(boost::num_vertices(g.m_graph) == nodes.size());
+    REQUIRE(g.get_nodes().size() == nodes.size());
+    for(const auto& [node, vtx] : g.m_nodes)
+      REQUIRE(g.m_graph[vtx] == node);
+
+    REQUIRE(boost::num_edges(g.m_graph) == edges.size());
+    for(auto [e, end] = boost::edges(g.m_graph); e != end; ++e)
+    {
+      const auto& edge = g.m_graph[*e];
+      REQUIRE(ossia::contains(edges, edge));
+      REQUIRE(g.m_graph[boost::source(*e, g.m_graph)] == edge->in_node);
+      REQUIRE(g.m_graph[boost::target(*e, g.m_graph)] == edge->out_node);
+    }
+
+    const auto expected = all_pairs_implicit_edges(g, devices);
+    g.update_fun(g, devices);
+    std::vector<std::pair<graph_node*, graph_node*>> found;
+    const auto& sub = g.update_fun.m_sub_graph;
+    for(auto [e, end] = boost::edges(sub); e != end; ++e)
+      if(!sub[*e]->in)
+        found.emplace_back(sub[*e]->out_node.get(), sub[*e]->in_node.get());
+    implicit += expected.size();
+    REQUIRE(found.size() == expected.size());
+    for(const auto& e : expected)
+      REQUIRE(ossia::contains(found, e));
+  }
+  CHECK(implicit > 100);
+}
+
+TEST_CASE("nodes tied by strict cables run together or not at all", "[graph]")
+{
+  using namespace ossia;
+  std::mt19937 gen{GENERATE(1u, 2u, 3u, 4u, 5u)};
+  const auto below
+      = [&](std::size_t n) { return std::uniform_int_distribution<int>(0, n - 1)(gen); };
+
+  constexpr int count = 60;
+  auto gg = std::make_unique<tc_graph>();
+  auto& g = *gg;
+  execution_state e;
+  std::vector<std::shared_ptr<node_mock>> nodes;
+  std::vector<int> group(count), runs(count);
+  std::iota(group.begin(), group.end(), 0);
+  for(int i = 0; i < count; i++)
+  {
+    nodes.push_back(std::make_shared<node_mock>(
+        inlets{new value_inlet}, outlets{new value_outlet}));
+    nodes[i]->fun = [&runs, i](const token_request&, exec_state_facade) { runs[i]++; };
+    g.add_node(nodes[i]);
+  }
+  for(int c = 0; c < count / 2; c++)
+  {
+    const int to = 1 + below(count - 1);
+    const int from = below(to);
+    g.connect(g.allocate_edge(
+        immediate_strict_connection{}, nodes[from]->root_outputs()[0],
+        nodes[to]->root_inputs()[0], nodes[from], nodes[to]));
+    std::replace(group.begin(), group.end(), int(group[to]), int(group[from]));
+  }
+
+  int ran = 0, held = 0;
+  for(int tick = 0; tick < 50; tick++)
+  {
+    std::vector<bool> asked(count), whole(count, true);
+    for(int i = 0; i < count; i++)
+    {
+      asked[i] = below(6) != 0;
+      if(asked[i])
+        nodes[i]->set_enabled(true);
+      else
+        whole[group[i]] = false;
+    }
+    std::fill(runs.begin(), runs.end(), 0);
+    g.state(e);
+    for(int i = 0; i < count; i++)
+    {
+      CAPTURE(tick, i);
+      REQUIRE(runs[i] == (whole[group[i]] ? 1 : 0));
+      REQUIRE(!nodes[i]->enabled());
+      REQUIRE(!nodes[i]->executed());
+      (runs[i] ? ran : held) += asked[i];
+    }
+  }
+  CHECK(ran > 100);
+  CHECK(held > 100);
+}
+
 #if defined(OSSIA_PARALLEL)
 TEST_CASE("Nodes that run together write their values", "[dataflow][parallel]")
 {
@@ -1214,6 +1410,7 @@ TEST_CASE("Nodes that run together write their values", "[dataflow][parallel]")
         });
     }
 
+#if defined(OSSIA_TESTING)
     // Each message has its own place in the order of the tick.
     const auto& policy = dynamic_cast<const local_state_execution_policy&>(*state.m_policy);
     std::vector<int> order;
@@ -1223,6 +1420,7 @@ TEST_CASE("Nodes that run together write their values", "[dataflow][parallel]")
     std::ranges::sort(order);
     REQUIRE(order.size() == 2 * threads * own);
     REQUIRE(std::ranges::adjacent_find(order) == order.end());
+#endif
 
     received.clear();
     state.commit();

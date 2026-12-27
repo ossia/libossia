@@ -9,6 +9,8 @@
 #include <ossia/network/dataspace/dataspace_visitors.hpp>
 #include <ossia/network/value/format_value.hpp>
 
+#include <algorithm>
+
 namespace ossia
 {
 namespace
@@ -429,6 +431,53 @@ void value_port::write_value(value&& v, int64_t timestamp)
   }
 }
 
+void value_port::write_direct(const value& v, int64_t timestamp, int64_t buffer)
+{
+  if(m_direct_buffer != buffer)
+  {
+    clear();
+    m_direct_buffer = buffer;
+  }
+  m_direct_writes++;
+  if(ossia::value copy; m_loans && m_loans->lend(v, copy))
+  {
+    if(mix_method == data_mix_method::mix_replace)
+      for(auto& tv : data)
+        if(tv.timestamp == timestamp)
+          m_loans->take_back(tv.value);
+    write_value(std::move(copy), timestamp);
+  }
+  else
+  {
+    write_value(v, timestamp);
+  }
+  sort_by_time();
+}
+
+void value_port::set_exact(int64_t timestamp) noexcept
+{
+  if(is_exact(timestamp))
+    return;
+  if(m_exact_count == m_exact.size())
+  {
+    std::move(m_exact.begin() + 1, m_exact.end(), m_exact.begin());
+    m_exact_count--;
+  }
+  m_exact[m_exact_count++] = int32_t(timestamp);
+}
+
+bool value_port::is_exact(int64_t timestamp) const noexcept
+{
+  const auto end = m_exact.begin() + m_exact_count;
+  return std::find(m_exact.begin(), end, timestamp) != end;
+}
+
+void value_port::sort_by_time() noexcept
+{
+  for(std::size_t i = 1; i < data.size(); i++)
+    for(std::size_t j = i; j > 0 && data[j].timestamp < data[j - 1].timestamp; --j)
+      std::swap(data[j], data[j - 1]);
+}
 
 void value_port::add_local_value(const ossia::typed_value& other)
 {
@@ -565,9 +614,146 @@ void value_port::set_data(const value_vector<ossia::timed_value>& vec)
   data = vec;
 }
 
+namespace
+{
+using timed_values = ossia::timed_value*;
+constexpr auto earlier = [](const ossia::timed_value& a, const ossia::timed_value& b) {
+  return a.timestamp < b.timestamp;
+};
+
+// std::inplace_merge and std::stable_sort allocate.
+void merge_in_place(timed_values first, timed_values mid, timed_values last) noexcept
+{
+  while(first != mid && mid != last)
+  {
+    if(!earlier(*mid, *(mid - 1)))
+      return;
+
+    const auto n1 = mid - first;
+    const auto n2 = last - mid;
+    if(n1 + n2 == 2)
+    {
+      std::iter_swap(first, mid);
+      return;
+    }
+
+    timed_values cut1, cut2;
+    if(n1 > n2)
+    {
+      cut1 = first + n1 / 2;
+      cut2 = std::lower_bound(mid, last, *cut1, earlier);
+    }
+    else
+    {
+      cut2 = mid + n2 / 2;
+      cut1 = std::upper_bound(first, mid, *cut2, earlier);
+    }
+
+    const auto new_mid = std::rotate(cut1, mid, cut2);
+    merge_in_place(first, cut1, new_mid);
+    first = new_mid;
+    mid = cut2;
+  }
+}
+
+void sort_in_place(timed_values first, timed_values last) noexcept
+{
+  if(std::is_sorted(first, last, earlier))
+    return;
+  const auto mid = first + (last - first) / 2;
+  sort_in_place(first, mid);
+  sort_in_place(mid, last);
+  merge_in_place(first, mid, last);
+}
+}
+
+void value_port::merge_from(std::size_t first) noexcept
+{
+  if(first >= data.size())
+    return;
+  const auto b = data.data();
+  const auto e = b + data.size();
+  sort_in_place(b, b + first);
+  sort_in_place(b + first, e);
+  merge_in_place(b, b + first, e);
+}
+
 void value_port::clear()
 {
+  if(m_loans)
+    m_loans->take_back(data);
   data.clear();
+  m_exact_count = 0;
+}
+
+void value_port::swap_loans(std::shared_ptr<value_loans>& loans) noexcept
+{
+  if(m_loans)
+    m_loans->take_back(data);
+  std::swap(m_loans, loans);
+}
+
+const void* value_loans::memory(const ossia::value& v) noexcept
+{
+  switch(v.get_type())
+  {
+    case ossia::val_type::STRING: {
+      const auto& s = v.get<std::string>();
+      return s.capacity() > std::string{}.capacity() ? s.data() : nullptr;
+    }
+    case ossia::val_type::LIST:
+      return v.get<std::vector<ossia::value>>().data();
+    case ossia::val_type::MAP:
+      return v.get<ossia::value_map_type>().data();
+    default:
+      return nullptr;
+  }
+}
+
+void value_loans::add(const ossia::value& v)
+{
+  if(memory(v))
+    m_loans.insert(m_loans.end(), copies_per_value, loan{&v, nullptr, v});
+}
+
+bool value_loans::lend(const ossia::value& v, ossia::value& to) noexcept
+{
+  for(auto& l : m_loans)
+  {
+    if(l.source == &v && !l.lent)
+    {
+      l.copy = v;
+      l.lent = memory(l.copy);
+      to = std::move(l.copy);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool value_loans::take_back(ossia::value& v) noexcept
+{
+  if(const void* const m = memory(v))
+  {
+    for(auto& l : m_loans)
+    {
+      if(l.lent == m)
+      {
+        l.copy = std::move(v);
+        l.lent = nullptr;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+void value_loans::take_back(value_vector<ossia::timed_value>& data) noexcept
+{
+  ossia::remove_erase_if(data, [this](auto& tv) { return take_back(tv.value); });
+  // What the node kept
+  for(auto& l : m_loans)
+    l.lent = nullptr;
 }
 
 }

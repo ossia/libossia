@@ -13367,7 +13367,7 @@ value_variant_type::operator=(value_variant_type&& other) noexcept
         m_impl.m_value8 = std::move(other.m_impl.m_value8);
         break;
       case Type::Type9:
-        m_impl.m_value9 = other.m_impl.m_value9;
+        m_impl.m_value9 = std::move(other.m_impl.m_value9);
         break;
       default:
         break;

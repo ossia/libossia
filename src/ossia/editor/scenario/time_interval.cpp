@@ -2,8 +2,10 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include <ossia/dataflow/graph_node.hpp>
 #include <ossia/dataflow/nodes/forward_node.hpp>
+#include <ossia/dataflow/nodes/state.hpp>
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/logger.hpp>
+#include <ossia/editor/scenario/scene_clock.hpp>
 #include <ossia/editor/scenario/time_event.hpp>
 #include <ossia/editor/scenario/time_interval.hpp>
 #include <ossia/editor/scenario/time_process.hpp>
@@ -11,8 +13,10 @@
 #include <boost/config.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <csignal>
+#include <utility>
 
 namespace ossia
 {
@@ -100,6 +104,16 @@ void time_interval::tick_impl(
 #if defined(OSSIA_EXECUTION_LOG)
   auto log = g_exec_log.interval_start_run_tick(name, old_date, new_date, offset);
 #endif
+
+  if(m_repeatLength > 0_tv && new_date < m_repeatBegin && new_date < old_date)
+      [[unlikely]]
+  {
+    const int64_t passes
+        = 1 + (m_repeatBegin - new_date).impl / m_repeatLength.impl;
+    old_date.impl += passes * m_repeatLength.impl;
+    new_date.impl += passes * m_repeatLength.impl;
+    m_date = new_date;
+  }
 
   // Clamp at zero: if speed is negative and we'd go below 0,
   // stay at 0 so we can resume instantly when speed becomes positive.
@@ -244,6 +258,12 @@ void time_interval::tick_impl(
   }
 
   state(old_date, new_date);
+  if(m_repeatLength > 0_tv && m_date >= m_repeatBegin + m_repeatLength) [[unlikely]]
+  {
+    m_date.impl = m_repeatBegin.impl
+                  + (m_date - m_repeatBegin).impl % m_repeatLength.impl;
+    new_date = m_date;
+  }
   if(m_callback)
     (*m_callback)(true, new_date);
 }
@@ -309,12 +329,6 @@ int64_t time_interval::take_backward_step(
   return -take_step(-double(date.impl) * f);
 }
 
-namespace
-{
-//! The parent's request as seen by a tick that covers only part of the
-//! parent's tick: [offset; offset + length[ in the parent's dates. An interval
-//! without a signature of its own reads its musical position from the
-//! parent's, which spans the whole parent tick.
 const ossia::token_request& musical_slice(
     const ossia::token_request& parent, ossia::time_value offset, double length,
     ossia::token_request& storage) noexcept
@@ -354,7 +368,6 @@ const ossia::token_request& musical_slice(
     storage.musical_end_last_bar = last_bar(storage.musical_end_position);
   }
   return storage;
-}
 }
 
 void time_interval::tick_offset(
@@ -457,6 +470,12 @@ double time_interval::tempo(
   return parent_request.tempo;
 }
 
+uint64_t time_interval::next_creation_index() noexcept
+{
+  static std::atomic<uint64_t> counter{};
+  return counter.fetch_add(1, std::memory_order_relaxed);
+}
+
 std::shared_ptr<time_interval> time_interval::create(
     time_interval::exec_callback callback, time_event& startEvent, time_event& endEvent,
     ossia::time_value nominal, ossia::time_value min, ossia::time_value max)
@@ -479,8 +498,9 @@ time_interval::time_interval(
     ,
 #endif
     m_callback(std::move(callback))
-    , m_start(startEvent)
-    , m_end(endEvent)
+    , m_creation_index{next_creation_index()}
+    , m_start(&startEvent)
+    , m_end(&endEvent)
     , m_nominal(nominal)
     , m_min(min)
     , m_max(max)
@@ -505,16 +525,22 @@ void time_interval::start()
   // A fade belongs to one run.
   if(auto n = static_cast<ossia::nodes::interval*>(node.get()))
     n->clear_fade();
+  const bool carried = std::exchange(m_carried, false);
+  if(carried)
+    m_scenes->loop();
+  else if(m_scenes)
+    m_scenes->start();
 
   // start all time processes
   for(const auto& timeProcess : get_time_processes())
   {
-    if(timeProcess->enabled())
+    if(timeProcess->enabled() && !(carried && timeProcess->follows_scenes()))
       timeProcess->start();
   }
 
   // set clock at a tick
   m_running = true;
+  m_discontinuity = true;
   m_date = m_offset;
   m_date_residue = 0.;
 
@@ -524,14 +550,40 @@ void time_interval::start()
 
 void time_interval::stop()
 {
+  m_carried = false;
+  end_run();
+}
+
+bool time_interval::stop_to_loop()
+{
+  m_carried = m_scenes && m_scenes->held();
+  end_run();
+  return m_carried;
+}
+
+void time_interval::end_run()
+{
+  if(m_scenes && !m_carried)
+    m_scenes->stop();
+
   // stop all time processes
   for(const std::shared_ptr<ossia::time_process>& timeProcess : get_time_processes())
   {
+    if(m_carried && timeProcess->follows_scenes())
+      continue;
+    if(m_parentScenes && timeProcess->follows_scenes())
+      m_parentScenes->flush_deferred(*timeProcess);
     timeProcess->stop();
     if(timeProcess->node)
       timeProcess->node->request_note_release();
   }
+#if defined(OSSIA_SCENARIO_DATAFLOW)
+  // What they played went further through here
+  if(node && !m_carried)
+    node->request_note_release();
+#endif
 
+  forget_reached();
   m_offset = Zero;
   m_date = Zero;
   m_date_residue = 0.;
@@ -551,6 +603,19 @@ void time_interval::enter_run()
   if(auto n = static_cast<ossia::nodes::interval*>(node.get()))
     n->clear_fade();
 #endif
+  if(m_scenes)
+    m_scenes->start();
+}
+
+double time_interval::speed_in(double parent) const noexcept
+{
+  return m_hasTempo ? get_speed(m_date) : parent * m_speed;
+}
+
+double time_interval::moved_speed() const noexcept
+{
+  const double parent = seek_scope::speed();
+  return speed_in(parent != 0. ? parent : m_parentSpeed);
 }
 
 void time_interval::offset(ossia::time_value date)
@@ -558,6 +623,16 @@ void time_interval::offset(ossia::time_value date)
   m_offset = date;
   m_date = date;
   m_date_residue = 0.;
+  m_discontinuity = true;
+
+  const seek_scope scope{seek_scope::keep, 0, moved_speed()};
+  seek_scope::moves(*this);
+  if(m_scenes)
+  {
+    m_scenes->seek();
+    if(seek_scope::collects())
+      seek_scope::add(*m_scenes, seek_scope::at(date));
+  }
 
   const auto& processes = get_time_processes();
   const auto N = processes.size();
@@ -568,7 +643,7 @@ void time_interval::offset(ossia::time_value date)
     {
       if(timeProcess->enabled())
       {
-        timeProcess->offset(m_date);
+        timeProcess->offset(m_date, current_transport_info());
       }
     }
   }
@@ -581,6 +656,16 @@ void time_interval::transport(time_value date)
   m_offset = date;
   m_date = date;
   m_date_residue = 0.;
+  m_discontinuity = true;
+
+  const seek_scope scope{seek_scope::reached, 0, moved_speed()};
+  seek_scope::moves(*this);
+  if(m_scenes)
+  {
+    m_scenes->seek();
+    if(seek_scope::collects())
+      seek_scope::add(*m_scenes, seek_scope::at(date));
+  }
 
   const auto& processes = get_time_processes();
   const auto N = processes.size();
@@ -599,6 +684,95 @@ void time_interval::transport(time_value date)
     (*m_callback)(m_running, m_date);
 }
 
+void time_interval::loop_to(time_value date)
+{
+  m_offset = date;
+  m_date = date;
+  m_date_residue = 0.;
+  m_discontinuity = true;
+
+  const seek_scope scope{seek_scope::silent, 0, moved_speed()};
+  const bool moved = m_scenes && !m_scenes->loop();
+  // As the states of a scenario: the markers are of the pass that starts
+  const bool marked = moved && m_scenes->has_markers();
+  const auto pass = marked ? seek_scope::set_pass({0, {this, node->graph_order}})
+                           : seek_scope::pass_start{};
+  if(moved && seek_scope::collects())
+    seek_scope::add(*m_scenes, seek_scope::at(date));
+
+  for(const auto& timeProcess : get_time_processes())
+  {
+    // What it was asked before comes before
+    if(m_parentScenes && timeProcess->follows_scenes())
+      m_parentScenes->flush_deferred(*timeProcess);
+    if(timeProcess->enabled())
+      timeProcess->loop_to(date);
+  }
+  if(marked)
+    seek_scope::set_pass(pass);
+}
+
+void time_interval::end_reached(
+    ossia::time_value offset, const ossia::token_request& parent_request, int32_t sample,
+    ossia::time_value end)
+{
+  ossia::token_request tok{
+      m_date, m_date, m_nominal, offset, m_globalSpeed, m_current_signature,
+      m_current_tempo};
+  tok.start_sample = sample;
+  tok.length_sample = sample >= 0 ? 0 : -1;
+  for(const auto& p : get_time_processes())
+    if(p->enabled())
+      p->end_reached(tok, end);
+}
+
+void time_interval::held(const seek_frame& f)
+{
+  if(m_scenes)
+    seek_scope::add(*m_scenes, f);
+  for(const auto& p : get_time_processes())
+    if(p->enabled() && p->unmuted() && !p->bypassed())
+      p->held(f);
+}
+
+void time_interval::expect_tempo(
+    time_value date, const ossia::token_request& parent_request) noexcept
+{
+  m_current_tempo = m_speed * speed_override() * tempo(date, parent_request);
+}
+
+void time_interval::set_reached(std::vector<seek_state>& states) noexcept
+{
+  forget_reached();
+  m_reached.swap(states);
+  m_reached_serial = seek_scope::serial();
+}
+
+void time_interval::send_reached(int32_t sample)
+{
+  if(m_reached.empty())
+    return;
+  // After another seek, the event which happens in this tick sends its values
+  const bool last_seek = m_reached_serial == seek_scope::serial();
+  ossia::state parts;
+  for(const auto& reached : m_reached)
+    if(const auto n = reached.state.lock())
+      if(auto& writer = static_cast<nodes::state_writer&>(*n);
+         last_seek || !writer.seek.sends_values)
+        writer.send_reached(std::max(sample, 0), parts);
+  if(!parts.empty())
+    parts.launch();
+  forget_reached();
+}
+
+void time_interval::forget_reached() noexcept
+{
+  for(const auto& reached : m_reached)
+    if(const auto n = reached.state.lock())
+      static_cast<nodes::state_writer&>(*n).forget_reached();
+  m_reached.clear();
+}
+
 void time_interval::state(ossia::time_value from, ossia::time_value to)
 {
   const auto& processes = get_time_processes();
@@ -607,11 +781,12 @@ void time_interval::state(ossia::time_value from, ossia::time_value to)
   // We process this interval's node if we have processes,
   // but also if we have a tempo process that has been set
   // (as we need to get the input value), or something timed on it
-  if(N > 0 || m_hasTempo || m_hasSignature || m_observers > 0)
+  if(N > 0 || m_hasTempo || m_hasSignature || m_observers > 0 || m_sceneTick)
   {
     ossia::token_request tok{
         from,           to, m_nominal, m_tick_offset, m_globalSpeed, m_current_signature,
         m_current_tempo};
+    tok.discontinuity = std::exchange(m_discontinuity, false);
     tok.start_sample = m_tick_start_sample;
     tok.length_sample = m_tick_length_sample;
     tok.musical_start_last_signature = this->m_musical_start_last_signature;
@@ -623,6 +798,14 @@ void time_interval::state(ossia::time_value from, ossia::time_value to)
 #if defined(OSSIA_SCENARIO_DATAFLOW)
     node->request(tok);
 #endif
+    if(tok.discontinuity) [[unlikely]]
+      send_reached(tok.start_sample);
+
+    if(m_sceneTick) [[unlikely]]
+    {
+      state_with_scenes(tok);
+      return;
+    }
 
     // get the state of each TimeProcess at current clock position and date
     for(const std::shared_ptr<ossia::time_process>& timeProcess : processes)
@@ -642,6 +825,49 @@ void time_interval::state(ossia::time_value from, ossia::time_value to)
       }
     }
   }
+}
+
+void time_interval::state_with_scenes(const ossia::token_request& tok)
+{
+  if(m_scenes)
+    m_scenes->begin_tick(tok);
+
+  for(const std::shared_ptr<ossia::time_process>& p : m_processes)
+    if(p->enabled() && !p->follows_scenes())
+      p->state(tok);
+
+  if(m_scenes)
+    m_scenes->advance(tok);
+
+  for(const std::shared_ptr<ossia::time_process>& p : m_processes)
+  {
+    if(!p->enabled() || !p->follows_scenes())
+      continue;
+    if(!m_scenes && m_parentScenes)
+      m_parentScenes->defer(*p, tok);
+    else
+      p->state(tok);
+  }
+
+  if(m_scenes)
+  {
+    m_scenes->run_deferred();
+    m_scenes->write_followers(tok);
+    m_scenes->send_states(tok);
+  }
+}
+
+void time_interval::set_scene_clock(std::shared_ptr<ossia::scene_clock> clock) noexcept
+{
+  m_scenes = std::move(clock);
+  update_scene_tick();
+}
+
+void time_interval::update_scene_tick() noexcept
+{
+  m_sceneTick = m_scenes || ossia::any_of(m_processes, [](const auto& p) {
+    return p->follows_scenes();
+  });
 }
 
 void time_interval::pause()
@@ -675,11 +901,6 @@ void time_interval::set_callback(smallfun::function<void(bool, time_value), 32> 
   m_callback = std::move(cb);
 }
 
-const time_value& time_interval::get_nominal_duration() const
-{
-  return m_nominal;
-}
-
 time_interval& time_interval::set_nominal_duration(ossia::time_value durationNominal)
 {
   m_nominal = durationNominal;
@@ -696,11 +917,6 @@ time_interval& time_interval::set_nominal_duration(ossia::time_value durationNom
   return *this;
 }
 
-const time_value& time_interval::get_min_duration() const
-{
-  return m_min;
-}
-
 time_interval& time_interval::set_min_duration(ossia::time_value durationMin)
 {
   m_min = durationMin;
@@ -709,11 +925,6 @@ time_interval& time_interval::set_min_duration(ossia::time_value durationMin)
     set_nominal_duration(m_min);
 
   return *this;
-}
-
-const time_value& time_interval::get_max_duration() const
-{
-  return m_max;
 }
 
 time_interval& time_interval::set_max_duration(ossia::time_value durationMax)
@@ -726,14 +937,43 @@ time_interval& time_interval::set_max_duration(ossia::time_value durationMax)
   return *this;
 }
 
-time_event& time_interval::get_start_event() const
+template <typename Intervals>
+static void move_interval(const time_interval& itv, Intervals& from, Intervals& to)
 {
-  return m_start;
+  const auto it = ossia::find_if(from, [&](const auto& p) { return p.get() == &itv; });
+  if(it != from.end())
+  {
+    // An interval which comes back is where it was
+    const auto pos = ossia::find_if(
+        to, [&](const auto& p) { return p->creation_index() > itv.creation_index(); });
+    to.insert(pos, std::move(*it));
+    from.erase(it);
+  }
 }
 
-time_event& time_interval::get_end_event() const
+time_event::status time_interval::get_start_status() const noexcept
 {
-  return m_end;
+  return m_start_status.value_or(m_start->get_status());
+}
+
+void time_interval::set_start_event(time_event& ev)
+{
+  if(&ev == m_start)
+    return;
+  const auto status = get_start_status();
+  move_interval(*this, m_start->next_time_intervals(), ev.next_time_intervals());
+  m_start = &ev;
+  m_start_status.reset();
+  if(status != ev.get_status())
+    m_start_status = status;
+}
+
+void time_interval::set_end_event(time_event& ev)
+{
+  if(&ev == m_end)
+    return;
+  move_interval(*this, m_end->previous_time_intervals(), ev.previous_time_intervals());
+  m_end = &ev;
 }
 
 void time_interval::add_time_process(std::shared_ptr<time_process> timeProcess)
@@ -754,11 +994,14 @@ void time_interval::add_time_process(std::shared_ptr<time_process> timeProcess)
 #if defined(OSSIA_SCENARIO_DATAFLOW)
   if(node->muted())
     timeProcess->mute_from_parent(true);
+  if(node->bypassed())
+    timeProcess->bypass_from_parent(true);
 #endif
 
   // store a TimeProcess if it is not already stored
   if(find(m_processes, timeProcess) == m_processes.end())
   {
+    m_sceneTick |= timeProcess->follows_scenes();
     m_processes.push_back(std::move(timeProcess));
   }
 }
@@ -769,7 +1012,10 @@ void time_interval::remove_time_process(time_process* timeProcess)
       m_processes, [=](const auto& other) { return other.get() == timeProcess; });
   if(it != m_processes.end())
   {
+    if(m_parentScenes)
+      m_parentScenes->flush_deferred(*timeProcess);
     m_processes.erase(it);
+    update_scene_tick();
   }
 }
 
@@ -781,6 +1027,7 @@ void time_interval::reserve_processes(std::size_t sz)
 void time_interval::cleanup()
 {
   m_processes.clear();
+  update_scene_tick();
 }
 
 void time_interval::mute(bool m)
@@ -802,6 +1049,15 @@ void time_interval::mute_from_parent(bool m)
   mute(m_self_muted);
 }
 
+void time_interval::bypass_from_parent(bool b)
+{
+#if defined(OSSIA_SCENARIO_DATAFLOW)
+  node->set_bypass(b);
+  for(auto& p : get_time_processes())
+    p->bypass_from_parent(b);
+#endif
+}
+
 #if defined(OSSIA_SCENARIO_DATAFLOW)
 void time_interval::set_tempo_curve(std::optional<tempo_curve> curve)
 {
@@ -810,16 +1066,7 @@ void time_interval::set_tempo_curve(std::optional<tempo_curve> curve)
   {
     m_tempoCurve = *std::move(curve);
     auto n = static_cast<ossia::nodes::interval*>(node.get());
-    if(n->root_inputs().size() == 1)
-    {
-      n->root_inputs().push_back(new ossia::value_inlet{});
-      n->root_inputs().push_back(new ossia::value_inlet{});
-      {
-        auto pos = new ossia::value_inlet{};
-        pos->data.is_event = true;
-        n->root_inputs().push_back(pos);
-      }
-    }
+    n->add_clock_inlets();
   }
   else
   {

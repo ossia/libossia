@@ -50,7 +50,7 @@ struct raw_stretcher
       for(std::size_t i = 0; i < chan; i++)
         output[i] = ap[i].data() + samples_offset;
 
-      audio_fetcher.fetch_audio_backward(next_sample_to_read, samples_to_write, output);
+      audio_fetcher.fetch_audio_backward(next_sample_to_read - 1, samples_to_write, output);
       next_sample_to_read -= samples_to_write;
     }
   }

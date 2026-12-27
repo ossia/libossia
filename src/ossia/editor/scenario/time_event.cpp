@@ -9,6 +9,8 @@
 #include <ossia/editor/scenario/time_process.hpp>
 #include <ossia/editor/scenario/time_sync.hpp>
 
+#include <iterator>
+
 namespace ossia
 {
 time_event::time_event(
@@ -56,22 +58,25 @@ void time_event::remove_time_process(time_process* timeProcess)
   }
 }
 
-void time_event::tick(ossia::time_value date, ossia::time_value offset, double speed)
+void time_event::tick(
+    ossia::time_value date, ossia::time_value offset, double speed, int32_t sample,
+    int32_t left)
 {
+  ossia::token_request tok{0_tv, date, 0_tv, offset, speed, {}, {}};
+  if(sample >= 0)
+  {
+    tok.start_sample = sample;
+    tok.length_sample = left;
+  }
   for(auto& proc : m_processes)
   {
     proc->start();
-    proc->state(ossia::token_request{0_tv, date, 0_tv, offset, speed, {}, {}});
+    proc->state(tok);
     proc->stop();
     if(proc->node)
       proc->node->request_note_release();
   }
 }
-time_sync& time_event::get_time_sync() const
-{
-  return *m_timesync;
-}
-
 void time_event::set_time_sync(time_sync& ts)
 {
   m_timesync = &ts;
@@ -91,11 +96,6 @@ time_event& time_event::set_expression(expression_ptr exp)
   return *this;
 }
 
-time_event::status time_event::get_status() const
-{
-  return m_status;
-}
-
 time_event::offset_behavior time_event::get_offset_behavior() const
 {
   return m_offset;
@@ -107,9 +107,38 @@ time_event& time_event::set_offset_behavior(offset_behavior b)
   return *this;
 }
 
-void time_event::set_status(status status)
+bool time_event::holds() const
+{
+  // update any Destination value into the expression
+  expressions::update(*m_expression);
+  return expressions::evaluate(*m_expression);
+}
+
+time_event::status time_event::get_offset_status() const
+{
+  switch(m_offset)
+  {
+    case offset_behavior::EXPRESSION_TRUE:
+      return status::HAPPENED;
+    case offset_behavior::EXPRESSION_FALSE:
+      return status::DISPOSED;
+    case offset_behavior::EXPRESSION:
+      return expressions::evaluate(*m_expression) ? status::HAPPENED : status::DISPOSED;
+    default:
+      return status::NONE;
+  }
+}
+
+void time_event::change_status(status status) noexcept
 {
   m_status = status;
+  for(const auto& itv : m_next_time_intervals)
+    itv->m_start_status.reset();
+}
+
+void time_event::set_status(status status)
+{
+  change_status(status);
   if(m_callback)
     (m_callback)(m_status);
 }
@@ -117,6 +146,32 @@ void time_event::set_status(status status)
 void time_event::reset()
 {
   set_status(status::NONE);
+}
+
+time_event::storage::storage(std::size_t p, std::size_t intervals)
+{
+  processes.reserve(p);
+  previous_time_intervals.reserve(intervals);
+  next_time_intervals.reserve(intervals);
+}
+
+void time_event::exchange_storage(storage& other) noexcept
+{
+  const auto exchange = [](auto& own, auto& larger) {
+    if(larger.capacity() <= own.capacity())
+      return;
+    // Moves only: swapping the inline storage of small vectors can allocate
+    auto previous = std::move(own);
+    larger.assign(
+        std::make_move_iterator(previous.begin()),
+        std::make_move_iterator(previous.end()));
+    previous.clear();
+    own = std::move(larger);
+    larger = std::move(previous);
+  };
+  exchange(m_processes, other.processes);
+  exchange(m_previous_time_intervals, other.previous_time_intervals);
+  exchange(m_next_time_intervals, other.next_time_intervals);
 }
 
 void time_event::cleanup()

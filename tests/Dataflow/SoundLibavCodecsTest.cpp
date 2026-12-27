@@ -230,10 +230,12 @@ struct Reader
 struct SeekCounter
 {
   static inline int seeks = 0;
+  static inline int sizes = 0;
 
   SeekCounter()
   {
     seeks = 0;
+    sizes = 0;
     ossia::libav_custom_open() = &open;
   }
   ~SeekCounter() { ossia::libav_custom_open() = nullptr; }
@@ -253,6 +255,7 @@ struct SeekCounter
       return std::fseek(f, long(offset), whence & ~AVSEEK_FORCE) == 0 ? std::ftell(f)
                                                                       : -1;
     }
+    sizes++;
     const long at = std::ftell(f);
     std::fseek(f, 0, SEEK_END);
     const long size = std::ftell(f);
@@ -522,6 +525,7 @@ TEST_CASE(
   const std::vector<float> silence(128, 0.f);
   CHECK(r.read(0, 128) == silence);
   const int once = counter.seeks;
+  const int sized = counter.sizes;
   for(int k = 1; k < 50; k++)
     REQUIRE(r.read(k * 128, 128) == silence);
   std::vector<float> back(128, 12345.f);
@@ -533,6 +537,8 @@ TEST_CASE(
   }
   // A file which ends on an error is tried again from time to time
   CHECK(counter.seeks <= (truncated ? 2 * once : once));
+  if(counter.seeks == once)
+    CHECK(counter.sizes == sized);
 
   // What is before the end is still there
   r.node.m_loops = false;
@@ -570,14 +576,18 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "The libav streaming node reads what was written after the end it met",
+    "The libav streaming node plays on in a file that is being written",
     "[sound][libav][end]")
 {
   ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
   av_log_set_level(AV_LOG_QUIET);
   TempDir dir;
   const Codec& flac = codecs[0];
-  const auto sig = chirp(flac.rate);
+  // The decoder reads about ten frames of the file in advance
+  const auto part = chirp(flac.rate);
+  std::vector<float> sig;
+  for(int k = 0; k < 8; k++)
+    sig.insert(sig.end(), part.begin(), part.end());
   const std::string path = (dir.path / "growing.flac").string();
   if(const auto why = encode(path, flac, sig); !why.empty())
     SKIP(why);
@@ -588,19 +598,46 @@ TEST_CASE(
     content.assign(std::istreambuf_iterator<char>{f}, {});
   }
   std::filesystem::resize_file(path, content.size() / 2);
-
-  Reader r{path, flac.rate};
-  const int64_t at = int64_t(sig.size()) - 8192;
-  const std::vector<float> silence(4096, 0.f);
-  CHECK(r.read(at, 4096) == silence);
-  CHECK(r.read(at, 4096) == silence);
-
-  {
+  const auto write_rest = [&] {
     std::ofstream f{path, std::ios::binary | std::ios::app};
     f.write(
         content.data() + content.size() / 2, content.size() - content.size() / 2);
+  };
+
+  SeekCounter counter;
+  Reader r{path, flac.rate};
+  const int64_t at = int64_t(sig.size()) - 8192;
+  const std::vector<float> silence(4096, 0.f);
+
+  SECTION("read forwards without meeting its end")
+  {
+    const int64_t before = int64_t(sig.size()) / 4;
+    int64_t k = 0;
+    for(; k < before; k += 4096)
+      r.read(k, 4096);
+    write_rest();
+    const int seeks = counter.seeks;
+    const int sizes = counter.sizes;
+    for(; k < at; k += 4096)
+      check_lands(flac, sig, k, r.read(k, 4096));
+    CHECK(counter.seeks == seeks);
+    CHECK(counter.sizes == sizes);
   }
-  check_lands(flac, sig, at, r.read(at, 4096));
+
+  SECTION("the end that it met stays until the file is opened again")
+  {
+    CHECK(r.read(at, 4096) == silence);
+    write_rest();
+    const int seeks = counter.seeks;
+    const int sizes = counter.sizes;
+    for(int k = 0; k < 50; k++)
+      REQUIRE(r.read(at, 4096) == silence);
+    CHECK(counter.seeks == seeks);
+    CHECK(counter.sizes == sizes);
+
+    Reader again{path, flac.rate};
+    check_lands(flac, sig, at, again.read(at, 4096));
+  }
 }
 
 TEST_CASE(

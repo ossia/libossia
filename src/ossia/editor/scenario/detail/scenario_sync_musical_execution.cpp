@@ -12,36 +12,14 @@ sync_status scenario::trigger_sync_musical(
     time_sync& sync, small_event_vec& maxReachedEvents, ossia::time_value tick_offset,
     const ossia::token_request& tk, bool maximalDurationReached) noexcept
 {
-  if(!sync.m_evaluating)
+  sync.enter_evaluation();
+
+  if(sync.has_trigger() && !maximalDurationReached)
   {
-    sync.m_evaluating = true;
-    if(!sync.m_latch)
-      sync.end_trigger_request();
-    sync.callbacks.entered_evaluation();
-  }
+    if(!sync.is_asked())
+      return sync_status::NOT_READY;
 
-  if(sync.m_expression && !is_expression_true(*sync.m_expression)
-     && !maximalDurationReached)
-  {
-    if(!sync.has_trigger_date() && !sync.is_being_triggered())
-    {
-      if(!sync.is_observing_expression())
-        expressions::update(*sync.m_expression);
-
-      sync.observe_expression(true);
-
-      if(sync.trigger_request)
-        sync.end_trigger_request();
-      else if(!expressions::evaluate(*sync.m_expression))
-        return sync_status::NOT_READY;
-    }
-
-    sync.set_is_being_triggered(true);
-
-    if(sync.m_expression)
-    {
-      expressions::reset(*sync.m_expression);
-    }
+    expressions::reset(*sync.m_expression);
 
     if(!sync.has_trigger_date() && sync.has_sync_rate())
     {
@@ -108,8 +86,7 @@ int is_timesync_ready(
         if(timeInterval->graphal)
           continue;
 
-        const auto& ev = timeInterval->get_start_event();
-        const auto start_ev_status = ev.get_status();
+        const auto start_ev_status = timeInterval->get_start_status();
 
         // previous TimeIntervals with a DISPOSED start event are ignored
         if(is_disposed(start_ev_status))
@@ -167,14 +144,7 @@ sync_status scenario::process_this_musical(
   // if all TimeEvents are not PENDING
   if(!is_timesync_ready(sync, pendingEvents, maximalDurationReached))
   {
-    if(sync.m_evaluating)
-    {
-      sync.m_evaluating = false;
-      if(!sync.m_latch)
-        sync.end_trigger_request();
-      sync.callbacks.left_evaluation();
-    }
-
+    sync.leave_evaluation();
     return sync_status::NOT_READY;
   }
 

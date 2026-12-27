@@ -22,19 +22,19 @@ expression_pulse::~expression_pulse()
 
 bool expression_pulse::evaluate() const
 {
-  return m_result;
+  return m_result.load(std::memory_order_acquire);
 }
 
 void expression_pulse::update() const
 {
   // the result will be false until the next
   // #expression_pulse::destinationCallback call
-  m_result = false;
+  m_result.store(false, std::memory_order_release);
 }
 
 void expression_pulse::reset()
 {
-  m_result = false;
+  m_result.store(false, std::memory_order_release);
 }
 
 void expression_pulse::on_first_callback_added() { }
@@ -48,7 +48,7 @@ const destination& expression_pulse::get_destination() const
 
 void expression_pulse::destination_callback(const ossia::value& value)
 {
-  m_result = true;
+  m_result.store(true, std::memory_order_release);
   send(true);
 }
 }

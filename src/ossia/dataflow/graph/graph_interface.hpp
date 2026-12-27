@@ -4,8 +4,10 @@
 #include <ossia/dataflow/transport.hpp>
 #include <ossia/detail/audio_spin_mutex.hpp>
 #include <ossia/detail/logger_fwd.hpp>
+#include <ossia/detail/small_vector.hpp>
 
 #include <span>
+#include <vector>
 
 #include <smallfun.hpp>
 
@@ -30,6 +32,9 @@ public:
   /* [[deprecated]] */ virtual void disconnect(const ossia::edge_ptr&) = 0;
   /* [[deprecated]] */ virtual void disconnect(ossia::graph_edge*) = 0;
   /* [[deprecated]] */ virtual void mark_dirty() = 0;
+
+  [[nodiscard]] virtual ossia::small_vector<ossia::graph_edge*, 8>
+  edges_off(const ossia::graph_node&) const = 0;
 
   virtual void state(execution_state& e) = 0;
 

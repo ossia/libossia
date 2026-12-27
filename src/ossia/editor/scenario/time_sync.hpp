@@ -90,6 +90,15 @@ struct OSSIA_EXPORT time_sync_callbacks
   }
 };
 
+//! The buffer that this thread plays: scenarios can play it in parts, with all that
+//! is in them.
+struct played_buffer
+{
+  uint64_t index{};
+  bool later_part{};
+};
+OSSIA_EXPORT played_buffer& this_buffer() noexcept;
+
 /**
  * \brief #time_sync is use to describe temporal structure to synchronize each
  * attached #time_event evaluation.
@@ -153,6 +162,24 @@ public:
   // Interface to be used for set-up by other time processes
   [[nodiscard]] bool is_observing_expression() const noexcept;
   [[nodiscard]] bool is_evaluating() const noexcept;
+
+  //! Whether something is waited for: without, it fires as soon as it can.
+  [[nodiscard]] bool has_trigger() const noexcept;
+
+  // Interface for what executes it: the scenarios, and what holds clips.
+  //! It can fire from now on. What was asked before is dropped, unless it is
+  //! latched.
+  void enter_evaluation() noexcept;
+  //! It cannot anymore, and did not fire.
+  void leave_evaluation() noexcept;
+  //! Whether it was asked to fire, or its expression is true: it then stays so
+  //! until it fires, or is reset. A part of a buffer after the first one does not
+  //! look again at an expression that was looked at in this buffer.
+  [[nodiscard]] bool is_asked();
+  //! What goes back to its beginning in a buffer looks again.
+  void look_again() noexcept { m_evaluated_in = 0; }
+  //! It fired.
+  void finish_evaluation(bool maximal_duration_reached);
 
   /*! evaluate all #time_event's to make them to happen or to dispose them
  \return boolean true if the operation succeeded */
@@ -244,6 +271,8 @@ private:
 
   double m_sync_rate = 0.;
 
+  //! The buffer its expression was last evaluated in
+  uint64_t m_evaluated_in{};
   std::atomic_bool trigger_request{};
   time_value m_trigger_date = Infinite;
   status m_status : 2;
