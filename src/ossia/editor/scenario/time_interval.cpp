@@ -518,7 +518,7 @@ void time_interval::start_and_tick()
 void time_interval::start()
 {
   // launch the clock
-  if(m_nominal <= m_offset)
+  if(m_nominal <= m_offset && (m_offset <= 0_tv || m_max <= m_offset))
     return stop();
 
   m_runs++;

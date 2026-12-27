@@ -1527,6 +1527,65 @@ TEST_CASE("A marker starts its scene on its sample", "[scene_clock][markers]")
   }
 }
 
+TEST_CASE("Markers after the nominal duration of an interval start their scenes", "[scene_clock][markers][flexible]")
+{
+  markers_fixture f;
+  // 128 samples of 1280 flicks in a buffer: it lasts at least 2, and up to 8 or more
+  const bool infinite = GENERATE(false, true);
+  CAPTURE(infinite);
+  std::shared_ptr<time_event> end;
+  const auto itv = f.add_interval(f.start_event(), 4 * flicks, &end);
+  itv->set_min_duration(2560_tv);
+  itv->set_max_duration(infinite ? Infinite : time_value{8 * flicks});
+  end->get_time_sync().set_expression(expressions::make_expression_false());
+  f.root->set_scene_clock({});
+  itv->set_scene_clock(f.clock);
+  f.mark({{1000, 1}, {4 * flicks, 2}, {6 * flicks + 200, 3}, {8 * flicks, 2}, {9 * flicks, 1}});
+  f.root->start();
+
+  SECTION("as it plays")
+  {
+    f.run(12);
+    changes all{
+        {0, 100, 1, by_marker}, {4, 0, 2, by_marker}, {6, 20, 3, by_marker}};
+    if(infinite)
+    {
+      all.push_back({8, 0, 2, by_marker});
+      all.push_back({9, 0, 1, by_marker});
+    }
+    CHECK(f.seen == all);
+    CHECK(itv->running() == infinite);
+  }
+  SECTION("not once its trigger has ended it")
+  {
+    f.run(5);
+    end->get_time_sync().set_expression(expressions::make_expression_true());
+    f.run(7);
+    CHECK(f.seen == changes{{0, 100, 1, by_marker}, {4, 0, 2, by_marker}});
+    CHECK(!itv->running());
+  }
+  SECTION("when it is moved after it")
+  {
+    f.run(1);
+    f.seen.clear();
+    itv->transport(time_value{5 * flicks});
+    f.run(2);
+    CHECK(f.seen == changes{{1, 0, 2, by_marker}, {2, 20, 3, by_marker}});
+  }
+  SECTION("when it is started after it")
+  {
+    f.run(1);
+    f.seen.clear();
+    f.sc->request_start_interval(*itv, 0., time_value{5 * flicks});
+    f.run(1);
+    CHECK(itv->running());
+    CHECK(itv->get_date() == time_value{6 * flicks});
+    CHECK(f.clock->current() == 2);
+    f.run(1);
+    CHECK(f.clock->current() == 3);
+  }
+}
+
 TEST_CASE("The first scene starts with its interval", "[scene_clock][first]")
 {
   markers_fixture f;

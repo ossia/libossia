@@ -1217,14 +1217,15 @@ void scenario::play_tick(const ossia::token_request& tk)
         m_itv_end_map.erase(itv);
       }
       restore_finished(*itv);
-      // Starting at or past the nominal end would make start() stop the
+      // Starting at or past the latest end would make start() stop the
       // interval at once.
       auto start_from = from;
       const auto& nominal = itv->get_nominal_duration();
+      const auto& latest = itv->get_max_duration();
       if(start_from.impl < 0)
         start_from.impl = 0;
-      else if(start_from >= nominal && nominal.impl > 0)
-        start_from.impl = nominal.impl - 1;
+      else if(start_from >= nominal && start_from >= latest && nominal.impl > 0)
+        start_from.impl = latest.impl - 1;
       itv->set_offset(start_from);
       itv->set_parent_speed(tk.speed);
       itv->start();
