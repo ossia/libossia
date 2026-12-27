@@ -102,6 +102,13 @@ struct sound_sampler
       m_sound->refresh();
   }
 
+  //! At no cost: a stretcher may read further than it plays.
+  static constexpr bool reads_anywhere = true;
+  [[nodiscard]] stretcher_content start_content() const noexcept
+  {
+    return info->start_content(int64_t(duration()));
+  }
+
   template <typename T>
   void fetch_audio(
       const int64_t start, const int64_t samples_to_write,
@@ -135,10 +142,23 @@ struct sound_sampler
     const std::size_t chan = channels();
     const std::size_t len = duration();
     ossia::audio_port& ap = *audio_out;
+    ossia::snd::undo_start_offset(start, std::max(this->upmix, chan), ap);
     ap.set_channels(std::max(this->upmix, chan));
 
-    const auto [samples_to_read, samples_to_write]
-        = snd::sample_info(e.bufferSize(), e.modelToSamples(), t);
+    if(t.discontinuity)
+    {
+      if(!info->take_up(t, e, int(m_dataSampleRate)))
+      {
+        ossia::tick_transport_info at{};
+        at.current_tempo = t.tempo;
+        transport(t.prev_date, at);
+        info->m_repeats = false;
+      }
+      info->m_prev_date = t.prev_date;
+    }
+
+    const auto samples = snd::sample_info(e.bufferSize(), e.modelToSamples(), t);
+    const auto samples_to_write = samples.samples_to_write;
     // Only the write count decides whether there is anything to do, as in
     // sound_mmap and sound_libav. The read count is a floor over absolute model
     // time while the write count is a floor over the offset into the buffer, so
@@ -151,7 +171,11 @@ struct sound_sampler
 
     const auto samples_offset = t.physical_start(e.modelToSamples());
 
-    if(t.forward())
+    if(info->repeats())
+    {
+      // The dates go back at each pass.
+    }
+    else if(t.forward())
     {
       if(t.prev_date < info->m_prev_date)
       {
@@ -183,9 +207,9 @@ struct sound_sampler
     const double stretch_ratio = info->update_stretch(t, e, rate_ratio);
     const double abs_stretch_ratio = std::abs(stretch_ratio);
 
-    info->m_resampler.run(
-        *this, t, e, stretch_ratio, rate_ratio, chan, len, samples_to_read,
-        samples_to_write, samples_offset, ap);
+    info->stretch(
+        *this, t, e, stretch_ratio, rate_ratio, chan, len, samples, samples_offset,
+        ap);
 
     // Starting at the beginning of the sound needs no fade: its first sample is
     // where the sound starts, and a fade over the buffer would eat the attack.
@@ -197,7 +221,8 @@ struct sound_sampler
       [[unlikely]];
       for(std::size_t i = 0; i < chan; i++)
       {
-        ossia::snd::do_zero(ap.channel(i), samples_offset, samples_to_write);
+        ossia::snd::do_zero(
+            ap.channel(i), samples_offset, samples_offset + samples_to_write);
       }
     }
     else
@@ -207,14 +232,15 @@ struct sound_sampler
       {
         ossia::snd::do_fade(
             start_discontinuous, end_discontinuous, ap.channel(i), samples_offset,
-            samples_to_write);
+            samples_offset + samples_to_write);
       }
     }
 
     ossia::snd::perform_upmix(this->upmix, chan, ap);
     ossia::snd::perform_start_offset(this->start, ap);
 
-    info->m_prev_date = t.date;
+    info->m_prev_date
+        = info->repeats() ? ossia::time_value{ossia::time_value::infinite_min} : t.date;
     m_last_stretch = abs_stretch_ratio;
   }
 
