@@ -106,10 +106,14 @@ struct lane_status
   //! it, what comes before the loop is not played again.
   int64_t position{};
   int64_t length{};
+  //! Since the launch, whatever was replaced since
+  int64_t elapsed{};
   //! Until what waits happens; -1 when it cannot be known.
   int64_t wait{-1};
   int32_t playing{-1};
   int32_t waiting{-1};
+  //! What replaced another one while it played, and came to its end since
+  int32_t over{-1};
   //! Passes played since the clip was launched
   int32_t passes{};
   wait_t waits{nothing};
@@ -173,7 +177,9 @@ public:
   //! A clip that is not there anymore, but plays on in its lane until
   //! launcher::take_over(). Then `by`, of the same lane, goes on from where it is, with
   //! what waits. It cannot be launched.
-  void add_replaced(int32_t lane, launcher_clip, int32_t by);
+  //!
+  //! `back`: `by` is what `clip` replaced before. It also comes back if `clip` is over.
+  void add_replaced(int32_t lane, launcher_clip clip, int32_t by, bool back = false);
   //! To be called once everything was added.
   void finish();
 
@@ -205,6 +211,7 @@ private:
     int32_t row{};
     //! It does in the next tick
     bool due{};
+    bool back{};
   };
   struct waiting
   {
@@ -246,6 +253,8 @@ private:
     std::vector<int32_t> kept;
 
     placed_clip* current{};
+    //! See lane_status
+    placed_clip* over{};
     waiting next;
     //! What plays was released, and something else waits after that.
     waiting release;
@@ -270,6 +279,8 @@ private:
     int64_t takes{};
     //! Since the clip started, whatever its passes
     int64_t played{};
+    //! When what plays was launched, or what it replaced: in the time of the launcher
+    int64_t since{};
     //! Of a clip which ends on a trigger: where it comes in the tick
     int64_t ends{};
     int32_t passes{};
@@ -277,6 +288,8 @@ private:
     int32_t ended{};
     //! Its passes are short: the clip loops by itself, and they are only counted.
     bool counted{};
+    //! What plays replaced what was launched
+    bool taken{};
     late_stop late;
     lane_status told;
   };
@@ -540,6 +553,8 @@ private:
   void take_over(lane& l, int64_t into) noexcept;
   //! The same for what waits
   void replace_next(lane& l) noexcept;
+  //! Where a clip that loops is in its pass, that long after its launch
+  [[nodiscard]] int64_t in_pass(const placed_clip& c, int64_t elapsed) const noexcept;
   //! Before one more fades out in the lane
   void make_tail_room(lane& l) noexcept;
   void leave_all() noexcept;

@@ -360,7 +360,7 @@ struct fixture
     for(auto [clip, by] : replaced)
       res->replace(clip, by);
     for(auto& o : outgoing)
-      res->add_replaced(0, o.first, o.second);
+      res->add_replaced(0, o.first, o.second, back);
     res->finish();
     return res;
   }
@@ -392,6 +392,8 @@ struct fixture
     return add(0, scene, by, settings, content);
   }
   std::vector<std::pair<launcher_clip, int32_t>> outgoing;
+  //! What comes is what they replaced
+  bool back{};
   void start()
   {
     publish();
@@ -1579,6 +1581,110 @@ TEST_CASE("launcher: what replaces a clip goes on from where it is", "[launcher]
     f.play_to(576);
     CHECK(f.status(0).position == at(576).impl);
     CHECK(f.status(0).passes == 0);
+  }
+  SECTION("a longer one is where it would be if it had been launched")
+  {
+    f.play_to(576);
+    f.put_over(1, 3, looped(1000), 1000);
+    f.publish();
+    f.launcher->take_over(1);
+    f.play_buffer();
+    CHECK(f.status(0).position == at(640).impl);
+    CHECK(f.status(0).elapsed == at(640).impl);
+  }
+  SECTION("what was replaced by a shorter loop comes back at its own place")
+  {
+    f.put_over(1, 3, looped(100), 100);
+    f.publish();
+    f.launcher->take_over(1);
+    f.play_to(576);
+    f.outgoing.clear();
+    f.back = true;
+    f.put_over(3, 4, looped(400));
+    f.publish();
+    f.launcher->take_over(3);
+    f.play_buffer();
+    CHECK(f.status(0).playing == 4);
+    CHECK(f.status(0).position == at(240).impl);
+  }
+  SECTION("one that does not loop comes back at its own place")
+  {
+    f.put_over(1, 3, looped(100), 100);
+    f.publish();
+    f.launcher->take_over(1);
+    f.play_to(576);
+    f.outgoing.clear();
+    f.back = true;
+    f.put_over(3, 4, once(1000), 1000);
+    f.publish();
+    f.launcher->take_over(3);
+    f.play_buffer();
+    CHECK(f.status(0).position == at(640).impl);
+  }
+  SECTION("what was replaced by one that is over")
+  {
+    f.put_over(1, 3, once(100), 100);
+    f.publish();
+    f.launcher->take_over(1);
+    f.play_to(576);
+    f.outgoing.clear();
+    REQUIRE(f.status(0).playing == -1);
+    REQUIRE(f.status(0).over == 3);
+
+    SECTION("comes back at its place")
+    {
+      f.back = true;
+      f.put_over(3, 4, looped(400));
+      f.publish();
+      f.launcher->take_over(3);
+      CHECK(f.launcher->uses(*f.outgoing[0].first.player));
+      f.play_buffer();
+      CHECK(f.status(0).playing == 4);
+      CHECK(f.status(0).over == -1);
+      CHECK(f.status(0).position == at(240).impl);
+      CHECK_FALSE(f.launcher->uses(*f.outgoing[0].first.player));
+    }
+    SECTION("not if it would be over too")
+    {
+      f.back = true;
+      f.put_over(3, 4, once(400));
+      f.publish();
+      f.launcher->take_over(3);
+      f.play_buffer();
+      CHECK(f.status(0).playing == -1);
+      CHECK_FALSE(f.launcher->uses(*f.outgoing[0].first.player));
+    }
+    SECTION("not once the lane was stopped")
+    {
+      f.stop_lane(0);
+      f.play_buffer();
+      CHECK(f.status(0).over == -1);
+      f.back = true;
+      f.put_over(3, 4, looped(400));
+      f.publish();
+      f.launcher->take_over(3);
+      f.play_buffer();
+      CHECK(f.status(0).playing == -1);
+    }
+    SECTION("another one does not start")
+    {
+      f.put_over(3, 4, looped(400));
+      f.publish();
+      f.launcher->take_over(3);
+      f.play_buffer();
+      CHECK(f.status(0).playing == -1);
+    }
+  }
+  SECTION("one that was launched and is over leaves nothing behind")
+  {
+    f.stop_lane(0);
+    f.play_buffer();
+    f.add(0, 2, 2, once(100), 100);
+    f.publish();
+    f.press(2);
+    f.play_to(576);
+    CHECK(f.status(0).playing == -1);
+    CHECK(f.status(0).over == -1);
   }
   SECTION("a shorter one that does not loop is over, and is followed")
   {
