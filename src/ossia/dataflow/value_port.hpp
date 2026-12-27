@@ -6,7 +6,10 @@
 #include <ossia/network/common/complex_type.hpp>
 #include <ossia/network/domain/domain_base.hpp>
 
+#include <array>
+#include <memory>
 #include <optional>
+#include <vector>
 
 namespace ossia
 {
@@ -17,6 +20,43 @@ enum data_mix_method : int8_t
   mix_merge
 };
 
+/**
+ * Copies of values that own memory (text, lists, maps), made ahead of time.
+ *
+ * A port is lent one instead of copying the value when it is written, and gives
+ * it back when it is cleared: neither allocates nor frees. A copy that the node
+ * moved out of the port is made again the next time.
+ */
+struct OSSIA_EXPORT value_loans
+{
+  //! In one buffer, for each value. Beyond, the value is copied.
+  static constexpr int copies_per_value = 2;
+
+  //! \p v has to outlive this.
+  void add(const ossia::value& v);
+
+  //! Moves a copy of \p v in \p to.
+  bool lend(const ossia::value& v, ossia::value& to) noexcept;
+
+  //! False if \p v is not one of ours.
+  bool take_back(ossia::value& v) noexcept;
+
+  void take_back(value_vector<ossia::timed_value>& data) noexcept;
+
+  //! The memory that a value owns: null for numbers, short strings...
+  [[nodiscard]] static const void* memory(const ossia::value& v) noexcept;
+
+private:
+  struct loan
+  {
+    const ossia::value* source{};
+    //! Of the copy, while it is lent
+    const void* lent{};
+    ossia::value copy;
+  };
+  std::vector<loan> m_loans;
+};
+
 struct OSSIA_EXPORT value_port
 {
   static const constexpr int which = 2;
@@ -24,6 +64,23 @@ struct OSSIA_EXPORT value_port
   void write_value(const ossia::value& v, int64_t timestamp);
 
   void write_value(ossia::value&& v, int64_t timestamp);
+
+  //! From outside of the graph, before the node runs: what the node has not read
+  //! from an earlier buffer is dropped, and the address of the port is not read
+  //! in this buffer.
+  void write_direct(const ossia::value& v, int64_t timestamp, int64_t buffer);
+  [[nodiscard]] bool written_directly(int64_t buffer) const noexcept
+  {
+    return m_direct_buffer == buffer;
+  }
+  //! Counts write_direct, whoever calls it.
+  [[nodiscard]] uint16_t direct_writes() const noexcept { return m_direct_writes; }
+  //! What was just written at this sample comes from a scene, which chose when:
+  //! it is not quantized again.
+  void set_exact(int64_t timestamp) noexcept;
+  [[nodiscard]] bool is_exact(int64_t timestamp) const noexcept;
+  //! In the order of their timestamps; those at the same one do not move.
+  void sort_by_time() noexcept;
 
   void add_local_value(const ossia::typed_value& other);
 
@@ -37,6 +94,14 @@ struct OSSIA_EXPORT value_port
   void set_data(const value_vector<ossia::timed_value>& vec);
 
   void clear();
+
+  //! For write_direct. The previous ones are put in \p loans, so that they are
+  //! not freed here.
+  void swap_loans(std::shared_ptr<value_loans>& loans) noexcept;
+
+  //! The values from \p first on were added after the others: puts the whole in
+  //! order of date, those of the same date staying in the order they came.
+  void merge_from(std::size_t first) noexcept;
 
   [[nodiscard]] const value_vector<ossia::timed_value>& get_data() const noexcept
   {
@@ -97,6 +162,12 @@ struct OSSIA_EXPORT value_port
 
 private:
   value_vector<ossia::timed_value> data;
+  std::shared_ptr<value_loans> m_loans;
+  int64_t m_direct_buffer{-1};
+  //! The last samples given to set_exact, until clear()
+  std::array<int32_t, 4> m_exact{};
+  uint8_t m_exact_count{};
+  uint16_t m_direct_writes{};
 };
 
 struct value_delay_line

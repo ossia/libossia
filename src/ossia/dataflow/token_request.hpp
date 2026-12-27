@@ -112,12 +112,18 @@ struct token_request
     {
       // Forward, or a tick that does not advance
       if(from >= 0)
+      {
+        // Whatever ran before this date was dropped: the content starts here
+        if(from == 0 && to > 0)
+          out.discontinuity = true;
         return true;
+      }
       if(to < 0 || (to == 0 && from < 0))
         return false;
       const int64_t total = to - from;
       const int64_t cut = -from;
       out.prev_date = time_value{0};
+      out.discontinuity = true;
       out.offset += time_value{cut};
       if(start_sample >= 0 && length_sample >= 0)
       {
@@ -143,6 +149,11 @@ struct token_request
       return true;
     }
   }
+
+  //! A tick plays at most that many passes of a loop. Of more, the first ones and
+  //! the last one are played: a node has room for far less, see
+  //! graph_node::split_requests.
+  static constexpr int64_t max_loop_passes = 1024;
 
   template <typename Exec, typename Transport>
   constexpr void loop(
@@ -195,12 +206,26 @@ struct token_request
       consumed += piece;
     };
 
+    const int64_t skipped
+        = std::max<int64_t>(total_amount / loop_duration.impl - max_loop_passes, 0)
+          * loop_duration.impl;
+    int64_t passes = 0;
+
     if(tick_amount >= 0_tv)
     {
       // Forward playback
       while(tick_amount > 0_tv)
       {
+        if(skipped > 0 && ++passes == max_loop_passes)
+        {
+          tick_amount.impl -= skipped;
+          orig_from.impl += skipped;
+          other.offset.impl += skipped;
+          consumed += skipped;
+        }
         const time_value cur_from{orig_from % loop_duration};
+        if(cur_from == 0_tv)
+          other.discontinuity = true;
         if(cur_from + tick_amount < loop_duration)
         {
           other.prev_date = cur_from + start_offset;
@@ -222,6 +247,7 @@ struct token_request
           f(other);
 
           transport(start_offset);
+          other.discontinuity = false;
           other.offset += this_tick;
         }
       }
@@ -234,6 +260,13 @@ struct token_request
 
       while(remaining > 0)
       {
+        if(skipped > 0 && ++passes == max_loop_passes)
+        {
+          remaining -= skipped;
+          orig_from.impl -= skipped;
+          other.offset.impl += skipped;
+          consumed += skipped;
+        }
         int64_t cur_from = orig_from.impl % loop_dur;
         if(cur_from < 0)
           cur_from += loop_dur;
@@ -241,6 +274,7 @@ struct token_request
         if(cur_from == 0)
         {
           transport(start_offset + loop_duration);
+          other.discontinuity = true;
           cur_from = loop_dur;
         }
 
@@ -252,6 +286,7 @@ struct token_request
         set_piece_span(this_tick);
         f(other);
 
+        other.discontinuity = false;
         remaining -= this_tick;
         orig_from -= time_value{this_tick};
         other.offset += time_value{this_tick};
@@ -537,10 +572,13 @@ struct token_request
     return res;
   }
 
+  static constexpr int max_quantification_points = 1024;
+
   //! Calls `f` with every quantification point of this tick, in order, the
   //! way get_quantification_dates() lists them - without building the list,
   //! so that the audio thread can walk the points without allocating.
-  //! At most 1024 points: a tick spanning more means the rate is nonsense.
+  //! At most max_quantification_points: a tick spanning more means the rate is
+  //! nonsense.
   template <typename F>
   void for_each_quantification_date(double rate, F&& f) const noexcept
   {
@@ -607,7 +645,7 @@ struct token_request
       f(quantification_point{d, index, musical_position});
       // A tick spanning this many points means the rate is nonsense: stop
       // rather than run forever.
-      return ++count < 1024;
+      return ++count < max_quantification_points;
     };
 
     if(rate <= 1.)
@@ -874,6 +912,12 @@ struct token_request
     }
 
     musical_start_position = musical_position_at(t);
+    if(t != prev_date)
+    {
+      // What is left goes on from the part cut off
+      discontinuity = false;
+      start_discontinuous = false;
+    }
     prev_date = t;
 
     // TODO what if musical_start_position is now after end_position /
@@ -920,6 +964,23 @@ struct token_request
   bool start_discontinuous{};
   bool end_discontinuous{};
 
+  //! This token does not continue the one before it: whatever the node played
+  //! until now, it plays from prev_date. Set on the first token of a run, after
+  //! a seek and where a loop wraps. A node may get several such tokens in one
+  //! buffer, so a node that keeps a position has to take it from here, when it
+  //! runs the token, and not when its process is started or moved.
+  bool discontinuity{};
+
+  //! Set by the node the token is requested of, see
+  //! graph_node::request_note_release() and request_all_notes_off(): done
+  //! before the token runs, and then cleared.
+  bool releases_notes : 1 {};
+  bool stops_notes : 1 {};
+
+  //! The first token of a run whose node was told to start afresh, see
+  //! graph_node::request_restart(). A seek or a loop only sets `discontinuity`.
+  bool restarts : 1 {};
+
   ossia::quarter_note musical_start_last_signature{}; // Position of the last bar
                                                       // signature change in quarter
                                                       // notes (at prev_date)
@@ -948,7 +1009,8 @@ inline bool operator==(const token_request& lhs, const token_request& rhs)
          && lhs.musical_end_last_bar == rhs.musical_end_last_bar
          && lhs.musical_end_position == rhs.musical_end_position
          && lhs.start_discontinuous == rhs.start_discontinuous
-         && lhs.end_discontinuous == rhs.end_discontinuous;
+         && lhs.end_discontinuous == rhs.end_discontinuous
+         && lhs.discontinuity == rhs.discontinuity;
 }
 
 inline bool operator!=(const token_request& lhs, const token_request& rhs)

@@ -245,6 +245,106 @@ smallfun::function<void(unsigned long, double), 128> make_tick(
     return ossia::buffer_tick{st, g, root, transport};
 }
 
+void graph_util::init_chosen_inlet(inlet& in, execution_state& e)
+{
+  const std::size_t kind = in.which();
+  const bool off = in.flags & inlet::address_off;
+  const bool mixed = !off && (in.flags & inlet::address_mixed) && in.address;
+  auto* const port
+      = kind == value_port::which ? &static_cast<value_inlet&>(in).data : nullptr;
+  auto* const watch = port ? in.watcher.get() : nullptr;
+
+  if(watch)
+  {
+    watch->begin();
+    if(written_directly(in, e))
+      watch->add(inlet_watch::direct, nullptr, *port, 0);
+  }
+
+  const std::size_t before_address = port ? port->get_data().size() : 0;
+  if(mixed && port)
+  {
+    apply_to_destination(
+        in.address, e.exec_devices(),
+        [&](ossia::net::parameter_base* addr, bool) { e.copy_new_values(*addr, in); },
+        [&](ossia::net::node_base* node, bool) { e.copy_from_global_node(*node, in); });
+    if(in.mixed_buffer != e.samples_since_start)
+    {
+      in.mixed_local = in.mixed_local && port->get_data().size() > before_address;
+      in.mixed_buffer = e.samples_since_start;
+    }
+  }
+  else if(!off)
+  {
+    bool must_copy = mixed || in.sources.empty();
+    for(const graph_edge* edge : in.sources)
+      must_copy |= ossia::apply_con(init_must_copy_visitor{*edge}, edge->con);
+    if(must_copy)
+    {
+      if(kind == midi_port::which && mixed)
+      {
+        // Merged below with the cables
+      }
+      else
+      {
+        pull_from_parameter(in, e);
+      }
+    }
+    else if(in.address && kind == midi_port::which)
+    {
+      e.release_held_notes(in);
+    }
+  }
+
+  if(port)
+  {
+    if(watch)
+      watch->add(inlet_watch::address, nullptr, *port, before_address);
+    port->merge_from(before_address);
+    for(auto edge : in.sources)
+    {
+      const std::size_t before = port->get_data().size();
+      ossia::apply_con(init_node_visitor{in, *edge, e}, edge->con);
+      if(watch)
+        watch->add(inlet_watch::cable, edge, *port, before);
+      port->merge_from(before);
+    }
+    if(watch)
+      watch->end();
+  }
+  else if(kind == midi_port::which && in.sources.size() + mixed > 1)
+  {
+    static constexpr midi_note_tracker nothing_held{};
+    auto& midi = static_cast<midi_inlet&>(in);
+    const auto* held = mixed ? e.held_notes(in) : nullptr;
+    auto& merge = midi.begin_merge(mixed ? (held ? held : &nothing_held) : nullptr);
+    const std::size_t first = midi.data.messages.size();
+    for(auto& s : merge.sources)
+    {
+      s.begin = midi.data.messages.size();
+      if(s.edge)
+        ossia::apply_con(
+            init_node_visitor{in, *s.edge, e}, const_cast<graph_edge*>(s.edge)->con);
+      else
+        pull_from_parameter(in, e);
+      s.end = midi.data.messages.size();
+    }
+    merge.merge(midi.data.messages, first);
+  }
+  else
+  {
+    if(mixed && kind == midi_port::which)
+      pull_from_parameter(in, e);
+    for(auto edge : in.sources)
+      ossia::apply_con(init_node_visitor{in, *edge, e}, edge->con);
+  }
+
+  if(auto* audio = in.target<ossia::audio_port>())
+    fit_to_tick(*audio, e.bufferSize);
+
+  in.pre_process();
+}
+
 void graph_util::check_inputs(const graph_node& n, ossia::execution_state& e)
 {
   int i = 0;
@@ -476,7 +576,7 @@ std::string graph_util::describe_immediate_cycle(const graph_t& gr)
         continue;
       }
       const auto edge = *f.it++;
-      if(gr[edge]->delayed())
+      if(!ordering_edges{&gr}(edge))
         continue;
       const auto target = boost::target(edge, gr);
       if(colors[target] == white)

@@ -2,6 +2,8 @@
 #include <ossia/dataflow/connection.hpp>
 #include <ossia/dataflow/typed_value.hpp>
 
+#include <cstdint>
+
 namespace ossia
 {
 struct init_delay_line
@@ -32,6 +34,8 @@ struct OSSIA_EXPORT graph_edge
 */
 private:
   graph_edge() = default;
+  void count_off(bool b) noexcept;
+  void count_stopped(int by) noexcept;
 
 public:
   graph_edge(
@@ -48,6 +52,18 @@ public:
            || con.target<delayed_strict_connection>();
   }
 
+  //! Where the cable stands among those of its inlet.
+  void set_order(int32_t o) noexcept;
+
+  //! A cable that is off is as if it was not there, but the graph keeps it: its
+  //! ports do not list it, and the nodes are sorted without it. If they are then
+  //! in an order that it cannot be turned on with, they are sorted again at the
+  //! start of the next tick when it is.
+  //! If it is strict, the nodes that need it do not run, as when the node at the
+  //! other end does not.
+  //! Execution thread; does not allocate.
+  void set_enabled(bool on) noexcept;
+
   static std::size_t size_of_allocated_memory_by_make_shared() noexcept;
 
   connection con{};
@@ -56,9 +72,26 @@ public:
   node_ptr out_node{};
   node_ptr in_node{};
 
+  //! In the graph, which sets it: what to set for the nodes to be sorted again
+  //! when the cable is turned on or off. Null if that needs no other order.
+  bool* sort_again{};
+
   //! The edge only watches its outlet (monitoring, recording): the outlet
   //! still writes to its address, as when nothing is connected to it.
   bool observer{};
+
+  //! See set_enabled. Can be set directly before the edge is in a graph.
+  bool off{};
+
+  //! The cables of an inlet are kept in increasing order: a texture is drawn
+  //! over those of the cables before it. Those of equal order are in increasing
+  //! rank, then in the order they were connected.
+  int32_t order{};
+  uint32_t rank{};
+
+private:
+  //! In graph_node::cables_off
+  bool m_counted{};
 };
 /*
 template <typename... Args>
