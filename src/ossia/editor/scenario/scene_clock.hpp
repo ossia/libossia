@@ -66,13 +66,8 @@ struct scene_request
     next,
     previous,
     cancel,
-    //! The markers start nothing until one of the next two, a stop or a seek. A
-    //! loop is neither.
-    hold,
-    //! They start their scenes again, from the next one
-    follow,
-    //! Same, and the scene of the last marker comes back at once if another one
-    //! plays. What waits is forgotten.
+    //! The markers are followed, and the scene of the last one comes back at once if
+    //! another one plays. What waits is forgotten.
     back
   };
 
@@ -147,8 +142,6 @@ struct scene_snapshot
   uint32_t refused{};
   scene_source source{scene_source::none};
   scene_source pending_source{scene_source::none};
-  //! See scene_request::hold
-  bool held{};
 
   friend bool operator==(const scene_snapshot&, const scene_snapshot&) noexcept
       = default;
@@ -297,7 +290,9 @@ public:
   {
     return m_current_source;
   }
-  //! See scene_request::hold
+  //! Whether the markers start their scenes: from the next one, once they do again.
+  //! It stays so whatever the interval does.
+  void follow_markers(bool follows) noexcept { m_held = !follows; }
   [[nodiscard]] bool held() const noexcept { return m_held; }
   [[nodiscard]] int32_t pending() const noexcept
   {

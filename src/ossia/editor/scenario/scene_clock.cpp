@@ -212,7 +212,7 @@ void scene_clock::apply_first(const token_request& tok, span sp) noexcept
     return;
   const auto marker
       = std::ranges::lower_bound(m_markers, tok.prev_date, {}, &scene_marker::date);
-  if(marker != m_markers.end() && marker->date == tok.prev_date)
+  if(!m_held && marker != m_markers.end() && marker->date == tok.prev_date)
     return;
   const request_order order{
       .date = m_state ? m_buffer + (sp.carried ? sp.start : 0) : 0};
@@ -441,14 +441,6 @@ void scene_clock::apply(
       end_wait(at);
       return;
 
-    case scene_request::hold:
-      m_held = true;
-      return;
-
-    case scene_request::follow:
-      m_held = false;
-      return;
-
     case scene_request::back:
       back(q, tok, sp);
       return;
@@ -526,8 +518,6 @@ void scene_clock::seek(const scene_request& r, int64_t age) noexcept
       to = find(s.scene) - 1;
       break;
     case scene_request::cancel:
-    case scene_request::hold:
-    case scene_request::follow:
     case scene_request::back:
       break;
   }
@@ -916,7 +906,6 @@ void scene_clock::stop() noexcept
   m_base_seq = m_seq;
   m_base_order = m_current_order = m_applied = {};
   m_current_source = scene_source::none;
-  m_held = false;
   m_refused = 0;
   publish();
 }
@@ -955,7 +944,6 @@ void scene_clock::publish() noexcept
     s.pending_source = m_pending->source;
   }
   s.refused = m_refused;
-  s.held = m_held;
   if(s == m_published)
     return;
   m_published = s;

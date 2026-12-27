@@ -312,6 +312,8 @@ void seek_scope::add(scene_clock& c, const seek_frame& f) noexcept
   s.spans[0] = s.spans[1];
   s.spans[1] = {.from = f.age_of(time_value{}), .to = f.running ? -1 : f.age};
 
+  if(c.m_held)
+    return;
   for(auto& m : c.m_markers)
   {
     if(m.date.impl >= f.date.impl + f.ended)

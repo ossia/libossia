@@ -1256,7 +1256,7 @@ TEST_CASE("launcher: the clips of a held scene go on when a box loops", "[launch
   f.start();
   f.play_to(128);
   if(held)
-    f.clock->request({.kind = scene_request::hold, .source = scene_source::gui});
+    f.clock->follow_markers(false);
   f.scene(1);
   f.play_to(2560);
   CHECK(box->runs() == 4);

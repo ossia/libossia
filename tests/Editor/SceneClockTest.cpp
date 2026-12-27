@@ -1978,13 +1978,10 @@ TEST_CASE("Markers start nothing while they are held", "[scene_clock][markers][h
   f.root->start();
   f.run(1);
   CHECK(!f.clock->held());
-  f.clock->request(ask(scene_request::hold));
+  f.clock->follow_markers(false);
   f.run(1);
   CHECK(f.clock->held());
   CHECK(f.clock->current() == 1);
-  scene_snapshot snap;
-  REQUIRE(f.clock->read(snap));
-  CHECK(snap.held);
 
   SECTION("not even at the end of a buffer")
   {
@@ -2009,37 +2006,39 @@ TEST_CASE("Markers start nothing while they are held", "[scene_clock][markers][h
   SECTION("until they are followed, from the next one")
   {
     f.run(3);
-    f.clock->request(ask(scene_request::follow));
+    f.clock->follow_markers(true);
     f.run(3);
     CHECK(!f.clock->held());
     CHECK(f.seen == changes{{0, 0, 1, by_marker}, {7, 4, 1, by_marker}});
   }
-  SECTION("until a stop")
+  SECTION("over a stop too")
   {
     f.root->stop();
-    CHECK(!f.clock->held());
+    CHECK(f.clock->held());
     f.seen.clear();
     f.root->start();
+    f.run(3);
+    CHECK(f.seen.empty());
+    // What is on play starts, as if there was no marker
+    f.clock->set_first(2);
+    f.root->stop();
+    f.root->start();
     f.run(1);
-    CHECK(f.seen.size() == 1);
-    REQUIRE(f.clock->read(snap));
-    CHECK(!snap.held);
+    CHECK(f.clock->current() == 2);
+    f.root->stop();
+    f.clock->follow_markers(true);
+    f.root->start();
+    f.run(1);
+    CHECK(f.clock->current() == 1);
   }
-  SECTION("until a seek")
+  SECTION("over a seek too")
   {
     GENERATE(true, false) ? f.root->offset(3000_tv) : f.root->transport(3000_tv);
     f.seen.clear();
     f.run(3);
-    CHECK(!f.clock->held());
-    CHECK(f.seen == changes{{2, 0, 2, by_marker}, {4, 44, 3, by_marker}});
-  }
-  SECTION("asked on the sample of a marker, that one has started")
-  {
-    f.clock->request(ask(scene_request::follow));
-    ask_at(f, 4, ask(scene_request::hold, 88));
-    f.run(6);
-    CHECK(f.seen.back() == markers_fixture::change{4, 88, 3, by_marker});
     CHECK(f.clock->held());
+    CHECK(f.seen.empty());
+    CHECK(f.clock->current() == -1);
   }
 }
 
@@ -2090,7 +2089,7 @@ TEST_CASE("Held markers stay so over a loop, and what plays goes on", "[scene_cl
   // Each pass starts them
   CHECK(sent >= 5);
 
-  f.clock->request(ask(scene_request::hold));
+  f.clock->follow_markers(false);
   f.clock->request(f.launch(3));
   run(1);
   a.got.clear();
@@ -2120,24 +2119,25 @@ TEST_CASE("Held markers stay so over a loop, and what plays goes on", "[scene_cl
 
   SECTION("then follows them")
   {
-    f.clock->request(ask(scene_request::follow));
+    f.clock->follow_markers(true);
     run(4);
     CHECK(sent >= 2);
     CHECK(f.clock->current() != 3);
   }
-  SECTION("but not over a seek")
+  SECTION("what plays ends with a seek or a stop, and they stay held")
   {
-    f.root->transport(1000_tv);
+    if(GENERATE(true, false))
+    {
+      f.root->transport(1000_tv);
+    }
+    else
+    {
+      f.root->stop();
+      f.root->start();
+    }
     f.run(1);
-    CHECK(!f.clock->held());
-  }
-  SECTION("nor over a stop")
-  {
-    f.root->stop();
-    f.root->start();
-    f.run(1);
-    CHECK(!f.clock->held());
-    CHECK(f.clock->current() != 3);
+    CHECK(f.clock->held());
+    CHECK(f.clock->current() == -1);
   }
 }
 
@@ -2156,7 +2156,7 @@ TEST_CASE("A loop that does not go back at once ends what was held", "[scene_clo
   itv->add_time_process(follows);
   f.root->start();
   f.run(1);
-  f.clock->request(ask(scene_request::hold));
+  f.clock->follow_markers(false);
   f.clock->request(f.launch(3));
   f.run(1);
   CHECK(f.clock->current() == 3);
@@ -2166,7 +2166,7 @@ TEST_CASE("A loop that does not go back at once ends what was held", "[scene_clo
   CHECK(!itv->running());
   CHECK(!itv->waits_for_loop());
   CHECK(follows->stops == 1);
-  CHECK(!f.clock->held());
+  CHECK(f.clock->held());
   CHECK(f.clock->current() == -1);
 }
 
@@ -2176,7 +2176,7 @@ TEST_CASE("What waits while the markers are held still does after a loop", "[sce
   f.mark({{0, 1}});
   f.root->start();
   f.run(1);
-  f.clock->request(ask(scene_request::hold));
+  f.clock->follow_markers(false);
   f.clock->request(f.launch(2, 1.));
   f.run(1);
   CHECK(f.clock->pending() == 2);
@@ -2219,7 +2219,7 @@ TEST_CASE("Back to the scene of the last marker", "[scene_clock][markers][hold]"
   }
   SECTION("what was held back starts then, and the next one by itself")
   {
-    f.clock->request(ask(scene_request::hold));
+    f.clock->follow_markers(false);
     f.clock->request(f.launch(3));
     f.run(6);
     CHECK(f.clock->current() == 3);
@@ -2231,7 +2231,7 @@ TEST_CASE("Back to the scene of the last marker", "[scene_clock][markers][hold]"
   }
   SECTION("before the first one, what plays goes on")
   {
-    f.clock->request(ask(scene_request::hold));
+    f.clock->follow_markers(false);
     f.clock->request(f.launch(3));
     f.run(1);
     f.clock->request(ask(scene_request::back));
@@ -2286,7 +2286,7 @@ TEST_CASE("What follows the scenes of a parent holds and goes back with it",
   f.mark({{0, 1}, {2000, 2}, {6000, 3}});
   f.root->start();
   f.run(1);
-  f.clock->request(ask(scene_request::hold));
+  f.clock->follow_markers(false);
   f.run(2);
   CHECK(a.got == got{{0, 0, 10.f}});
   ask_at(f, 3, ask(scene_request::back, 7));
