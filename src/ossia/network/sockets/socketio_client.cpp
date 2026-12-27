@@ -199,6 +199,7 @@ struct socketio_client::impl : std::enable_shared_from_this<impl>
   // Engine.IO
   void on_frame(ws_opcode op, std::string& msg)
   {
+    const auto keep = shared_from_this();
     last_seen = clock_type::now().time_since_epoch().count();
     if(op == ws_opcode::binary)
     {
@@ -302,9 +303,16 @@ struct socketio_client::impl : std::enable_shared_from_this<impl>
     const auto count = leading_number(s);
     if(!count || s.empty() || s.front() != '-')
       return;
+    if(*count > max_attachments)
+    {
+      ossia::logger().error("Socket.IO: a packet of {} attachments: disconnected", *count);
+      end_connection();
+      return;
+    }
     s.remove_prefix(1);
     pending.reset();
     pending_attachments.clear();
+    pending_bytes = 0;
     expected_attachments = *count;
     pending_ack.reset();
     // An acknowledgement, or a packet of another namespace: its attachments are
@@ -326,7 +334,19 @@ struct socketio_client::impl : std::enable_shared_from_this<impl>
   {
     if(expected_attachments == 0)
       return;
-    pending_attachments.push_back(std::move(bytes));
+    pending_bytes += bytes.size();
+    if(pending_bytes > max_attachment_bytes)
+    {
+      ossia::logger().error("Socket.IO: attachments larger than {} bytes: disconnected",
+                            max_attachment_bytes);
+      expected_attachments = 0;
+      pending.reset();
+      pending_attachments.clear();
+      end_connection();
+      return;
+    }
+    if(pending_kept)
+      pending_attachments.push_back(std::move(bytes));
     if(--expected_attachments == 0)
       complete_binary_packet();
   }
@@ -393,7 +413,11 @@ struct socketio_client::impl : std::enable_shared_from_this<impl>
     finish();
   }
 
-  void on_ws_end() { finish(); }
+  void on_ws_end()
+  {
+    const auto keep = shared_from_this();
+    finish();
+  }
 
   void finish()
   {
@@ -530,6 +554,10 @@ struct socketio_client::impl : std::enable_shared_from_this<impl>
   int running{};
   bool stopped{};
 
+  static constexpr uint64_t max_attachments = 256;
+  static constexpr std::size_t max_attachment_bytes
+      = websocket_client_beast::default_read_message_max;
+  std::size_t pending_bytes{};
   std::optional<rapidjson::Document> pending;
   std::vector<std::string> pending_attachments;
   std::optional<uint64_t> pending_ack;
@@ -546,7 +574,7 @@ socketio_client::socketio_client(boost::asio::io_context& ctx)
 
 socketio_client::socketio_client(
     boost::asio::io_context& ctx, ws_client_message_handler handler)
-    : m_impl{std::make_shared<impl>(ctx, *this, std::move(handler))}
+    : m_impl{new impl(ctx, *this, std::move(handler))}
 {
 }
 

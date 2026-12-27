@@ -24,7 +24,11 @@ namespace ossia::net
 /// or the joining does not succeed, on_close when an open connection ends,
 /// including when the server sends no ping for pingInterval + pingTimeout.
 /// Like websocket_client_beast, no handler is called once stop() or the
-/// destructor returned, and a client connects once.
+/// destructor returned, and a client connects once. A handler may destroy
+/// the client.
+///
+/// A binary packet has at most 256 attachments, of at most 32 MB together:
+/// a server that sends more is disconnected.
 class OSSIA_EXPORT socketio_client final : public websocket_client_interface
 {
 public:

@@ -370,3 +370,106 @@ TEST_CASE("socketio_client_stopped_from_its_handler", "[socketio]")
   ctx->context.stop();
   t.join();
 }
+
+namespace
+{
+// Destroys its client in one of its handlers
+struct self_destroying
+{
+  explicit self_destroying(boost::asio::io_context& ctx)
+      : client{std::make_unique<socketio_client>(
+            ctx, [this](const ws_connection_handle&, ws_opcode, std::string& m) {
+    if(m == "die")
+      drop();
+  })}
+  {
+    client->on_open.connect<&self_destroying::opened>(*this);
+    client->on_close.connect<&self_destroying::drop>(*this);
+  }
+  void opened() { open = true; }
+  void drop()
+  {
+    std::lock_guard l{mutex};
+    client.reset();
+    gone = true;
+  }
+  bool alive()
+  {
+    std::lock_guard l{mutex};
+    return client != nullptr;
+  }
+
+  std::recursive_mutex mutex;
+  std::unique_ptr<socketio_client> client;
+  std::atomic_bool open{}, gone{};
+};
+}
+
+TEST_CASE("socketio_client_destroyed_in_its_handlers", "[socketio]")
+{
+  auto ctx = std::make_shared<network_context>();
+  std::thread t{[ctx] { ctx->run(); }};
+
+  SECTION("in the message handler")
+  {
+    peer p;
+    self_destroying d{ctx->context};
+    d.client->connect(uri(p));
+    REQUIRE(wait_for([&] { return d.open.load(); }));
+    p.send(R"(42["message","die"])");
+    REQUIRE(wait_for([&] { return d.gone.load(); }));
+  }
+  SECTION("in on_close")
+  {
+    peer p;
+    self_destroying d{ctx->context};
+    d.client->connect(uri(p));
+    REQUIRE(wait_for([&] { return d.open.load(); }));
+    p.send("41");
+    REQUIRE(wait_for([&] { return d.gone.load(); }));
+  }
+  SECTION("in the reply of a request")
+  {
+    peer p;
+    self_destroying d{ctx->context};
+    d.client->connect(uri(p));
+    REQUIRE(wait_for([&] { return d.open.load(); }));
+    {
+      std::lock_guard l{d.mutex};
+      REQUIRE(d.client->request("get", "[]", [&](std::string&) { d.drop(); }));
+    }
+    REQUIRE(p.got({true, R"(420["get"])"}));
+    p.send(R"(430[1])");
+    REQUIRE(wait_for([&] { return d.gone.load(); }));
+  }
+  std::this_thread::sleep_for(20ms);
+  ctx->context.stop();
+  t.join();
+}
+
+TEST_CASE("socketio_client_attachment_limits", "[socketio]")
+{
+  SECTION("too many attachments")
+  {
+    peer p;
+    client_side c;
+    c.client.connect(uri(p));
+    REQUIRE(wait_for([&] { return c.open_count == 1; }));
+    p.send(R"(45100000-["message",{"_placeholder":true,"num":0}])");
+    REQUIRE(wait_for([&] { return c.close_count == 1; }));
+  }
+  SECTION("attachments too large together")
+  {
+    peer p;
+    client_side c;
+    c.client.connect(uri(p));
+    REQUIRE(wait_for([&] { return c.open_count == 1; }));
+    p.send(R"(453-["message",{"_placeholder":true,"num":0}])");
+    const std::string big(12'000'000, 'x');
+    for(int i = 0; i < 3; i++)
+      p.send_binary(big);
+    REQUIRE(wait_for([&] { return c.close_count == 1; }, 20000ms));
+    std::lock_guard l{c.mutex};
+    CHECK(c.received.empty());
+  }
+}
