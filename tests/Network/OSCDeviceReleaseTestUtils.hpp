@@ -225,27 +225,38 @@ void destroyed_off_the_network_thread_under_traffic(const Transport& transport)
   };
 
   std::atomic_int applied{0};
-  for(int i = 0; i < 200; i++)
   {
-    auto dev = make_device();
-    auto created = boost::asio::dispatch(
-        ctx->context, boost::asio::use_future([&] {
-      auto& foo = ossia::net::create_node(dev->get_root_node(), "/foo");
-      auto p = foo.create_parameter(ossia::val_type::INT);
-      p->add_callback([&](const ossia::value&) { applied++; });
-    }));
-    created.wait();
-    // A transport that connects in several steps (a WebSocket handshake) gets
-    // the time to connect
-    if constexpr(requires { Transport::connection_time; })
-      std::this_thread::sleep_for(Transport::connection_time);
-    std::this_thread::sleep_for(std::chrono::microseconds(200 + 37 * (i % 50)));
-    dev.reset();
-  }
+    struct stop_threads
+    {
+      std::atomic_bool& sending;
+      std::thread& sender;
+      context_thread& net;
+      ~stop_threads()
+      {
+        sending = false;
+        sender.join();
+        net.join();
+      }
+    } stopper{sending, sender_thread, net_thread};
 
-  sending = false;
-  sender_thread.join();
-  net_thread.join();
+    for(int i = 0; i < 200; i++)
+    {
+      auto dev = make_device();
+      auto created = boost::asio::dispatch(
+          ctx->context, boost::asio::use_future([&] {
+        auto& foo = ossia::net::create_node(dev->get_root_node(), "/foo");
+        auto p = foo.create_parameter(ossia::val_type::INT);
+        p->add_callback([&](const ossia::value&) { applied++; });
+      }));
+      created.wait();
+      // A transport that connects in several steps (a WebSocket handshake) gets
+      // the time to connect
+      if constexpr(requires { Transport::connection_time; })
+        std::this_thread::sleep_for(Transport::connection_time);
+      std::this_thread::sleep_for(std::chrono::microseconds(200 + 37 * (i % 50)));
+      dev.reset();
+    }
+  }
 
   CHECK(applied > 0);
 }
