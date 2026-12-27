@@ -417,6 +417,8 @@ std::optional<int32_t> scene_clock::fire_pending(
   {
     const auto p = *m_pending;
     end_wait(*at);
+    if(p.moves)
+      return std::nullopt;
     change(p.scene, *at, p.source, p.order, 0, tok, sp);
     return at;
   }
@@ -446,6 +448,7 @@ void scene_clock::apply(
       return;
 
     case scene_request::launch:
+    case scene_request::move:
       index = find(r.scene);
       if(index < 0)
       {
@@ -467,6 +470,19 @@ void scene_clock::apply(
   const auto& target = m_scenes[index];
   const int32_t scene = target.id;
   const double rate = r.rate >= 0. ? r.rate : target.rate;
+  if(r.kind == scene_request::move)
+  {
+    end_wait(at);
+    m_pending = waiting_scene{
+        .order = q.order,
+        .rate = rate,
+        .scene = scene,
+        .source = r.source,
+        .moves = true};
+    m_pending_from = at;
+    m_waits.push_back({.order = q.order, .scene = scene, .from = at});
+    return;
+  }
   int64_t age = 0;
   if(r.from_node)
     age = m_buffer - q.buffer + (sp.carried && m_state ? at - q.made : 0);
@@ -519,6 +535,7 @@ void scene_clock::seek(const scene_request& r, int64_t age) noexcept
       break;
     case scene_request::cancel:
     case scene_request::back:
+    case scene_request::move:
       break;
   }
   if(!ossia::valid_index(to, m_scenes))
@@ -573,6 +590,16 @@ void scene_clock::advance(const token_request& tok) noexcept
             .order = {.date = m_state ? m_buffer : 0},
             .sought = true});
   }
+  if(const auto scene = std::exchange(m_moved, -1);
+     scene >= 0 && (m_moved_buffer == m_buffer || m_moved_buffer == m_previous_buffer)
+     && m_requests.size() < m_requests.capacity())
+    m_requests.insert(
+        m_requests.begin(),
+        queued_request{
+            .request = {.scene = scene, .sample = -1, .source = scene_source::gui},
+            .buffer = m_buffer,
+            .order = {.date = m_state ? m_buffer : 0},
+            .sought = false});
   take_triggers();
 
   const int32_t end = sp.start + sp.length;
@@ -891,6 +918,18 @@ void scene_clock::start() noexcept
 
 void scene_clock::stop() noexcept
 {
+  if(m_held)
+  {
+    int32_t to = m_pending && m_pending->moves ? m_pending->scene : -1;
+    for(const auto& q : m_requests)
+      if(q.request.kind == scene_request::move)
+        to = q.request.scene;
+    if(to >= 0)
+    {
+      m_moved = to;
+      m_moved_buffer = buffer();
+    }
+  }
   m_requests.clear();
   m_sought.scene = -1;
   m_pending.reset();

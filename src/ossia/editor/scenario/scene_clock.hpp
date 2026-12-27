@@ -68,7 +68,11 @@ struct scene_request
     cancel,
     //! The markers are followed, and the scene of the last one comes back at once if
     //! another one plays. What waits is forgotten.
-    back
+    back,
+    //! The interval is moved to a marker of this scene at that point of the grid, or
+    //! starts there: until then the scene is told as waiting. It starts with the move
+    //! even if the markers are not followed.
+    move
   };
 
   //! Musical rate the change waits for, as in token_request. 0: no wait. Below
@@ -306,6 +310,8 @@ public:
     double rate{};
     int32_t scene{-1};
     scene_source source{scene_source::none};
+    //! See scene_request::move
+    bool moves{};
   };
   [[nodiscard]] const std::optional<waiting_scene>& waiting() const noexcept
   {
@@ -446,6 +452,9 @@ private:
   ossia::static_vector<wait_span, 17> m_waits;
   //! From where in the tick the pending scene looks for its grid point
   int32_t m_pending_from{};
+  //! What a move starts, when no marker does, in this buffer
+  int32_t m_moved{-1};
+  int64_t m_moved_buffer{};
   int32_t m_current{-1};
   scene_source m_current_source{scene_source::none};
   bool m_held{};

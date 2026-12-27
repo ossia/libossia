@@ -217,6 +217,7 @@ public:
   //! transport(), at the next point of its own musical grid, on its sample. Any
   //! other move or a stop comes instead.
   void request_transport(ossia::time_value date, double rate) noexcept;
+  void cancel_transport() noexcept { m_asked = {}; }
   [[nodiscard]] bool transport_pending() const noexcept { return m_asked.pending; }
 
   //! The tempo the processes are told about when the interval is moved to

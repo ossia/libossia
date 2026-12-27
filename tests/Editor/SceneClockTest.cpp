@@ -1494,6 +1494,7 @@ struct markers_fixture : messages_fixture
 using changes = std::vector<markers_fixture::change>;
 constexpr auto by_marker = scene_source::marker;
 constexpr auto by_state = scene_source::state;
+constexpr auto by_hand = scene_source::gui;
 }
 
 TEST_CASE("A marker starts its scene on its sample", "[scene_clock][markers]")
@@ -1642,6 +1643,56 @@ TEST_CASE("An interval is moved at the next point of its own grid", "[scene_cloc
     f.run(1, -640);
     CHECK(f.root->get_date() == 640_tv);
     CHECK(f.root->transport_pending());
+  }
+}
+
+TEST_CASE("The scene of a marker that is moved to is told as waiting", "[scene_clock][markers][transport]")
+{
+  // A bar has 4000 flicks
+  markers_fixture f;
+  auto& a = f.follow(*f.root);
+  f.mark({{0, 1}, {20000, 2}});
+  f.root->start();
+  f.run(1);
+  const bool held = GENERATE(false, true);
+  CAPTURE(held);
+  f.clock->follow_markers(!held);
+  const double rate = GENERATE(1., 0.);
+  CAPTURE(rate);
+  f.clock->request(
+      {.rate = rate, .scene = 2, .kind = scene_request::move, .source = by_hand});
+  f.root->request_transport(20000_tv, rate);
+  if(rate > 0.)
+  {
+    f.run(1);
+    CHECK(f.clock->pending() == 2);
+    scene_snapshot snap;
+    REQUIRE(f.clock->read(snap));
+    CHECK(snap.pending_source == by_hand);
+    CHECK(std::abs(snap.left - 1.44) < 1e-6);
+    CHECK(f.clock->current() == 1);
+    f.run(1);
+  }
+  f.seen.clear();
+  a.got.clear();
+  f.run(1);
+  // It plays when it is pressed, whether the markers are followed or not
+  CHECK(f.clock->pending() == -1);
+  CHECK(f.clock->current() == 2);
+  CHECK(a.got == got{{rate > 0. ? 3 : 1, rate > 0. ? 16 : 0, 20.f}});
+  CHECK(f.seen.size() == 1);
+  f.run(3);
+  CHECK(f.seen.size() == 1);
+
+  SECTION("which another one replaces")
+  {
+    f.clock->request(
+        {.rate = 1., .scene = 1, .kind = scene_request::move, .source = by_hand});
+    f.run(1);
+    f.clock->request(f.launch(3));
+    f.run(1);
+    CHECK(f.clock->pending() == -1);
+    CHECK(f.clock->current() == 3);
   }
 }
 
@@ -1955,7 +2006,6 @@ scene_request ask(scene_request::kind_t kind, int32_t sample = -1)
 {
   return {.sample = sample, .kind = kind, .source = scene_source::gui};
 }
-constexpr auto by_hand = scene_source::gui;
 
 //! Asks at a sample of a buffer, as it is played
 void ask_at(markers_fixture& f, int64_t buffer, scene_request r)
