@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -73,12 +74,31 @@ int64_t convert_bits(uint32_t bits)
   return convert_one<F>(std::bit_cast<float>(uint32_t(hidden)));
 }
 
+//! Whether it is the conversion of a sample within [-1; 1]. With -ffast-math the
+//! operations can be fused, reordered or done in double: the result is truncated from
+//! one side of an integer or from the other.
+bool is_rounding_of(int64_t converted, int64_t expected) noexcept
+{
+#if __FINITE_MATH_ONLY__
+  return std::abs(converted - expected) <= 1;
+#else
+  return converted == expected;
+#endif
+}
+
 //! Samples with what each of them has to become.
 template <typename F, typename T>
 struct test_signal
 {
   std::vector<T> in;
   std::vector<int64_t> expected;
+  //! Full scale and silence are always exact
+  std::vector<bool> exact;
+
+  [[nodiscard]] bool matches(std::size_t i, int64_t converted) const
+  {
+    return exact[i] ? converted == expected[i] : is_rounding_of(converted, expected[i]);
+  }
 
   explicit test_signal(int size, int seed = 0)
   {
@@ -86,7 +106,9 @@ struct test_signal
     std::uniform_real_distribution<float> dist(-1.f, 1.f);
     for(int i = 0; i < size; i++)
     {
-      const float x = dist(gen);
+      // What is expected is that of the sample, not of the computation that made it
+      const volatile float drawn = dist(gen);
+      const float x = drawn;
       switch((i + seed) % 11)
       {
         case 1:
@@ -114,16 +136,17 @@ struct test_signal
           add(T(-1), lowest<F>);
           break;
         default:
-          add(T(x), in_range<F>(x));
+          add(T(x), in_range<F>(x), false);
           break;
       }
     }
   }
 
-  void add(T v, int64_t e)
+  void add(T v, int64_t e, bool is_exact = true)
   {
     in.push_back(v);
     expected.push_back(e);
+    exact.push_back(is_exact);
   }
 
   void add_nan(bool negative)
@@ -152,7 +175,8 @@ TEMPLATE_TEST_CASE("Samples within full scale", "[sample_conversion]", u8, s16, 
     for(uint32_t sign : {0u, sign_bit})
     {
       const auto x = std::bit_cast<float>(bits | sign);
-      different += convert_one<TestType>(x) != in_range<TestType>(x);
+      different
+          += !is_rounding_of(convert_one<TestType>(x), in_range<TestType>(x));
     }
   CHECK(different == 0);
   CHECK(convert_one<TestType>(1.f) == highest<TestType>);
@@ -250,8 +274,8 @@ TEMPLATE_TEST_CASE(
       for(int c = 0; c < channels; c++)
         for(int k = 0; k < frames; k++)
         {
-          different += interleaved[k * channels + c] != signals[c].expected[k];
-          different += planar[c * frames + k] != signals[c].expected[k];
+          different += !signals[c].matches(k, interleaved[k * channels + c]);
+          different += !signals[c].matches(k, planar[c * frames + k]);
         }
       CHECK(different == 0);
     }
@@ -300,8 +324,8 @@ TEMPLATE_TEST_CASE("Packed 24 bits", "[sample_conversion]", float, double)
       int different = 0;
       for(int c = 0; c < channels; c++)
         for(int k = 0; k < frames; k++)
-          different += read_s24_le(out.get() + (k * channels + c) * 3)
-                       != signals[c].expected[k];
+          different += !signals[c].matches(
+              k, read_s24_le(out.get() + (k * channels + c) * 3));
       CHECK(different == 0);
     }
 }
@@ -368,7 +392,7 @@ TEMPLATE_TEST_CASE("WAV written above 0 dBFS", "[sample_conversion][wav]", s16, 
         std::memcpy(&s, p, size);
         value = s;
       }
-      different += value != signals[c].expected[k];
+      different += !signals[c].matches(k, value);
     }
   CHECK(different == 0);
 }
