@@ -1918,6 +1918,32 @@ TEST_CASE("track: a clip that is late makes way for the next one", "[track][trig
   }
 }
 
+TEST_CASE("track: turning back after a clip with a trigger does not start it", "[track][trigger][speed]")
+{
+  auto ptr = std::make_unique<fixture>();
+  auto& f = *ptr;
+  const auto max = GENERATE(time_value{Infinite}, at(300));
+  auto& c = f.add(100, {.length = at(200), .max_length = max}, 1000);
+  auto p = std::make_shared<probe>();
+  c.content()->add_time_process(p);
+  f.add_sound(c, std::vector<float>(1000, 1.f));
+  f.clips[0].until = at(600);
+  f.clips[0].ends = std::make_shared<clip_ends>();
+  f.clips[0].ends->end_sync->set_expression(expressions::make_expression_false());
+  f.publish();
+  f.root->start();
+  f.play(640);
+  f.play(192, -1.);
+  REQUIRE(f.root->get_date() == at(448));
+
+  // As from a seek there
+  p->tokens.clear();
+  f.play(192);
+  CHECK(p->tokens.empty());
+  CHECK(f.heard(832).empty());
+  CHECK(f.track->playing().empty());
+}
+
 TEST_CASE("track: a trigger goes on with the fade that has begun", "[track][trigger]")
 {
   auto ptr = std::make_unique<fixture>();

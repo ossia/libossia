@@ -561,7 +561,7 @@ void track::tick_triggered(
     // As if the triggers had come at their dates
     if(e.at != plays || e.late != time_value{})
       e.reset();
-    e.at = tok.date > c.start ? plays : before;
+    e.at = tok.date <= c.start ? before : tok.date < c.end() ? plays : done;
     if(track::plays(c, tok, jumped))
       play_window(c, c.settings, {c.start, c.end()}, tok, jumped, sends);
     return;
