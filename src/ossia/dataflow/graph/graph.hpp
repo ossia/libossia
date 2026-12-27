@@ -230,7 +230,7 @@ public:
       const auto N = boost::num_vertices(impl);
       m_topo_order_cache.clear();
       m_topo_order_cache.reserve(N);
-      auto view = boost::filtered_graph(gr, no_delay_edges{&gr});
+      auto view = boost::filtered_graph(gr, ordering_edges{&gr});
       boost::topological_sort(view, std::back_inserter(m_topo_order_cache));
 
       nodes.clear();

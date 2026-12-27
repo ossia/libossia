@@ -176,6 +176,7 @@ if(OSSIA_DATAFLOW)
 
   ossia_add_test(ExecPoolTest                "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/ExecPoolTest.cpp")
   ossia_add_test(ValuePortTest               "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/ValuePortTest.cpp")
+  ossia_add_test(InletSourcesTest            "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/InletSourcesTest.cpp")
   ossia_add_test(PortRegistrationTest        "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/PortRegistrationTest.cpp")
   ossia_add_test(OutletUnitTest              "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/OutletUnitTest.cpp")
   ossia_add_test(DummyEngineTest             "${CMAKE_CURRENT_SOURCE_DIR}/Audio/DummyEngineTest.cpp")

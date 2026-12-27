@@ -13,6 +13,8 @@
 #include <ossia/detail/string_view.hpp>
 #include <ossia/editor/scenario/time_value.hpp>
 
+#include <algorithm>
+#include <cstdint>
 #include <memory>
 
 namespace ossia
@@ -113,6 +115,7 @@ public:
 };
 */
 
+class step_gate;
 class OSSIA_EXPORT graph_node
 {
 public:
@@ -123,8 +126,20 @@ public:
 
   [[nodiscard]] bool executed() const noexcept { return m_executed; }
 
-  void set_start_discontinuous(bool b) noexcept { m_start_discontinuous = b; }
-  void set_end_discontinuous(bool b) noexcept { m_end_discontinuous = b; }
+  //! The next token requested starts a run.
+  void set_start_discontinuous(bool b) noexcept
+  {
+    mark_next_request(starts_run, b);
+  }
+  //! The run is cut at the end of the last token requested; of the next one
+  //! when none is.
+  void set_end_discontinuous(bool b) noexcept
+  {
+    const bool requested = !requested_tokens.empty();
+    if(requested)
+      requested_tokens.back().end_discontinuous = b;
+    mark_next_request(ends_run, b && !requested);
+  }
 
   virtual void prepare(const execution_state& st) noexcept;
   // Called once after port init, before all token slices of one graph execution.
@@ -146,19 +161,77 @@ public:
 
   [[nodiscard]] bool start_discontinuous() const noexcept
   {
-    return m_start_discontinuous;
+    return m_next_request & starts_run;
   }
-  [[nodiscard]] bool end_discontinuous() const noexcept { return m_end_discontinuous; }
+  [[nodiscard]] bool end_discontinuous() const noexcept
+  {
+    return (m_next_request & ends_run)
+           || (!requested_tokens.empty() && requested_tokens.back().end_discontinuous);
+  }
 
   void set_executed(bool b) noexcept { m_executed = b; }
 
   void request(const ossia::token_request& req) noexcept;
+
+  //! What a node whose process requests a token more when it stops may get in a
+  //! buffer: eight runs of it.
+  static constexpr std::size_t split_requests = 16;
+  //! Off the audio thread, for a node that is known to get several tokens in a
+  //! buffer: the first such buffer then has room for them. Nothing asks for it on
+  //! the audio thread but the first time a node without that much room gets more
+  //! than it has, which gives it split_requests. Those beyond are refused.
+  void reserve_requests(std::size_t count) { requested_tokens.reserve(count); }
+  //! The same for a node that plays, between two buffers: the room it had is
+  //! left in the argument, to be freed elsewhere.
+  void swap_requests_room(token_request_vec& room) noexcept
+  {
+    if(room.capacity() <= requested_tokens.capacity())
+      return;
+    room.assign(requested_tokens.begin(), requested_tokens.end());
+    // Not swap(), which exchanges the elements of a small_vector one by one
+    token_request_vec before = std::move(requested_tokens);
+    requested_tokens = std::move(room);
+    // What is not on the heap is copied
+    before.clear();
+    room = std::move(before);
+  }
+
+  //! Requests a token of no length where the last one requested ends, for a
+  //! node that has something to send when its process stops.
+  void request_stop_token() noexcept;
   //! Before run(): where the tick about to run starts on the timeline
   void begin_request(const ossia::token_request& req, execution_state& st) noexcept;
   //! After run(): the frames the tick that ran pushed through the node
   void process_time(const ossia::token_request& req, execution_state& st) noexcept;
 
-  void disable() noexcept { requested_tokens.clear(); }
+  //! The tokens requested are dropped; the notes to stop before them are not.
+  void disable() noexcept
+  {
+    if(m_stop_requested) [[unlikely]]
+      keep_notes_to_stop();
+    keep_position_changes();
+    requested_tokens.clear();
+  }
+
+  //! For tokens that the node does not run: the next one requested tells it
+  //! that it does not go on from the last one it ran, and of the restarts.
+  void keep_position_changes() noexcept
+  {
+    for(const auto& t : requested_tokens)
+      keep_position_changes(t);
+  }
+  void keep_position_changes(const token_request& t) noexcept
+  {
+    if(t.restarts) [[unlikely]]
+      m_next_request |= restarts_node;
+    if(t.discontinuity || t.date != t.prev_date)
+      m_next_request |= jumps;
+    token_missed(t);
+  }
+
+  //! A token that the node does not run, being muted, bypassed or disabled,
+  //! for those that must know more than where the next one starts.
+  virtual void token_missed(const token_request&) noexcept;
 
   void set_logging(bool b) noexcept { m_logging = b; }
   [[nodiscard]] bool logged() const noexcept { return m_logging; }
@@ -227,40 +300,113 @@ public:
    * hold from the ticks requested so far are to be stopped by the graph.
    *
    * The node may still run those ticks, and may be started again and given new
-   * ones within the same graph execution. Hence a position in the requests
-   * rather than a flag: what is played after it is not to be stopped.
+   * ones within the same graph execution, several times: the next token
+   * requested carries it, so that what is played from there is not stopped.
    */
   void request_note_release() noexcept
   {
-    m_release_notes_at = int(requested_tokens.size());
+    m_next_request |= releases_notes;
+    m_stop_requested = true;
   }
 
-  //! Index in requested_tokens before which held notes are released, or -1
-  [[nodiscard]] int note_release_position() const noexcept { return m_release_notes_at; }
-  void clear_note_release() noexcept { m_release_notes_at = -1; }
+  /**
+   * all_notes_off(), once the tokens requested so far have run: a run stopped
+   * inside a buffer still has its last tokens to play. At once if there are none.
+   */
+  void request_all_notes_off() noexcept
+  {
+    if(requested_tokens.empty())
+    {
+      all_notes_off();
+      return;
+    }
+    m_next_request |= stops_notes;
+    m_stop_requested = true;
+  }
 
+  /**
+   * The process this node plays for starts: the next token requested says so,
+   * and the node forgets there what the runs before left. Those may still have
+   * tokens to run, and several runs may start before the graph executes.
+   */
+  void request_restart() noexcept { m_next_request |= restarts_node; }
+
+  //! Whether one of these was requested since the last graph execution.
+  [[nodiscard]] bool stop_requested() const noexcept { return m_stop_requested; }
+
+  struct notes_to_stop
+  {
+    bool release{};
+    bool all_off{};
+  };
+  //! What is left to do once the node has run: requested after its last token,
+  //! or before one that did not run.
+  [[nodiscard]] notes_to_stop take_notes_to_stop() noexcept;
+
+protected:
+  // Next to the size of requested_tokens: it is all that is read, at each buffer,
+  // of the nodes that do not play.
+  bool m_executed{};
+  bool m_not_threadable : 1 {};
+  bool m_not_fp_safe : 1 {};
+
+private:
+  uint8_t m_next_request{};
+  bool m_stop_requested : 1 {};
+  bool m_logging : 1 {};
+  bool m_muted : 1 {};
+
+public:
   token_request_vec requested_tokens;
 
   //! When set and benchmarking is on, the executors add the time this node
   //! takes to run. Swap it in and out from the audio thread only.
   std::shared_ptr<ossia::telemetry::bench_tap> bench_tap;
+  //! What the outlets write to addresses goes through it. Set by request(),
+  //! see request_gate.
+  step_gate* address_gate{};
+  //! For the gate that it waits for.
+  mutable const graph_node* next_waiting{};
+  mutable uint64_t waits_since{};
+
+  //! How many of its cables are off, see graph_edge::set_enabled.
+  uint32_t cables_off{};
+
+  //! Tokens that there was no room for.
+  [[nodiscard]] uint32_t refused_requests() const noexcept { return m_refused; }
+
+  //! The nodes of a graph without cables between them run in this order. Set
+  //! when it is added to one.
+  uint64_t graph_order{};
 
 protected:
   inlets m_inlets;
   outlets m_outlets;
   int64_t m_processed_frames{};
   int64_t m_transport_frames{};
-  int m_release_notes_at{-1};
-
-  bool m_executed{};
-  bool m_not_threadable{};
-  bool m_not_fp_safe{};
 
 private:
-  bool m_start_discontinuous{};
-  bool m_end_discontinuous{};
-  bool m_logging{};
-  bool m_muted{};
+  //! What the next token requested carries
+  enum request_mark : uint8_t
+  {
+    starts_run = 1,
+    ends_run = 2,
+    releases_notes = 4,
+    stops_notes = 8,
+    restarts_node = 16,
+    jumps = 32,
+    //! The last one was requested through a gate: the next may not be
+    leaves_gate = 64
+  };
+  void mark_next_request(request_mark m, bool b) noexcept
+  {
+    m_next_request = b ? (m_next_request | m) : (m_next_request & ~m);
+  }
+  void request_marked(const token_request& req) noexcept;
+  void mark_token(token_request& tk) noexcept;
+  void keep_notes_to_stop() noexcept;
+
+  uint32_t m_refused{};
 };
 
 class OSSIA_EXPORT nonowning_graph_node : public graph_node

@@ -93,6 +93,8 @@ public:
   ossia::time_value process_dur;
   void run(const ossia::token_request& t, ossia::exec_state_facade e) noexcept override
   {
+    if(t.restarts)
+      tween = std::nullopt;
     if(this->process_dur.impl <= 0)
       return;
 
@@ -168,7 +170,7 @@ class gradient_process final : public ossia::node_process
 public:
   using ossia::node_process::node_process;
   void start() override {
-    static_cast<gradient*>(node.get())->tween = std::nullopt;
+    node->request_restart();
   }
 };
 }

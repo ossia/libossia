@@ -7,6 +7,8 @@
 #include <libremidi/ump_events.hpp>
 
 #include <algorithm>
+#include <functional>
+#include <utility>
 
 namespace ossia::nodes
 {
@@ -153,19 +155,11 @@ public:
     }
   }
 
+  //! Moves the playhead before the next tick runs.
   void transport(ossia::time_value date)
   {
     requestTransport = true;
     m_transport_date = date;
-    m_transport_first = false;
-  }
-
-  //! From the execution thread: the next tick is already at `date`, unless some
-  //! of the current one remains to be played.
-  void seek(ossia::time_value date)
-  {
-    transport(date);
-    m_transport_first = requested_tokens.empty();
   }
 
   void transport_impl(ossia::time_value date)
@@ -180,14 +174,11 @@ public:
     // and a note the position lands inside of is resumed from its middle -
     // the note-on scan can never pick those up, since it only matches notes
     // starting at or after the beginning of a tick.
-    m_notes.clear();
-    for(const note_data& n : m_orig_notes)
-    {
-      if(n.start >= date)
-        m_notes.insert(n);
-      else if((n.start + n.duration) > date)
-        m_to_resume.insert(n);
-    }
+    const auto first = m_orig_notes.lower_bound(date.impl);
+    m_notes.tree().get_sequence_ref().assign(first, m_orig_notes.end());
+    for(auto it = m_orig_notes.begin(); it != first; ++it)
+      if(note_end(*it) > date)
+        m_to_resume.insert(*it);
 
     m_prev_date = date;
   }
@@ -212,6 +203,12 @@ public:
 
   bool mustStop{};
   bool requestTransport{};
+
+  //! Whether anything may still sound: played, or resumed, by the ticks run.
+  [[nodiscard]] bool holds_notes() const noexcept
+  {
+    return !m_playing_notes.empty() || !m_to_stop.empty();
+  }
 
 private:
   void rebuild_end_index()
@@ -348,12 +345,6 @@ private:
   {
     ossia::midi_port& mp = *midi_out;
 
-    if(requestTransport && m_transport_first)
-    {
-      transport_impl(m_transport_date);
-      requestTransport = false;
-    }
-
     struct scope_guard
     {
       midi& self;
@@ -365,44 +356,65 @@ private:
         // Consumers (VST3 event lists, MIDI outputs...) expect events in
         // chronological order, and a note-off must win over a note-on sharing
         // its timestamp, else back-to-back notes on the same pitch cancel out.
-        auto begin = mp.messages.begin() + first_message;
-        std::stable_sort(begin, mp.messages.end(), [](const auto& lhs, const auto& rhs) {
+        // Inserted in place: std::stable_sort takes a buffer from the heap.
+        const auto before = [](const auto& lhs, const auto& rhs) {
           if(lhs.timestamp != rhs.timestamp)
             return lhs.timestamp < rhs.timestamp;
           return is_note_off(lhs) && !is_note_off(rhs);
-        });
+        };
+        const auto begin = mp.messages.begin() + first_message;
+        for(auto it = begin; it != mp.messages.end(); ++it)
+          if(it != begin && before(*it, *(it - 1)))
+            std::rotate(std::upper_bound(begin, it, *it, before), it, it + 1);
 
         self.m_prev_date = t.date;
-
-        if(self.requestTransport)
-        {
-          self.transport_impl(self.m_transport_date);
-          self.requestTransport = false;
-        }
       }
     } guard{*this, t, mp, mp.messages.size()};
 
     const auto samplesratio = e.modelToSamples();
     const auto tick_start = t.physical_start(samplesratio);
 
-    if(t.end_discontinuous)
-    {
-      auto& mess = mp.messages;
-      for(auto note : m_playing_notes)
-      {
-        mess.push_back(libremidi::from_midi1::note_off(m_channel, note.pitch, 0));
-        mess.back().timestamp = tick_start;
-      }
-      for(auto note : m_to_stop)
-      {
-        mess.push_back(libremidi::from_midi1::note_off(m_channel, note.pitch, 0));
-        mess.back().timestamp = tick_start;
-      }
-      m_playing_notes.clear();
-      m_to_stop.clear();
-      return;
-    }
+    if(t.discontinuity)
+      transport_impl(t.prev_date);
+    else if(requestTransport)
+      transport_impl(m_transport_date);
+    requestTransport = false;
 
+    play(t, mp, samplesratio, tick_start);
+
+    // The run is cut at the end of this tick. When another one starts right
+    // there, it releases the notes on its first sample.
+    if(t.end_discontinuous && !restarts_after(t, samplesratio))
+    {
+      const auto tick_end
+          = tick_start + std::abs(t.physical_write_duration(samplesratio));
+      const auto stop = [&](const note_data& note) {
+        mp.messages.push_back(libremidi::from_midi1::note_off(m_channel, note.pitch, 0));
+        mp.messages.back().timestamp = std::max(tick_start, tick_end - 1);
+      };
+      for(const auto& note : m_playing_notes)
+        stop(note);
+      m_playing_notes.clear();
+    }
+  }
+
+  bool restarts_after(const ossia::token_request& t, double samplesratio) const noexcept
+  {
+    const auto* first = requested_tokens.data();
+    const auto* last = first + requested_tokens.size();
+    if(std::less<>{}(&t, first) || !std::less<>{}(&t + 1, last))
+      return false;
+    const auto& next = *(&t + 1);
+    return next.discontinuity
+           && next.physical_start(samplesratio)
+                  == t.physical_start(samplesratio)
+                         + std::abs(t.physical_write_duration(samplesratio));
+  }
+
+  void play(
+      const ossia::token_request& t, ossia::midi_port& mp, double samplesratio,
+      int64_t tick_start) noexcept
+  {
     for(const note_data& note : m_to_stop)
     {
       mp.messages.push_back(libremidi::from_midi1::note_off(m_channel, note.pitch, 0));
@@ -484,7 +496,6 @@ private:
   time_value m_transport_date{};
 
   int m_channel{};
-  bool m_transport_first{};
 };
 
 class midi_node_process final : public ossia::node_process
@@ -492,21 +503,30 @@ class midi_node_process final : public ossia::node_process
 public:
   using ossia::node_process::node_process;
 
-  // Two kinds of time reach the node's transport: the interval gives
-  // transport_impl the date of the parent (a seek, or the process added while
-  // its box plays), and a loop wrap in state() gives the date in the notes
-  // where the next loop starts. The parent's date maps to the notes the way
-  // the tokens of state() do, so a process joining a playing box plays in
-  // step with it.
+  // The interval gives transport_impl the date of the parent (a seek, or the
+  // process added while its box plays), which maps to the notes the way the
+  // tokens of state() do, so a process joining a playing box plays in step
+  // with it.
   void state(const ossia::token_request& tok) override
   {
     // Looping or the start offset changed since the notes were last placed:
     // the playhead is elsewhere in them
-    if(!placed_with_current_settings())
+    if(m_started || !placed_with_current_settings()) [[unlikely]]
     {
+      m_started = false;
       remember_settings();
-      static_cast<midi&>(*node).transport(notesTime(tok.prev_date));
+      ossia::token_request moved = tok;
+      moved.discontinuity = true;
+      state_placed(moved);
     }
+    else
+    {
+      state_placed(tok);
+    }
+  }
+
+  void state_placed(const ossia::token_request& tok)
+  {
     if(!this->m_loops)
       return node_process::state(tok);
     tok.loop(
@@ -516,19 +536,23 @@ public:
         state_impl(tr);
       else if(ossia::token_request clipped; tr.clip_before_zero(clipped))
         state_impl(clipped);
-    }, [this](ossia::time_value t) { static_cast<midi&>(*node).transport(t); });
+    }, [](ossia::time_value) { });
   }
 
   void transport_impl(ossia::time_value date) override
   {
     midi& n = *static_cast<midi*>(node.get());
     remember_settings();
-    n.seek(notesTime(date));
+    // Otherwise what was requested before the jump plays first, and the next
+    // token carries it.
+    if(n.requested_tokens.empty())
+      n.transport(notesTime(date));
   }
 
   void start() override
   {
     remember_settings();
+    m_started = true;
     node_process::start();
   }
 
@@ -545,8 +569,15 @@ public:
   void stop() override
   {
     midi& n = *static_cast<midi*>(node.get());
-    n.request(ossia::token_request{});
-    n.mustStop = true;
+    if(n.requested_tokens.empty())
+    {
+      // The next run places the notes: those of a seek before this are not heard.
+      n.requestTransport = false;
+      if(!n.holds_notes())
+        return;
+      n.request_stop_token();
+    }
+    n.set_end_discontinuous(true);
   }
 
 private:
@@ -567,5 +598,6 @@ private:
   ossia::time_value m_placed_loop_duration{};
   ossia::time_value m_placed_start_offset{};
   bool m_placed_loops{};
+  bool m_started{};
 };
 }
