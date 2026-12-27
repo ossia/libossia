@@ -48,7 +48,7 @@ sync_status scenario::trigger_quantified_time_sync(
   {
     for(const auto& cst : ev->previous_time_intervals())
     {
-      if(cst->get_start_event().get_status() == ossia::time_event::status::HAPPENED)
+      if(cst->get_start_status() == ossia::time_event::status::HAPPENED)
       {
         auto cst_it = m_itv_end_map.find(cst.get());
 
@@ -89,35 +89,13 @@ sync_status scenario::trigger_sync(
     interval_set& started, interval_set& stopped, ossia::time_value tick_offset,
     const ossia::token_request& tk, bool maximalDurationReached)
 {
-  if(!sync.m_evaluating)
-  {
-    sync.m_evaluating = true;
-    if(!sync.m_latch)
-      sync.end_trigger_request();
-    sync.callbacks.entered_evaluation();
-  }
+  sync.enter_evaluation();
 
-  // update the expression one time
-  // then observe and evaluate TimeSync's expression before to trig
   // only if no maximal duration have been reached
-  if(sync.m_expression && !is_expression_true(*sync.m_expression)
-     && !maximalDurationReached)
+  if(sync.has_trigger() && !maximalDurationReached)
   {
-    if(!sync.has_trigger_date() && !sync.is_being_triggered())
-    {
-      if(!sync.is_observing_expression())
-        expressions::update(*sync.m_expression);
-
-      sync.observe_expression(true);
-
-      if(sync.trigger_request)
-        sync.end_trigger_request();
-      else if(!expressions::evaluate(*sync.m_expression))
-        return sync_status::NOT_READY;
-    }
-
-    // at this point we can assume we are going to trigger.
-    sync.set_is_being_triggered(true);
+    if(!sync.is_asked())
+      return sync_status::NOT_READY;
 
     if(sync.has_trigger_date())
     {
@@ -179,11 +157,7 @@ sync_status scenario::trigger_sync(
   // the last added events are necessarily the ones of this node.
   for(time_event* ev : pending)
   {
-    auto& expr = ev->get_expression();
-    // update any Destination value into the expression
-    expressions::update(expr);
-
-    if(expressions::evaluate(expr))
+    if(ev->holds())
     {
       make_happen(*ev, started, stopped, tick_offset, tk);
       if(cascade)
@@ -191,22 +165,11 @@ sync_status scenario::trigger_sync(
     }
     else
     {
-      make_dispose(*ev, stopped);
+      make_dispose(*ev, stopped, tick_offset, tk);
     }
   }
 
-  // stop expression observation now the TimeSync has been processed
-  sync.observe_expression(false);
-
-  // notify observers
-  sync.callbacks.triggered();
-
-  sync.m_evaluating = false;
-  sync.callbacks.finished_evaluation(maximalDurationReached);
-  if(maximalDurationReached)
-    sync.m_status = time_sync::status::DONE_MAX_REACHED;
-  else
-    sync.m_status = time_sync::status::DONE_TRIGGERED;
+  sync.finish_evaluation(maximalDurationReached);
 
   if(m_exclusive)
     reset_all_components_except(sync);
@@ -228,14 +191,7 @@ sync_status scenario::process_this(
   // if all TimeEvents are not PENDING
   if(!is_timesync_ready(sync, pendingEvents, maximalDurationReached))
   {
-    if(sync.m_evaluating)
-    {
-      sync.m_evaluating = false;
-      if(!sync.m_latch)
-        sync.end_trigger_request();
-      sync.callbacks.left_evaluation();
-    }
-
+    sync.leave_evaluation();
     return sync_status::NOT_READY;
   }
 

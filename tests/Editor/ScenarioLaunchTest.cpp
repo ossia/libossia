@@ -1,5 +1,6 @@
 #include <ossia/detail/config.hpp>
 
+#include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/nodes/forward_node.hpp>
 #include <ossia/dataflow/token_request.hpp>
 #include <ossia/editor/expression/expression.hpp>
@@ -12,7 +13,10 @@
 #include "include_catch.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <numeric>
+#include <random>
 #include <vector>
 
 using namespace ossia;
@@ -39,6 +43,14 @@ struct launch_fixture
     nodes::interval& node() const
     {
       return static_cast<nodes::interval&>(*itv->node);
+    }
+    //! Runs what the last tick asked of the node
+    void play(ossia::execution_state& st) const
+    {
+      node().begin_execution();
+      for(const auto& t : node().requested_tokens)
+        node().run(t, ossia::exec_state_facade{&st});
+      node().requested_tokens.clear();
     }
   };
 
@@ -149,6 +161,7 @@ TEST_CASE("a fade out asked during a fade in starts from its level", "[scenario]
         CHECK(std::abs(to - from) < 0.35);
         level = to;
       }
+      a.node().requested_tokens.clear();
     }
   };
   play_to(1200);
@@ -161,6 +174,53 @@ TEST_CASE("a fade out asked during a fade in starts from its level", "[scenario]
   f.tick_to(2700);
   CHECK_FALSE(a.itv->running());
   f.sc->stop();
+}
+
+TEST_CASE("the images of an interval follow its ramp, and only then", "[scenario][launch]")
+{
+  struct shown final : nodes::graphics_opacity
+  {
+    std::vector<float> opacities;
+    void run(
+        const nodes::forward_node&, const token_request&, exec_state_facade,
+        float o) noexcept override
+    {
+      opacities.push_back(o);
+    }
+  };
+  execution_state state;
+  state.modelToSamplesRatio = 1.;
+  state.samplesToModelRatio = 1.;
+  nodes::interval node;
+  const auto images = std::make_shared<shown>();
+  std::shared_ptr<nodes::graphics_opacity> o = images;
+  node.swap_opacity(o);
+  int64_t date = 0;
+  const auto play = [&] {
+    token_request t;
+    t.prev_date = time_value{date};
+    t.date = time_value{date += 100};
+    node.requested_tokens = {t};
+    node.run(node.requested_tokens[0], {&state});
+    node.requested_tokens.clear();
+    return node.opacity() == images.get();
+  };
+
+  CHECK_FALSE(play());
+  node.set_fade(time_value{100}, time_value{500}, 0., 1.);
+  CHECK(play());
+  CHECK(play());
+  CHECK(play());
+  CHECK_FALSE(play());
+  CHECK_FALSE(play());
+  CHECK(images->opacities == std::vector<float>{0.25f, 0.5f, 0.75f});
+
+  images->opacities.clear();
+  node.set_fade(time_value{600}, time_value{800}, 1., 0.);
+  CHECK(play());
+  CHECK(play());
+  CHECK(play());
+  CHECK(images->opacities == std::vector<float>{0.5f, 0.f, 0.f});
 }
 
 TEST_CASE("a seek leaves one running member per exclusive group", "[scenario][launch]")
@@ -199,6 +259,31 @@ TEST_CASE("a seek leaves one running member per exclusive group", "[scenario][la
     run(true);
   }
 
+  SECTION("members that start together, in another order in the scenario")
+  {
+    auto run = [&](bool seek) {
+      launch_fixture f;
+      f.sc->set_execution_mode(scenario_execution_mode::exclusive_groups);
+      auto& start = *f.sc->get_start_time_sync();
+      auto a = f.add_from(start, 100000, 1);
+      auto b = f.add_from(start, 100000, 1);
+      f.sc->remove_time_interval(a.itv);
+      f.sc->add_time_interval(a.itv);
+      f.root->start();
+      if(seek && transport)
+        f.root->transport(time_value{3000});
+      else if(seek)
+        f.root->offset(time_value{3000});
+      f.tick_to(3900);
+      // The order of the scenario, not that of the sync
+      CHECK_FALSE(a.itv->running());
+      CHECK(b.itv->running());
+      f.sc->stop();
+    };
+    run(false);
+    run(true);
+  }
+
   SECTION("a member started later stopped the first one")
   {
     launch_fixture f;
@@ -220,6 +305,155 @@ TEST_CASE("a seek leaves one running member per exclusive group", "[scenario][la
     CHECK(b.itv->running());
     f.sc->stop();
   }
+}
+
+TEST_CASE("a seek keeps the members of the groups that playing keeps", "[scenario][launch]")
+{
+  // Syncs at the same dates, reached through any number of intervals of any
+  // length, made in any order, with members in any order in the syncs and in
+  // the scenario. Whatever the size of the ticks, the same members play: those
+  // that end stop the others as well, unless they have no length.
+  constexpr int group_count = 3;
+  constexpr int64_t seek_date = 3000;
+  enum
+  {
+    offset = -1,
+    transport = -2
+  };
+  const auto run = [](unsigned seed, int64_t how, std::vector<int>& groups) {
+    std::mt19937 rng{seed};
+    const auto pick = [&](int n) { return int(rng() % unsigned(n)); };
+
+    launch_fixture f;
+    f.sc->set_execution_mode(scenario_execution_mode::exclusive_groups);
+
+    struct link
+    {
+      int from, to;
+      int64_t length;
+      int group;
+    };
+    std::vector<link> links;
+    std::vector<int> reached{0};
+    int count = 1;
+    for(int i = 0, n = 2 + pick(4); i < n; i++)
+    {
+      constexpr int64_t dates[]{950, 1000, 1000, 1000, 2000};
+      int64_t left = dates[pick(5)];
+      int from = 0;
+      for(int parts = pick(3); parts > 0; parts--)
+      {
+        const int64_t length = 1 + pick(int(left - parts));
+        links.push_back({from, count, length, -1});
+        from = count++;
+        left -= length;
+      }
+      links.push_back({from, count, left, -1});
+      reached.push_back(count++);
+    }
+    const auto paths = links.size();
+    groups.clear();
+    for(int i = 0, n = 3 + pick(8); i < n; i++)
+    {
+      groups.push_back(pick(group_count));
+      const int64_t length
+          = std::array<int64_t, 4>{0, 1 + pick(60), 1 + pick(2000), 100000}[pick(4)];
+      links.push_back(
+          {reached[pick(int(reached.size()))], count++, length, groups.back()});
+    }
+
+    std::vector<std::shared_ptr<time_sync>> syncs(count);
+    syncs[0] = f.sc->get_start_time_sync();
+    std::vector<int> order(count - 1);
+    std::iota(order.begin(), order.end(), 1);
+    std::shuffle(order.begin(), order.end(), rng);
+    for(int i : order)
+    {
+      syncs[i] = std::make_shared<time_sync>();
+      f.sc->add_time_sync(syncs[i]);
+    }
+    std::vector<std::shared_ptr<time_interval>> intervals;
+    for(const auto& l : links)
+    {
+      const time_value d{l.length};
+      intervals.push_back(time_interval::create(
+          {}, *f.add_event(*syncs[l.from]), *f.add_event(*syncs[l.to]), d, d, d));
+      intervals.back()->exclusive_group = l.group;
+      // An event can be anywhere in its sync
+      auto& events = syncs[l.from]->get_time_events();
+      std::rotate(events.begin(), events.end() - pick(2), events.end());
+    }
+    const std::vector members(intervals.begin() + paths, intervals.end());
+    std::shuffle(intervals.begin(), intervals.end(), rng);
+    for(const auto& itv : intervals)
+      f.sc->add_time_interval(itv);
+
+    f.root->start();
+    if(how == offset)
+      f.root->offset(time_value{seek_date});
+    else if(how == transport)
+      f.root->transport(time_value{seek_date});
+    const time_value tick{how > 0 ? how : 300};
+    constexpr time_value end{seek_date + 600};
+    while(f.root->get_date() < end)
+      f.root->tick(std::min(tick, end - f.root->get_date()), token_request{});
+
+    std::vector<bool> running;
+    for(const auto& itv : members)
+      running.push_back(itv->running());
+    f.sc->stop();
+    return running;
+  };
+
+  for(unsigned seed = 0; seed < 500; seed++)
+  {
+    std::vector<int> groups;
+    const auto expected = run(seed, 10, groups);
+    for(int64_t how : {50, 64, 100, 300, 500, 700, 1000, int(offset), int(transport)})
+    {
+      INFO("seed " << seed << ", tick or kind of seek " << how);
+      const auto kept = run(seed, how, groups);
+      for(int g = 0; g < group_count; g++)
+      {
+        int playing = 0;
+        for(std::size_t i = 0; i < groups.size(); i++)
+          playing += groups[i] == g && kept[i];
+        CHECK(playing <= 1);
+      }
+      CHECK(kept == expected);
+    }
+  }
+}
+
+TEST_CASE("the member of a group that plays does not depend on moves", "[scenario][launch]")
+{
+  launch_fixture f;
+  f.sc->set_execution_mode(scenario_execution_mode::exclusive_groups);
+  auto& sync = f.add_from(*f.sc->get_start_time_sync(), 1000)
+                   .itv->get_end_event()
+                   .get_time_sync();
+  auto a = f.add_from(sync, 100000, 1);
+  auto b = f.add_from(sync, 100000, 1);
+  // What moving the first one to another event and back does
+  auto& events = sync.get_time_events();
+  const auto it = ossia::find_if(
+      events, [&](const auto& ev) { return ev.get() == &a.itv->get_start_event(); });
+  REQUIRE(it != events.end());
+  std::rotate(it, it + 1, events.end());
+
+  f.root->start();
+  SECTION("playing")
+  {
+    f.tick_to(1500);
+  }
+  SECTION("after a seek")
+  {
+    f.root->offset(1500_tv);
+    f.tick_to(1800);
+  }
+  CHECK(a.itv->running());
+  CHECK_FALSE(b.itv->running());
+  f.sc->stop();
 }
 
 TEST_CASE("a launch replaces the one its group has waiting", "[scenario][launch]")
@@ -289,10 +523,10 @@ TEST_CASE("an interval of no length gone through backwards does not play", "[sce
       = [&](const scenario_execution_event& e) { events.push_back(e); };
 
   f.root->set_speed(-1.);
-  f.root->tick(ossia::time_value{300}, token_request{});
+  f.root->tick(time_value{300}, token_request{});
 
   CHECK(a.itv->running());
-  CHECK(a.itv->get_date() == ossia::time_value{900});
+  CHECK(a.itv->get_date() == time_value{900});
   CHECK_FALSE(z.itv->running());
   CHECK_FALSE(b.itv->running());
   REQUIRE(events.size() == 2);
@@ -318,7 +552,7 @@ TEST_CASE("an interval entered backwards is told as started", "[scenario][launch
   events.clear();
 
   f.root->set_speed(-1.);
-  f.root->tick(ossia::time_value{300}, token_request{});
+  f.root->tick(time_value{300}, token_request{});
 
   REQUIRE(a.itv->running());
   REQUIRE_FALSE(b.itv->running());
@@ -326,11 +560,340 @@ TEST_CASE("an interval entered backwards is told as started", "[scenario][launch
   // One transition, 200 into the tick
   const auto told = [&](const auto& c, auto kind) {
     return std::any_of(events.begin(), events.end(), [&](const auto& e) {
-      return e.interval == c.itv.get() && e.kind == kind && e.into == ossia::time_value{200};
+      return e.interval == c.itv.get() && e.kind == kind && e.into == time_value{200};
     });
   };
   CHECK(told(b, scenario_execution_event::stopped));
   CHECK(told(a, scenario_execution_event::started));
+  f.sc->stop();
+}
+
+TEST_CASE("a fade in goes on up to the fade out which cuts it", "[scenario][launch]")
+{
+  launch_fixture f;
+  auto a = f.add_clip(100000);
+  // Inside of a buffer, or between two
+  const int64_t cut = GENERATE(1200, 1400);
+  CAPTURE(cut);
+  constexpr int64_t from = 500, fade_in = 1000, fade_out = 600;
+  f.root->start();
+  f.sc->request_start_interval_at(*a.itv, time_value{from});
+  f.sc->set_request_fade(*a.itv, time_value{fade_in});
+
+  const auto gain = [&](int64_t date) {
+    if(date < from)
+      return 1.;
+    const auto in = [&](int64_t d) { return double(d - from) / fade_in; };
+    if(date < cut)
+      return in(date);
+    return std::max(0., in(cut) * (1. - double(date - cut) / fade_out));
+  };
+
+  ossia::execution_state st;
+  st.bufferSize = 300;
+  double worst = 0.;
+  int64_t heard = 0;
+  for(int64_t date = 0; date < 2100; date += 300)
+  {
+    if(date + 300 > cut && date <= cut)
+    {
+      f.sc->request_stop_interval_at(*a.itv, time_value{cut});
+      f.sc->set_request_fade(*a.itv, time_value{fade_out});
+    }
+    f.tick_to(date + 300);
+    auto& in = *a.node().audio_in;
+    in.set_channels(1);
+    in.channel(0).assign(300, 1.);
+    a.play(st);
+    const auto& out = *a.node().audio_out;
+    if(!a.itv->running())
+      continue;
+    heard += 300;
+    for(int i = 0; i < 300; i++)
+      worst = std::max(worst, std::abs(out.channel(0)[i] - gain(date + i)));
+  }
+  CHECK(heard >= 1200);
+  CHECK(worst < 0.005);
+  f.sc->stop();
+}
+
+TEST_CASE("a fade out begins after the loop its buffer goes through", "[scenario][launch]")
+{
+  const bool fading_in = GENERATE(false, true);
+  INFO((fading_in ? "during a fade in" : "at full gain"));
+  constexpr int64_t loop = 1000, fade_in = 2000, cut = 1100, fade_out = 600;
+
+  launch_fixture f;
+  auto a = f.add_from(*f.sc->get_start_time_sync(), loop);
+  auto back = time_interval::create(
+      {}, a.itv->get_end_event(), a.itv->get_start_event(), 0_tv, 0_tv, Infinite);
+  back->graphal = true;
+  f.sc->add_time_interval(back);
+  f.root->start();
+  if(fading_in)
+  {
+    f.sc->request_start_interval_at(*a.itv, 0_tv);
+    f.sc->set_request_fade(*a.itv, time_value{fade_in});
+  }
+
+  const auto gain = [&](int64_t date) {
+    const auto in = [&](int64_t d) { return fading_in ? double(d) / fade_in : 1.; };
+    if(date < cut)
+      return in(date);
+    return std::max(0., in(cut) * (1. - double(date - cut) / fade_out));
+  };
+
+  ossia::execution_state st;
+  st.bufferSize = 300;
+  for(int64_t date = 0; date < 1500; date += 300)
+  {
+    if(date == 900)
+    {
+      f.sc->request_stop_interval_at(*a.itv, time_value{cut});
+      f.sc->set_request_fade(*a.itv, time_value{fade_out});
+    }
+    f.tick_to(date + 300);
+    auto& in = *a.node().audio_in;
+    in.set_channels(1);
+    in.channel(0).assign(300, 1.);
+    a.play(st);
+    const auto& out = *a.node().audio_out;
+    REQUIRE(a.itv->running());
+    double worst = 0.;
+    for(int i = 0; i < 300; i++)
+      worst = std::max(worst, std::abs(out.channel(0)[i] - gain(date + i)));
+    CAPTURE(date);
+    CHECK(worst < 0.005);
+  }
+  f.sc->stop();
+}
+
+TEST_CASE("the fades of a clip that plays backwards on its own", "[scenario][launch]")
+{
+  const bool fading_in = GENERATE(false, true);
+  INFO((fading_in ? "with a fade in" : "without a fade in"));
+  const double speed = GENERATE(-1., -2., -0.5);
+  CAPTURE(speed);
+  constexpr int64_t fade_in = 400, cut = 500, fade_out = 600;
+
+  launch_fixture f;
+  auto a = f.add_clip(100000);
+  a.itv->set_speed(speed);
+  f.root->start();
+  f.sc->request_start_interval_at(*a.itv, 0_tv, time_value{5000});
+  if(fading_in)
+    f.sc->set_request_fade(*a.itv, time_value{fade_in});
+
+  const auto gain = [&](int64_t date) {
+    if(date < cut)
+      return fading_in ? std::min(1., double(date) / fade_in) : 1.;
+    return std::max(0., 1. - double(date - cut) / fade_out);
+  };
+
+  ossia::execution_state st;
+  st.bufferSize = 300;
+  for(int64_t date = 0; date < 900; date += 300)
+  {
+    if(date == 300)
+    {
+      f.sc->request_stop_interval_at(*a.itv, time_value{cut});
+      f.sc->set_request_fade(*a.itv, time_value{fade_out});
+    }
+    f.tick_to(date + 300);
+    auto& in = *a.node().audio_in;
+    in.set_channels(1);
+    in.channel(0).assign(300, 1.);
+    a.play(st);
+    const auto& out = *a.node().audio_out;
+    REQUIRE(a.itv->running());
+    CHECK(a.itv->get_date().impl == 5000 + int64_t((date + 300) * speed));
+    double worst = 0.;
+    for(int i = 0; i < 300; i++)
+      worst = std::max(worst, std::abs(out.channel(0)[i] - gain(date + i)));
+    CAPTURE(date);
+    CHECK(worst < 0.005);
+  }
+  f.tick_to(1200);
+  CHECK_FALSE(a.itv->running());
+  f.sc->stop();
+}
+
+TEST_CASE("a legato launch follows a clip that plays backwards", "[scenario][launch]")
+{
+  launch_fixture f;
+  auto a = f.add_clip(100000);
+  auto b = f.add_clip(100000);
+  a.itv->set_speed(-1.);
+  f.root->start();
+  f.sc->request_start_interval_at(*a.itv, 0_tv, time_value{5000});
+  f.tick_to(300);
+  REQUIRE(a.itv->get_date() == time_value{4700});
+  f.sc->request_start_interval_at(*b.itv, time_value{500}, 0_tv, a.itv.get());
+  f.tick_to(600);
+  CHECK(a.itv->get_date() == time_value{4400});
+  // From 4500, played for 100
+  CHECK(b.itv->get_date() == time_value{4600});
+  f.sc->stop();
+}
+
+TEST_CASE("a clip that plays backwards finishes where it is asked to", "[scenario][launch]")
+{
+  const auto mode = GENERATE(interval_stop_mode::finish, interval_stop_mode::loop_end);
+  const double speed = GENERATE(-1., -2.);
+  CAPTURE(int(mode), speed);
+  launch_fixture f;
+  auto a = f.add_clip(100000);
+  auto b = f.add_from(a.itv->get_end_event().get_time_sync(), 100000);
+  a.itv->set_speed(speed);
+  f.root->start();
+  f.sc->request_start_interval_at(*a.itv, 0_tv, time_value{5000});
+  f.tick_to(300);
+  REQUIRE(a.itv->running());
+  if(mode == interval_stop_mode::finish)
+    f.sc->request_stop_interval_at(*a.itv, time_value{500}, mode);
+  else
+    f.sc->request_stop_interval(*a.itv, 0., mode);
+  f.tick_to(600);
+  CHECK_FALSE(a.itv->running());
+  CHECK(b.itv->running());
+  // At 500, or at once: it does not reach the end of a loop
+  CHECK(b.itv->get_date().impl == (mode == interval_stop_mode::finish ? 100 : 300));
+  int64_t played = 0;
+  for(const auto& t : a.p->tokens)
+    played += (t.prev_date - t.date).impl;
+  CHECK(
+      played == int64_t(-speed * (mode == interval_stop_mode::finish ? 500 : 300)));
+  f.sc->stop();
+}
+
+TEST_CASE("an end at the very end of a tick is told there", "[scenario][launch]")
+{
+  launch_fixture f;
+  auto a = f.add_from(*f.sc->get_start_time_sync(), 600);
+  auto b = f.add_from(a.itv->get_end_event().get_time_sync(), 100000);
+  std::vector<std::pair<int, int64_t>> told;
+  f.sc->on_interval_event = [&](const scenario_execution_event& e) {
+    if(e.interval == a.itv.get() || e.interval == b.itv.get())
+      told.push_back({int(e.kind), e.into.impl});
+  };
+  f.root->start();
+  f.tick_to(900);
+  CHECK(
+      told
+      == std::vector<std::pair<int, int64_t>>{
+          {scenario_execution_event::started, 0},
+          {scenario_execution_event::ended, 300},
+          {scenario_execution_event::started, 300}});
+  CHECK(b.itv->get_date() == 300_tv);
+  f.sc->on_interval_event = {};
+  f.sc->stop();
+}
+
+TEST_CASE("a stop asked of an interval stays when it is entered backwards", "[scenario][launch]")
+{
+  launch_fixture f;
+  auto a = f.add_from(*f.sc->get_start_time_sync(), 1000);
+  auto b = f.add_from(a.itv->get_end_event().get_time_sync(), 100000);
+  f.root->start();
+  f.tick_to(1200);
+  REQUIRE(b.itv->running());
+  f.sc->request_stop_interval_at(*a.itv, time_value{950});
+
+  f.root->set_speed(-1.);
+  f.root->tick(time_value{300}, token_request{});
+  REQUIRE(a.itv->running());
+  CHECK(f.sc->stop_pending(*a.itv));
+
+  f.root->set_speed(1.);
+  f.root->tick(time_value{300}, token_request{});
+  CHECK_FALSE(a.itv->running());
+  CHECK_FALSE(b.itv->running());
+  f.sc->stop();
+}
+
+TEST_CASE("a fade in goes on through the loops of its clip", "[scenario][launch]")
+{
+  constexpr int64_t fade_in = 2000;
+  launch_fixture f;
+  auto a = f.add_from(*f.sc->get_start_time_sync(), 500);
+  auto back = time_interval::create(
+      {}, a.itv->get_end_event(), a.itv->get_start_event(), 0_tv, 0_tv, Infinite);
+  back->graphal = true;
+  f.sc->add_time_interval(back);
+  f.root->start();
+  f.sc->request_start_interval_at(*a.itv, 0_tv);
+  f.sc->set_request_fade(*a.itv, time_value{fade_in});
+
+  ossia::execution_state st;
+  st.bufferSize = 300;
+  for(int64_t date = 0; date < 2400; date += 300)
+  {
+    // Its fade out begins in a later buffer than the loops
+    if(date == 1200)
+    {
+      f.sc->request_stop_interval_at(*a.itv, time_value{1400});
+      f.sc->set_request_fade(*a.itv, time_value{700});
+    }
+    f.tick_to(date + 300);
+    auto& in = *a.node().audio_in;
+    in.set_channels(1);
+    in.channel(0).assign(300, 1.);
+    a.play(st);
+    const auto& out = *a.node().audio_out;
+    double worst = 0.;
+    for(int i = 0; i < 300 && date + i < 2100; i++)
+    {
+      const double at = double(date + i);
+      const double gain = at < 1400 ? at / fade_in : 0.7 * (1. - (at - 1400.) / 700.);
+      worst = std::max(worst, std::abs(out.channel(0)[i] - gain));
+    }
+    CAPTURE(date);
+    CHECK(worst < 0.005);
+  }
+  CHECK_FALSE(a.itv->running());
+  f.sc->stop();
+}
+
+TEST_CASE("a callback takes back what falls later in the same tick", "[scenario][launch]")
+{
+  launch_fixture f;
+  auto a = f.add_clip(100000);
+  auto b = f.add_clip(100000);
+  auto c = f.add_clip(100000);
+  f.root->start();
+  f.sc->request_start_interval_at(*b.itv, 0_tv);
+  f.tick_to(300);
+  REQUIRE(b.itv->running());
+
+  f.sc->request_start_interval_at(*a.itv, time_value{350});
+  f.sc->request_stop_interval_at(*b.itv, time_value{400});
+  f.sc->request_start_interval_at(*c.itv, time_value{450});
+  SECTION("a launch and a stop")
+  {
+    f.sc->on_interval_event = [&](const scenario_execution_event& e) {
+      if(e.interval != a.itv.get())
+        return;
+      f.sc->cancel_interval_requests(*b.itv);
+      f.sc->cancel_interval_requests(*c.itv);
+    };
+    f.tick_to(900);
+    CHECK(a.itv->running());
+    CHECK(b.itv->running());
+    CHECK_FALSE(c.itv->running());
+    CHECK(c.p->tokens.empty());
+  }
+  SECTION("a stop asked meanwhile is of the launch that falls later")
+  {
+    f.sc->on_interval_event = [&](const scenario_execution_event& e) {
+      if(e.interval == a.itv.get())
+        f.sc->request_stop_interval_at(*c.itv, time_value{1000});
+    };
+    f.tick_to(900);
+    CHECK(c.itv->running());
+    f.tick_to(1200);
+    CHECK_FALSE(c.itv->running());
+  }
+  f.sc->on_interval_event = {};
   f.sc->stop();
 }
 
@@ -378,27 +941,5 @@ TEST_CASE("where an interval is entered backwards, at any speed", "[scenario][la
     CHECK(e.into >= 0_tv);
     CHECK(e.into.impl <= tick);
   }
-  f.sc->stop();
-}
-
-TEST_CASE("a stop asked of an interval stays when it is entered backwards", "[scenario][launch]")
-{
-  launch_fixture f;
-  auto a = f.add_from(*f.sc->get_start_time_sync(), 1000);
-  auto b = f.add_from(a.itv->get_end_event().get_time_sync(), 100000);
-  f.root->start();
-  f.tick_to(1200);
-  REQUIRE(b.itv->running());
-  f.sc->request_stop_interval_at(*a.itv, ossia::time_value{950});
-
-  f.root->set_speed(-1.);
-  f.root->tick(ossia::time_value{300}, token_request{});
-  REQUIRE(a.itv->running());
-  CHECK(f.sc->stop_pending(*a.itv));
-
-  f.root->set_speed(1.);
-  f.root->tick(ossia::time_value{300}, token_request{});
-  CHECK_FALSE(a.itv->running());
-  CHECK_FALSE(b.itv->running());
   f.sc->stop();
 }

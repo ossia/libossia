@@ -10,12 +10,16 @@
 #include <ossia/editor/curve/curve.hpp>
 #endif
 #include <ossia/editor/scenario/execution_log.hpp>
+#include <ossia/editor/scenario/seek.hpp>
+#include <ossia/editor/scenario/time_event.hpp>
 #include <ossia/editor/scenario/time_signature.hpp>
 #include <ossia/editor/scenario/time_value.hpp>
 
 #include <smallfun.hpp>
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 
 /**
  * \file time_interval.hpp
@@ -26,12 +30,23 @@ struct token_request;
 class time_event;
 class time_process;
 class graph_node;
+class scene_clock;
+struct seek_frame;
 
 using time_signature_map = ossia::flat_map<ossia::time_value, time_signature>;
 
 #if defined(OSSIA_SCENARIO_DATAFLOW)
 using tempo_curve = ossia::curve<int64_t, double>;
 #endif
+
+//! The parent's request as seen by a tick that covers only part of the
+//! parent's tick: [offset; offset + length[ in the parent's dates. An interval
+//! without a signature of its own reads its musical position from the
+//! parent's, which spans the whole parent tick. Only the musical positions
+//! change.
+const ossia::token_request& musical_slice(
+    const ossia::token_request& parent, ossia::time_value offset, double length,
+    ossia::token_request& storage) noexcept;
 
 /**
  * @brief The time_interval class
@@ -47,6 +62,8 @@ using tempo_curve = ossia::curve<int64_t, double>;
  */
 class OSSIA_EXPORT time_interval
 {
+  friend class time_event;
+
 public:
 #if defined(OSSIA_SCENARIO_DATAFLOW)
   const std::shared_ptr<ossia::graph_node> node;
@@ -57,6 +74,20 @@ public:
   double get_internal_speed() const noexcept { return m_speed; }
 
   double get_speed(time_value date) const noexcept;
+
+  //! Whether it goes at a tempo of its own.
+  [[nodiscard]] bool has_tempo() const noexcept { return m_hasTempo; }
+
+  //! token_request::speed for what it holds, when it is `parent` for itself
+  [[nodiscard]] double speed_in(double parent) const noexcept;
+
+  //! What is inside loops [begin; begin + length[ by itself: a tick is not cut
+  //! where it does, only the date stays in there. No length for none.
+  void set_repeat(time_value begin, time_value length) noexcept
+  {
+    m_repeatBegin = begin;
+    m_repeatLength = length;
+  }
 
   //! Dimensionless rate multiplier last written into the interval node's Speed
   //! inlet, 1. if nothing was ever written there. Only meaningful when the
@@ -82,7 +113,8 @@ public:
 
   void set_offset(ossia::time_value g) noexcept { m_offset = g; }
 
-  void set_speed(double g) noexcept { m_speed = g; }
+  //! Within a million times, either way; one that is not a number changes nothing.
+  void set_speed(double g) noexcept;
 
   void set_parent_speed(double sp) noexcept { m_parentSpeed = sp; }
   tick_transport_info current_transport_info() const noexcept;
@@ -143,6 +175,12 @@ public:
 
   /*! stop #time_interval */
   void stop();
+  //! Same, when it may start again at once as a loop. While its markers are held,
+  //! what follows its scenes then goes on: returns true, and if start() does not come
+  //! in the same tick, stop() has to.
+  bool stop_to_loop();
+  //! stop_to_loop() still waits for one of them
+  [[nodiscard]] bool waits_for_loop() const noexcept { return m_carried; }
 
   /*! start #time_interval */
   void pause();
@@ -165,6 +203,32 @@ public:
 
   void transport(ossia::time_value);
 
+  //! See time_process::end_reached
+  void end_reached(
+      ossia::time_value offset, const ossia::token_request& parent_request,
+      int32_t sample, ossia::time_value end);
+
+  //! See time_process::held
+  void held(const seek_frame&);
+  void set_reached(std::vector<ossia::seek_state>& states) noexcept;
+
+  //! Inside a tick, the interval goes back to `date` and plays from there.
+  void loop_to(ossia::time_value date);
+  //! transport(), at the next point of its own musical grid, on its sample. Any
+  //! other move or a stop comes instead.
+  void request_transport(ossia::time_value date, double rate) noexcept;
+  void cancel_transport() noexcept { m_asked = {}; }
+  //! Between two ticks: if the last point of the grid is less than `tolerance`
+  //! seconds ago, moves the interval at once to where it would be had it been moved
+  //! there. As scene_clock::entry::late_tolerance.
+  bool transport_late(ossia::time_value date, double rate, double tolerance);
+  [[nodiscard]] bool transport_pending() const noexcept { return m_asked.pending; }
+
+  //! The tempo the processes are told about when the interval is moved to
+  //! `date`, which can happen before its first tick.
+  void expect_tempo(
+      ossia::time_value date, const ossia::token_request& parent_request) noexcept;
+
   /*! sets a new callback for the interval
     \param #time_interval::ExecutionCallback to use to be notified at each
     step
@@ -174,7 +238,7 @@ public:
 
   /*! get the #time_interval nominal duration
    \return const #TimeValue& nominal duration */
-  const time_value& get_nominal_duration() const;
+  const time_value& get_nominal_duration() const { return m_nominal; }
 
   /*! set the #time_interval duration
    \param const #TimeValue& duration
@@ -183,7 +247,7 @@ public:
 
   /*! get the #time_interval minimal duration
    \return const #TimeValue& minimal duration */
-  const time_value& get_min_duration() const;
+  const time_value& get_min_duration() const { return m_min; }
 
   /*! set the #time_interval minimal duration
    \param const #TimeValue& minimal duration
@@ -192,7 +256,7 @@ public:
 
   /*! get the #time_interval maximal duration
    \return const #TimeValue& maximal duration */
-  const time_value& get_max_duration() const;
+  const time_value& get_max_duration() const { return m_max; }
 
   /*! set the #time_interval maximal duration
    \param const #TimeValue& maximal duration
@@ -210,11 +274,30 @@ public:
 
   /*! get the event from where the #time_interval starts
    \return std::shared_ptr<#time_event> start event */
-  time_event& get_start_event() const;
+  time_event& get_start_event() const { return *m_start; }
 
   /*! get the event from where the #time_interval starts
    \return std::shared_ptr<#time_event> start event */
-  time_event& get_end_event() const;
+  time_event& get_end_event() const { return *m_end; }
+
+  /*! change the event where the #time_interval starts, e.g. when an event is
+   split or merged. The #time_interval goes from the next intervals of the
+   previous event to those of the new one, in the order of their creation, and
+   runs on if it is running.
+   \details does not allocate if the new event has room: see
+   #time_event::exchange_storage */
+  void set_start_event(time_event&);
+
+  /*! change the event where the #time_interval ends, likewise */
+  void set_end_event(time_event&);
+
+  /*! whether the #time_interval was started: the status of its start event, or,
+   if it came from another event, of that one until the status of its event
+   changes. What it went through does not depend on where it is moved after. */
+  time_event::status get_start_status() const noexcept;
+
+  //! Rank among all those created in the process, as in #time_sync
+  [[nodiscard]] uint64_t creation_index() const noexcept { return m_creation_index; }
 
   /*! add a #TimeProcess
    \details it also stores the #TimeProcess's start and end #States into the
@@ -244,6 +327,9 @@ public:
   void mute(bool);
   //! The mute of the scenario that holds the interval.
   void mute_from_parent(bool);
+  //! The scenario that holds the interval is bypassed: the interval and what
+  //! it plays fade out and no longer run.
+  void bypass_from_parent(bool);
 
 #if defined(OSSIA_SCENARIO_DATAFLOW)
   void set_tempo_curve(std::optional<tempo_curve> curve);
@@ -266,6 +352,21 @@ public:
 
   bool graphal{};
 
+  //! The scenes of this interval. They can only be installed or removed between
+  //! two ticks.
+  void set_scene_clock(std::shared_ptr<ossia::scene_clock> clock) noexcept;
+  //! The scenes of the closest parent that has some, used when this interval
+  //! has none of its own.
+  void set_parent_scene_clock(std::shared_ptr<ossia::scene_clock> clock) noexcept
+  {
+    m_parentScenes = std::move(clock);
+  }
+  [[nodiscard]] const std::shared_ptr<ossia::scene_clock>& scene_clock() const noexcept
+  {
+    return m_scenes ? m_scenes : m_parentScenes;
+  }
+  [[nodiscard]] bool has_own_scenes() const noexcept { return bool(m_scenes); }
+
   //! In a scenario playing its exclusive groups, starting this interval stops
   //! the running ones of the same group. -1: in no group.
   int exclusive_group{-1};
@@ -286,6 +387,9 @@ private:
    \details don't call state when the #time_interval is not running
    \return std::shared_ptr<#State> */
   void state(ossia::time_value from, ossia::time_value to);
+  //! For the intervals that have scenes or processes that follow them.
+  void state_with_scenes(const ossia::token_request& tok);
+  void update_scene_tick() noexcept;
 
   time_signature
   signature(time_value date, const ossia::token_request& parent_request) const noexcept;
@@ -304,11 +408,14 @@ private:
   //! Consume the accumulated fraction and return the whole flicks to advance.
   int64_t take_step(double exact) noexcept;
 
+  static uint64_t next_creation_index() noexcept;
+
   std::vector<std::shared_ptr<time_process>> m_processes;
   time_interval::exec_callback m_callback;
 
-  time_event& m_start;
-  time_event& m_end;
+  const uint64_t m_creation_index;
+  time_event* m_start{};
+  time_event* m_end{};
 
   time_value m_nominal{};
   time_value m_min{};
@@ -316,6 +423,8 @@ private:
 
   time_value m_date{};
   time_value m_offset{}; /// the date the clock will run from
+  time_value m_repeatBegin{};
+  time_value m_repeatLength{};
   int64_t m_runs{};
 
   time_value m_tick_offset{}; /// offset in the current tick
@@ -344,13 +453,41 @@ private:
   double m_date_residue{}; /// sub-flick part of the advance, carried to the next tick
   double m_globalSpeed{1.};
   double m_parentSpeed{1.};
+  //! speed_in() for a seek, which may come before any tick
+  [[nodiscard]] double moved_speed() const noexcept;
   time_signature m_current_signature{};
   double m_quarter_duration{ossia::quarter_duration<double>};
   bool m_running{false};
+  //! Started or moved since the last token: the next one says so.
+  bool m_discontinuity{false};
+
+  void end_run();
+  //! Whether the tick had to be cut at the transport that was asked: it is then done
+  bool tick_with_transport(
+      ossia::time_value old_date, ossia::time_value new_date, ossia::time_value offset,
+      const ossia::token_request& parent_request);
+  void send_reached(int32_t sample);
+  void forget_reached() noexcept;
+  //! The states at the position of a seek, and which seek. Sent by the next tick.
+  std::vector<ossia::seek_state> m_reached;
+  uint64_t m_reached_serial{};
   bool m_self_muted{false};
   bool m_parent_muted{false};
   bool m_hasTempo{false};
   bool m_hasSignature{false};
+  bool m_sceneTick{false}; /// it has scenes, or processes that follow some
+  bool m_carried{false};
+  struct asked_transport
+  {
+    ossia::time_value date{};
+    double rate{};
+    bool pending{};
+  };
+  asked_transport m_asked;
+  //! If it is not the one of m_start
+  std::optional<time_event::status> m_start_status;
   int m_observers{};
+  std::shared_ptr<ossia::scene_clock> m_scenes;
+  std::shared_ptr<ossia::scene_clock> m_parentScenes;
 };
 }

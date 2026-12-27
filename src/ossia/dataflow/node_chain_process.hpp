@@ -55,6 +55,13 @@ struct node_chain_process final : public looping_process<node_chain_process>
     for(auto& node : nodes)
       node->set_mute(b);
   }
+
+  void bypass_impl(bool b) override
+  {
+    const bypass_route route = m_parent_bypassed ? bypass_route{} : bypass_route{0, 0};
+    for(auto& node : nodes)
+      node->set_bypass(b, route);
+  }
   std::vector<std::shared_ptr<ossia::graph_node>> nodes;
 };
 }
