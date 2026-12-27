@@ -1586,6 +1586,65 @@ TEST_CASE("Markers after the nominal duration of an interval start their scenes"
   }
 }
 
+TEST_CASE("An interval is moved at the next point of its own grid", "[scene_clock][markers][transport]")
+{
+  // A bar has 4000 flicks, a sample 10
+  markers_fixture f;
+  auto& a = f.follow(*f.root);
+  f.mark({{4500, 3}, {20000, 1}, {20500, 2}});
+  std::vector<std::pair<int32_t, int64_t>> tokens;
+  auto p = std::make_shared<launcher>();
+  p->after_scenes = false;
+  p->on_state = [&](const token_request& tk) {
+    tokens.emplace_back(tk.start_sample, tk.length_sample);
+  };
+  f.root->add_time_process(p);
+  f.root->start();
+  f.run(1);
+
+  SECTION("on its sample")
+  {
+    f.root->request_transport(20000_tv, 1.);
+    CHECK(f.root->transport_pending());
+    f.run(2);
+    CHECK(f.seen.empty());
+    tokens.clear();
+    f.run(1);
+    CHECK(!f.root->transport_pending());
+    CHECK(f.root->get_date() == 21120_tv);
+    CHECK(tokens == std::vector<std::pair<int32_t, int64_t>>{{0, 16}, {16, 112}});
+    CHECK(f.clock->current() == 2);
+    CHECK(a.got.back() == written{3, 66, 20.f});
+    f.run(1);
+    CHECK(f.root->get_date() == 22400_tv);
+  }
+  SECTION("at once without a grid")
+  {
+    f.root->request_transport(20000_tv, 0.);
+    f.run(1);
+    CHECK(f.root->get_date() == 21280_tv);
+  }
+  SECTION("not after another move, nor a stop")
+  {
+    f.root->request_transport(20000_tv, 1.);
+    const int kind = GENERATE(0, 1, 2);
+    if(kind == 0)
+      f.root->transport(1280_tv);
+    else if(kind == 1)
+      f.root->offset(1280_tv);
+    else
+      f.root->stop();
+    CHECK(!f.root->transport_pending());
+  }
+  SECTION("not backwards")
+  {
+    f.root->request_transport(20000_tv, 0.);
+    f.run(1, -640);
+    CHECK(f.root->get_date() == 640_tv);
+    CHECK(f.root->transport_pending());
+  }
+}
+
 TEST_CASE("The first scene starts with its interval", "[scene_clock][first]")
 {
   markers_fixture f;

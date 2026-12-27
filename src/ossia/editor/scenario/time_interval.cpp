@@ -257,6 +257,10 @@ void time_interval::tick_impl(
     m_musical_end_position = parent_request.musical_end_position;
   }
 
+  if(m_asked.pending && tick_with_transport(old_date, new_date, offset, parent_request))
+      [[unlikely]]
+    return;
+
   state(old_date, new_date);
   if(m_repeatLength > 0_tv && m_date >= m_repeatBegin + m_repeatLength) [[unlikely]]
   {
@@ -266,6 +270,59 @@ void time_interval::tick_impl(
   }
   if(m_callback)
     (*m_callback)(true, new_date);
+}
+
+bool time_interval::tick_with_transport(
+    ossia::time_value old_date, ossia::time_value new_date, ossia::time_value offset,
+    const ossia::token_request& parent_request)
+{
+  if(new_date <= old_date)
+    return false;
+  ossia::token_request tok{old_date, new_date, m_nominal, offset, m_globalSpeed,
+                           m_current_signature, m_current_tempo};
+  tok.musical_start_last_signature = m_musical_start_last_signature;
+  tok.musical_start_last_bar = m_musical_start_last_bar;
+  tok.musical_start_position = m_musical_start_position;
+  tok.musical_end_last_bar = m_musical_end_last_bar;
+  tok.musical_end_position = m_musical_end_position;
+  const auto at = tok.get_quantification_date(m_asked.rate);
+  if(!at)
+    return false;
+
+  const auto to = std::exchange(m_asked, {}).date;
+  const auto into = *at - old_date;
+  const auto left = new_date - *at;
+  const double part = double(into.impl) / double((new_date - old_date).impl);
+  const int32_t start = m_tick_start_sample, length = m_tick_length_sample;
+  const int32_t before
+      = start >= 0 && length > 0 ? int32_t(std::llround(length * part)) : 0;
+  const double whole = double((parent_request.date - parent_request.prev_date).impl);
+
+  if(into > 0_tv)
+  {
+    if(length > 0)
+      m_tick_length_sample = before;
+    ossia::token_request slice;
+    tick_impl(
+        old_date, *at, offset,
+        musical_slice(parent_request, parent_request.offset, whole * part, slice));
+  }
+  transport(to);
+  if(start >= 0)
+    m_tick_start_sample = start + before;
+  m_tick_length_sample = length > 0 ? length - before : length;
+  ossia::token_request slice;
+  tick_impl(
+      to, to + left, offset + into,
+      musical_slice(
+          parent_request, parent_request.offset + time_value{int64_t(whole * part)},
+          whole * (1. - part), slice));
+  return true;
+}
+
+void time_interval::request_transport(time_value date, double rate) noexcept
+{
+  m_asked = {.date = date, .rate = rate, .pending = true};
 }
 
 void time_interval::tick_current(
@@ -551,6 +608,7 @@ void time_interval::start()
 void time_interval::stop()
 {
   m_carried = false;
+  m_asked = {};
   end_run();
 }
 
@@ -620,6 +678,7 @@ double time_interval::moved_speed() const noexcept
 
 void time_interval::offset(ossia::time_value date)
 {
+  m_asked = {};
   m_offset = date;
   m_date = date;
   m_date_residue = 0.;
@@ -653,6 +712,7 @@ void time_interval::offset(ossia::time_value date)
 
 void time_interval::transport(time_value date)
 {
+  m_asked = {};
   m_offset = date;
   m_date = date;
   m_date_residue = 0.;

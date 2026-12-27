@@ -213,6 +213,10 @@ public:
 
   //! Inside a tick, the interval goes back to `date` and plays from there.
   void loop_to(ossia::time_value date);
+  //! transport(), at the next point of its own musical grid, on its sample. Any
+  //! other move or a stop comes instead.
+  void request_transport(ossia::time_value date, double rate) noexcept;
+  [[nodiscard]] bool transport_pending() const noexcept { return m_asked.pending; }
 
   //! The tempo the processes are told about when the interval is moved to
   //! `date`, which can happen before its first tick.
@@ -452,6 +456,10 @@ private:
   bool m_discontinuity{false};
 
   void end_run();
+  //! Whether the tick had to be cut at the transport that was asked: it is then done
+  bool tick_with_transport(
+      ossia::time_value old_date, ossia::time_value new_date, ossia::time_value offset,
+      const ossia::token_request& parent_request);
   void send_reached(int32_t sample);
   void forget_reached() noexcept;
   //! The states at the position of a seek, and which seek. Sent by the next tick.
@@ -463,6 +471,13 @@ private:
   bool m_hasSignature{false};
   bool m_sceneTick{false}; /// it has scenes, or processes that follow some
   bool m_carried{false};
+  struct asked_transport
+  {
+    ossia::time_value date{};
+    double rate{};
+    bool pending{};
+  };
+  asked_transport m_asked;
   //! If it is not the one of m_start
   std::optional<time_event::status> m_start_status;
   int m_observers{};
