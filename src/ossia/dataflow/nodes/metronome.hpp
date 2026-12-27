@@ -22,6 +22,8 @@ public:
 private:
   void run(const ossia::token_request& t, ossia::exec_state_facade e) noexcept override
   {
+    if(t.restarts)
+      reset();
     ossia::value_port& vp = *value_out;
     const auto date = t.date;
     const auto pos = t.position();
@@ -83,6 +85,6 @@ class metronome_process final : public ossia::node_process
 {
 public:
   using ossia::node_process::node_process;
-  void start() override { static_cast<ossia::nodes::metronome*>(node.get())->reset(); }
+  void start() override { node->request_restart(); }
 };
 }

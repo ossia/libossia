@@ -4,8 +4,11 @@
 #include <ossia/audio/audio_parameter.hpp>
 #include <ossia/dataflow/dataflow.hpp>
 #include <ossia/dataflow/execution_state.hpp>
+#include <ossia/dataflow/graph_edge.hpp>
 #include <ossia/dataflow/port.hpp>
+#include <ossia/dataflow/step_messages.hpp>
 #include <ossia/dataflow/telemetry.hpp>
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/math/safe_math.hpp>
 #include <ossia/network/value/destination.hpp>
 #include <ossia/protocols/midi/midi_parameter.hpp>
@@ -103,7 +106,8 @@ struct push_data_to_node
 
   void operator()(const audio_port& p) const { }
 
-  [[noreturn]] void operator()(const geometry_port& p) const { assert(false); }
+  // Geometries reach their address through the renderer
+  void operator()(const geometry_port& p) const { }
   void operator()() const noexcept { }
 };
 struct push_data
@@ -138,7 +142,8 @@ struct push_data
 #endif
   }
 
-  [[noreturn]] void operator()(const geometry_port& p) const { assert(false); }
+  // Geometries reach their address through the renderer
+  void operator()(const geometry_port& p) const { }
   void operator()() const noexcept { }
 };
 /*
@@ -214,10 +219,8 @@ struct outlet_inserter
 #endif
   }
 
-  [[noreturn]] void operator()(const ossia::geometry_port& data) const noexcept
-  {
-    assert(false);
-  }
+  // Geometries reach their address through the renderer
+  void operator()(const ossia::geometry_port& data) const noexcept { }
 
   void operator()(ossia::value_port&& data) const noexcept = delete;
 };
@@ -447,34 +450,116 @@ void audio_outlet::post_process()
 
 midi_inlet::~midi_inlet() = default;
 
+void midi_inlet::prepare_merge(std::size_t cables)
+{
+  if(cables + bool(address) < 2)
+    return;
+  if(!merge)
+    merge = std::make_unique<midi_merge>();
+  merge->reserve(cables + 1, std::max<std::size_t>(128, data.messages.capacity()));
+}
+
+midi_merge& midi_inlet::begin_merge(const midi_note_tracker* address)
+{
+  if(!merge)
+    merge = std::make_unique<midi_merge>();
+  if(!merge->matches(sources, address))
+  {
+    [[unlikely]];
+    static constexpr midi_note_tracker nothing{};
+    merge->reserve(sources.size() + 1, data.messages.capacity());
+    merge->follow(
+        sources, address, [](const graph_edge& e) -> const midi_note_tracker& {
+      return e.out && e.out->which() == midi_port::which
+                 ? static_cast<const midi_outlet*>(e.out)->held
+                 : nothing;
+    });
+  }
+  return *merge;
+}
+
+void midi_inlet::release_source(const graph_edge& edge, const midi_note_tracker& held)
+{
+  if(!merge || merge->sources.empty())
+    held.release(data.messages);
+  else if(auto s = merge->find(&edge))
+    merge->release(*s, held, data.messages);
+}
+
+void midi_inlet::forget_source(const graph_edge* edge) noexcept
+{
+  if(merge)
+    merge->remove(edge);
+}
+
+midi_merge_rooms::midi_merge_rooms() = default;
+midi_merge_rooms::midi_merge_rooms(midi_merge_rooms&&) noexcept = default;
+midi_merge_rooms& midi_merge_rooms::operator=(midi_merge_rooms&&) noexcept = default;
+midi_merge_rooms::~midi_merge_rooms() = default;
+
+void midi_merge_rooms::add_cables(inlet* in, std::size_t count)
+{
+  if(!in || in->which() != midi_port::which)
+    return;
+  const auto it = ossia::find_if(m_rooms, [in](const room& r) { return r.in == in; });
+  if(it != m_rooms.end())
+    it->cables += count;
+  else
+    m_rooms.push_back({static_cast<midi_inlet*>(in), count, {}});
+}
+
+void midi_merge_rooms::make()
+{
+  std::erase_if(m_rooms, [](const room& r) { return r.cables < 2; });
+  for(auto& r : m_rooms)
+  {
+    r.merge = std::make_unique<midi_merge>();
+    r.merge->reserve(r.cables + 1, 1024);
+  }
+}
+
+void midi_merge_rooms::install() noexcept
+{
+  for(auto& r : m_rooms)
+    midi_merge::grow(r.in->merge, r.merge);
+}
+
 midi_outlet::~midi_outlet() = default;
 
 void midi_outlet::post_process()
 {
   auto& msgs = data.messages;
-  if(m_release_at < 0)
+  if(m_release_at.empty())
   {
     [[likely]];
     held.track(msgs.data(), msgs.data() + msgs.size());
     return;
   }
 
-  // The messages before the release were played before the node's process
+  // The messages before a release were played before the node's process
   // stopped or jumped: they are stopped along with what was held, and the
-  // note offs go between them and what the node played afterwards.
-  const int64_t ts = std::exchange(m_release_at, -1);
-  std::size_t split = 0;
-  while(split < msgs.size() && msgs[split].timestamp < ts)
-    split++;
+  // note offs go between them and what the node played afterwards. The note
+  // offs and pedals up the node itself sent for it come first.
+  std::size_t from = 0;
+  for(const int64_t ts : m_release_at)
+  {
+    std::size_t split = from;
+    while(split < msgs.size()
+          && (msgs[split].timestamp < ts
+              || (msgs[split].timestamp == ts
+                  && step_detail::note_message{msgs[split]}.ends())))
+      split++;
 
-  held.track(msgs.data(), msgs.data() + split);
-  ossia::midi_port offs;
-  held.release(offs.messages, ts);
-  held.clear();
+    held.track(msgs.data() + from, msgs.data() + split);
+    const auto played = msgs.size();
+    held.release(msgs, ts);
+    held.clear();
 
-  msgs.insert(msgs.begin() + split, offs.messages.begin(), offs.messages.end());
-  const std::size_t rest = split + offs.messages.size();
-  held.track(msgs.data() + rest, msgs.data() + msgs.size());
+    std::rotate(msgs.begin() + split, msgs.begin() + played, msgs.end());
+    from = split + msgs.size() - played;
+  }
+  m_release_at.clear();
+  held.track(msgs.data() + from, msgs.data() + msgs.size());
 }
 
 }

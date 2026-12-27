@@ -1,15 +1,21 @@
 // This is an open source non-commercial project. Dear PVS-Studio, please check
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
+#include <ossia/detail/math.hpp>
 #include <ossia/dataflow/dataflow.hpp>
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/for_each_port.hpp>
 #include <ossia/dataflow/fx_node.hpp>
+#include <ossia/dataflow/data_copy.hpp>
 #include <ossia/dataflow/graph/graph_interface.hpp>
 #include <ossia/dataflow/graph_edge.hpp>
 #include <ossia/dataflow/graph_node.hpp>
 #include <ossia/dataflow/node_process.hpp>
+#include <ossia/dataflow/step_gate.hpp>
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/logger.hpp>
+
+#include <algorithm>
+#include <utility>
 
 namespace ossia
 {
@@ -41,7 +47,7 @@ void node_process::start()
 void node_process::stop()
 {
   if(node)
-    node->all_notes_off();
+    node->request_all_notes_off();
 }
 
 void node_process::pause() { }
@@ -123,8 +129,49 @@ std::size_t graph_edge::size_of_allocated_memory_by_make_shared() noexcept
   return request;
 }
 
+void graph_edge::count_off(bool b) noexcept
+{
+  if(!in_node || !out_node || std::exchange(m_counted, b) == b)
+    return;
+  const auto count = [b](graph_node& n) { b ? n.cables_off++ : n.cables_off--; };
+  count(*in_node);
+  if(in_node != out_node)
+    count(*out_node);
+  count_stopped(b ? 1 : -1);
+}
+
+void graph_edge::count_stopped(int by) noexcept
+{
+  using strict = immediate_strict_connection;
+  bool source{}, sink{};
+  if(auto s = con.target<strict>())
+  {
+    source = s->required_sides & strict::inbound;
+    sink = s->required_sides & strict::outbound;
+  }
+  else if(con.target<delayed_strict_connection>())
+  {
+    sink = true;
+  }
+  if(source
+     && ossia::any_of_outlet(*out_node, [&](const ossia::outlet& p) { return &p == out; }))
+    out->stopping += by;
+  if(sink
+     && ossia::any_of_inlet(*in_node, [&](const ossia::inlet& p) { return &p == in; }))
+    in->stopping += by;
+}
+
+void outlet::update_fallback() noexcept
+{
+  if(fallback)
+    fallback->set_enabled(ossia::none_of(targets, [&](const graph_edge* e) {
+      return e != fallback && !e->observer;
+    }));
+}
+
 void graph_edge::init() noexcept
 {
+  count_off(off);
   if(in && out && in_node && out_node)
   {
     bool found_in = false;
@@ -136,8 +183,20 @@ void graph_edge::init() noexcept
       ossia::logger().error("Trying to connect missing inlets / outlets");
       return;
     }
-    out->connect(this);
-    in->connect(this);
+    if(!off)
+    {
+      out->connect(this);
+      in->connect(this);
+      set_order(order);
+      if(out->fallback != this)
+        out->update_fallback();
+    }
+    // For those that are off, as they are turned on while the graph plays
+    in->sources.reserve(in->sources.size() + in_node->cables_off);
+    out->targets.reserve(out->targets.size() + out_node->cables_off);
+    if(in->which() == midi_port::which)
+      static_cast<midi_inlet*>(in)->prepare_merge(
+          in->sources.size() + in_node->cables_off);
 
     if(auto delay = con.target<delayed_glutton_connection>())
     {
@@ -148,10 +207,76 @@ void graph_edge::init() noexcept
       out->visit(init_delay_line{sdelay->buffer});
     }
   }
-  else
+  else if(!con.target<dependency_connection>())
   {
     ossia::logger().error("Missing in_node / out_node");
   }
+}
+
+void graph_edge::set_order(int32_t o) noexcept
+{
+  order = o;
+  if(!in)
+    return;
+
+  auto& s = in->sources;
+  auto it = ossia::find(s, this);
+  if(it == s.end())
+    return;
+  const auto before = [](const graph_edge& a, const graph_edge& b) {
+    return a.order != b.order ? a.order < b.order : a.rank < b.rank;
+  };
+  while(it != s.begin() && before(*this, **(it - 1)))
+  {
+    std::iter_swap(it, it - 1);
+    --it;
+  }
+  while(it + 1 != s.end() && before(**(it + 1), *this))
+  {
+    std::iter_swap(it, it + 1);
+    ++it;
+  }
+}
+
+void graph_edge::set_enabled(bool on) noexcept
+{
+  if(on != off)
+    return;
+  off = !on;
+  count_off(off);
+  if(sort_again)
+    *sort_again = true;
+  if(!in || !out || !in_node || !out_node)
+    return;
+  if(!ossia::any_of_inlet(*in_node, [&](const ossia::inlet& p) { return &p == in; })
+     || !ossia::any_of_outlet(
+         *out_node, [&](const ossia::outlet& p) { return &p == out; }))
+    return;
+
+  if(on)
+  {
+    // What was delayed before it was turned off is not played now
+    if(auto delay = con.target<delayed_glutton_connection>())
+      delay->pos = ossia::apply(data_size{}, delay->buffer);
+    else if(auto sdelay = con.target<delayed_strict_connection>())
+      sdelay->pos = ossia::apply(data_size{}, sdelay->buffer);
+    out->connect(this);
+    in->connect(this);
+    set_order(order);
+  }
+  else
+  {
+    if(out->which() == midi_port::which && in->which() == midi_port::which)
+    {
+      auto& to = *static_cast<midi_inlet*>(in);
+      to.release_source(*this, static_cast<const midi_outlet*>(out)->held);
+      to.forget_source(this);
+    }
+    out->disconnect(this);
+    in->disconnect(this);
+  }
+  if(out->fallback != this)
+    out->update_fallback();
 }
 
 graph_edge::~graph_edge()
@@ -167,15 +292,18 @@ void graph_edge::clear() noexcept
     bool found_out = false;
     ossia::for_each_inlet(*in_node, [&](ossia::inlet& e) { found_in |= &e == in; });
     ossia::for_each_outlet(*out_node, [&](ossia::outlet& e) { found_out |= &e == out; });
+    if(found_out && out->fallback == this)
+      out->fallback = nullptr;
     if(found_in && found_out)
     {
       // Whatever the source left sounding through this cable would never be
       // stopped: the sink finds the note offs in its inlet the next time it
       // runs.
-      if(out->which() == midi_port::which && in->which() == midi_port::which)
+      if(!off && out->which() == midi_port::which && in->which() == midi_port::which)
       {
-        static_cast<const midi_outlet*>(out)->held.release(
-            static_cast<midi_inlet*>(in)->data.messages);
+        auto& to = *static_cast<midi_inlet*>(in);
+        to.release_source(*this, static_cast<const midi_outlet*>(out)->held);
+        to.forget_source(this);
       }
 
       out->disconnect(this);
@@ -187,6 +315,8 @@ void graph_edge::clear() noexcept
     }
   }
 
+  count_off(false);
+  sort_again = nullptr;
   con = connection{};
   out = {};
   in = {};
@@ -218,7 +348,7 @@ void graph_node::prepare(const execution_state& st) noexcept
         c.reserve(buffer_size);
       }
     }
-    void operator()(ossia::midi_port& p) const noexcept { }
+    void operator()(ossia::midi_port& p) const noexcept { p.messages.reserve(128); }
     void operator()(ossia::value_port& p) const noexcept { }
     void operator()(ossia::geometry_port& p) const noexcept { }
   } vis;
@@ -321,7 +451,93 @@ void graph_node::request(const token_request& req) noexcept
   }
   */
 
-  requested_tokens.push_back(std::move(req));
+  if(requested_tokens.size() == requested_tokens.capacity() || m_next_request
+     || request_gate::any()) [[unlikely]]
+    request_marked(req);
+  else
+    requested_tokens.push_back(req);
+}
+
+void graph_node::request_marked(const token_request& req) noexcept
+{
+  if(requested_tokens.size() == requested_tokens.capacity())
+  {
+    if(requested_tokens.capacity() >= split_requests)
+    {
+      m_refused++;
+      keep_position_changes(req);
+      return;
+    }
+    requested_tokens.reserve(split_requests);
+  }
+  auto& tk = requested_tokens.emplace_back(req);
+  if(m_next_request & ~leaves_gate)
+    mark_token(tk);
+  address_gate = request_gate::current();
+  mark_next_request(leaves_gate, address_gate != nullptr);
+}
+
+void graph_node::mark_token(token_request& tk) noexcept
+{
+  const auto marks = std::exchange(m_next_request, 0);
+  if(marks & starts_run)
+    tk.start_discontinuous = true;
+  if(marks & ends_run)
+    tk.end_discontinuous = true;
+  tk.releases_notes = marks & releases_notes;
+  tk.stops_notes = marks & stops_notes;
+  tk.restarts = marks & restarts_node;
+  if(marks & jumps)
+    tk.discontinuity = true;
+}
+
+void graph_node::token_missed(const token_request&) noexcept { }
+
+void graph_node::keep_notes_to_stop() noexcept
+{
+  for(const auto& t : requested_tokens)
+  {
+    if(t.releases_notes)
+      m_next_request |= releases_notes;
+    if(t.stops_notes)
+      m_next_request |= stops_notes;
+  }
+}
+
+auto graph_node::take_notes_to_stop() noexcept -> notes_to_stop
+{
+  keep_notes_to_stop();
+  const notes_to_stop res{
+      bool(m_next_request & releases_notes), bool(m_next_request & stops_notes)};
+  m_next_request &= ~(releases_notes | stops_notes);
+  m_stop_requested = false;
+  return res;
+}
+
+void graph_node::request_stop_token() noexcept
+{
+  token_request tk;
+  if(!requested_tokens.empty())
+  {
+    tk = requested_tokens.back();
+    tk.offset += abs(tk.date - tk.prev_date);
+    tk.prev_date = tk.date;
+    tk.musical_start_last_bar = tk.musical_end_last_bar;
+    tk.musical_start_position = tk.musical_end_position;
+    if(tk.start_sample >= 0 && tk.length_sample >= 0)
+    {
+      // On the last sample played: the one after may not be in the buffer.
+      tk.start_sample += std::max(tk.length_sample - 1, 0);
+      tk.length_sample = 0;
+    }
+    tk.start_discontinuous = false;
+    tk.end_discontinuous = false;
+    tk.discontinuity = false;
+    tk.releases_notes = false;
+    tk.stops_notes = false;
+    tk.restarts = false;
+  }
+  request(tk);
 }
 
 void graph_node::process_time(

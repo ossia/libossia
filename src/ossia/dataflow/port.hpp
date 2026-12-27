@@ -2,6 +2,8 @@
 #include <ossia/dataflow/audio_port.hpp>
 #include <ossia/dataflow/dataflow_fwd.hpp>
 #include <ossia/dataflow/geometry_port.hpp>
+#include <ossia/dataflow/inlet_watch.hpp>
+#include <ossia/dataflow/midi_merge.hpp>
 #include <ossia/dataflow/midi_note_tracker.hpp>
 #include <ossia/dataflow/midi_port.hpp>
 #include <ossia/dataflow/texture_port.hpp>
@@ -13,6 +15,7 @@
 #include <cstdint>
 #include <memory>
 #include <utility>
+#include <vector>
 
 namespace ossia
 {
@@ -37,6 +40,7 @@ protected:
 };
 
 struct value_inlet;
+struct inlet_watch;
 struct OSSIA_EXPORT inlet : public port
 {
 protected:
@@ -87,9 +91,43 @@ public:
   virtual void pre_process();
   virtual void post_process();
 
+  enum source_flags : uint8_t
+  {
+    //! Read when no cable brings anything
+    address_default = 0,
+    //! Kept, but not read
+    address_off = 1 << 0,
+    //! Read along with the cables and what the scenes write: for values, only
+    //! what the address receives, or its value when the node starts to run.
+    address_mixed = 1 << 1,
+    //! What a value inlet that is not of events needs for address_mixed. Not for
+    //! the hot path: stays while the address is turned off and on.
+    address_listened = 1 << 2,
+    watched = 1 << 3
+  };
+
+  //! Changed with execution_state::set_address_use
+  uint8_t flags{address_default};
+  //! In mixed_buffer another node wrote to the address
+  bool mixed_local{};
+  //! Its cables that are off and stop the node, see graph_edge::set_enabled
+  uint16_t stopping{};
+
   destination_t address;
   ossia::small_vector<graph_edge*, 2> sources;
   ossia::small_vector<value_inlet*, 2> child_inlets;
+
+  //! See inlet_watch. With the flag, set by watch().
+  std::shared_ptr<inlet_watch> watcher;
+  //! The last buffer where the address was read with address_mixed
+  int64_t mixed_buffer{-1};
+
+  //! \p w gets the previous one, so that it is not freed here.
+  void watch(std::shared_ptr<inlet_watch>& w) noexcept
+  {
+    std::swap(watcher, w);
+    flags = watcher ? (flags | watched) : (flags & ~watched);
+  }
 
   friend struct audio_inlet;
   friend struct value_inlet;
@@ -147,9 +185,18 @@ public:
   auto& cables() noexcept { return targets; }
   [[nodiscard]] auto& cables() const noexcept { return targets; }
 
+  //! As for the inlets
+  uint16_t stopping{};
+
   destination_t address;
   ossia::small_vector<graph_edge*, 2> targets;
   ossia::small_vector<value_inlet*, 2> child_inlets;
+
+  //! The cable to the parent of the node, if it is only on while no other is:
+  //! the graph always has it, for that not to be an edit.
+  graph_edge* fallback{};
+  //! Execution thread. Turns it on or off; does not allocate.
+  void update_fallback() noexcept;
 
   friend struct audio_outlet;
   friend struct value_outlet;
@@ -226,7 +273,23 @@ struct OSSIA_EXPORT midi_inlet : public ossia::inlet
     return midi_port::which;
   }
 
+  //! The merge of the cables, as they are now: for an inlet that several feed.
+  //! With \p address, the last source is the address: what it holds.
+  midi_merge& begin_merge(const midi_note_tracker* address = nullptr);
+  //! When a cable is connected: the room for the merge of that many.
+  void prepare_merge(std::size_t cables);
+
+  //! What \p edge brought and still holds is stopped here, unless another
+  //! cable holds it.
+  void release_source(const graph_edge& edge, const midi_note_tracker& held);
+
+  //! \p edge is not there any more, or the address if it is null.
+  void forget_source(const graph_edge* edge) noexcept;
+
   ossia::midi_port data;
+
+  //! Only once several cables were connected
+  std::unique_ptr<midi_merge> merge;
 };
 
 struct OSSIA_EXPORT value_inlet : public ossia::inlet
@@ -414,7 +477,14 @@ struct OSSIA_EXPORT midi_outlet : public ossia::outlet
   //! stopped there, the node going on playing afterwards. Done once the node
   //! has run, in the outlet's own data: nodes are free to rewrite it on each
   //! run, so nothing can be put in it before.
-  void release_held_notes_at(int64_t timestamp) noexcept { m_release_at = timestamp; }
+  void release_held_notes_at(int64_t timestamp) noexcept
+  {
+    // Without room, what is held at the last one is stopped a bit later.
+    if(m_release_at.size() < m_release_at.capacity())
+      m_release_at.push_back(timestamp);
+    else
+      m_release_at.back() = std::max(m_release_at.back(), timestamp);
+  }
 
   ossia::midi_port data;
 
@@ -422,7 +492,7 @@ struct OSSIA_EXPORT midi_outlet : public ossia::outlet
   ossia::midi_note_tracker held;
 
 private:
-  int64_t m_release_at{-1};
+  ossia::static_vector<int64_t, 16> m_release_at;
 };
 
 struct OSSIA_EXPORT value_outlet : public ossia::outlet
@@ -507,6 +577,10 @@ struct OSSIA_EXPORT texture_outlet : public ossia::outlet
   {
     return texture_port::which;
   }
+
+  //! Among the outlets that have the address of the same window, from bottom to
+  //! top
+  int32_t stacking{};
 };
 
 struct OSSIA_EXPORT geometry_inlet : public ossia::inlet

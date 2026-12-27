@@ -58,6 +58,8 @@ public:
 private:
   void run(const ossia::token_request& t, ossia::exec_state_facade e) noexcept override
   {
+    if(t.restarts)
+      reset_drive();
     if(!m_drive)
       return;
     const auto [tick_start, d] = e.timings(t);
@@ -90,6 +92,8 @@ public:
 private:
   void run(const ossia::token_request& t, ossia::exec_state_facade e) noexcept override
   {
+    if(t.restarts)
+      reset_drive();
     const auto [tick_start, d] = e.timings(t);
 
     ossia::value_port& vp = *value_out;
@@ -107,7 +111,7 @@ public:
   using ossia::node_process::node_process;
   void start() override
   {
-    static_cast<ossia::nodes::automation*>(node.get())->reset_drive();
+    node->request_restart();
   }
 };
 #endif
