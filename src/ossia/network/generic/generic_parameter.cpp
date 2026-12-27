@@ -90,6 +90,26 @@ void generic_parameter::request_value()
 
 ossia::net::generic_parameter& generic_parameter::push_value(const ossia::value& value)
 {
+  bool same_type = false;
+  if(value.valid())
+  {
+    value_lock_t lock(m_valueMutex);
+    same_type = m_value.v.which() == value.v.which();
+    if(same_type)
+    {
+      // Assigned over the value before the previous one, whose storage a
+      // string or a list reuses
+      std::swap(m_previousValue, m_value);
+      m_value = value;
+    }
+  }
+  if(same_type)
+  {
+    send(value);
+    m_protocol.push(*this, value);
+    return *this;
+  }
+
   if(auto res = set_value(value); res.valid())
     m_protocol.push(*this, std::move(res));
 
