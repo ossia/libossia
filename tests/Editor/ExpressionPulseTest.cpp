@@ -8,7 +8,10 @@
 
 #include "include_catch.hpp"
 
+#include <ossia/network/base/node_functions.hpp>
+
 #include <iostream>
+#include <thread>
 
 using namespace ossia;
 using namespace ossia::expressions;
@@ -217,4 +220,23 @@ TEST_CASE("test_callback", "test_callback")
 
     REQUIRE(m_result_callback_called == false && m_result == false);
     */
+}
+
+TEST_CASE("a pulse from another thread is seen, until the reset", "test_threads")
+{
+  ossia::net::generic_device device{"test"};
+  auto& address
+      = *ossia::net::create_node(device, "/pad").create_parameter(ossia::val_type::INT);
+  auto e = make_expression_pulse(ossia::destination{address});
+  CHECK_FALSE(evaluate(*e));
+  for(int i = 0; i < 1000; i++)
+  {
+    std::thread message{[&] { address.push_value(i); }};
+    while(!evaluate(*e))
+      std::this_thread::yield();
+    message.join();
+    CHECK(evaluate(*e));
+    reset(*e);
+    CHECK_FALSE(evaluate(*e));
+  }
 }

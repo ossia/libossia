@@ -401,3 +401,24 @@ TEST_CASE("a forward loop to the start of a scene does not allocate", "[scenario
   }
   s.sc->stop();
 }
+
+TEST_CASE("a tick played in parts does not allocate", "[scenario][launch]")
+{
+  require_counted_library();
+  scene s{100};
+  s.sc->start();
+  s.tick(0, 300);
+  for(std::size_t i = 0; i < s.clips.size(); i++)
+    s.sc->request_start_interval_at(
+        *s.clips[i], ossia::time_value{300}, ossia::time_value{i % 2 ? 99900 : 0});
+  // Requests after the end of half of the clips
+  for(std::size_t i = 0; i < s.clips.size(); i += 2)
+  {
+    s.sc->request_stop_interval_at(*s.clips[i], ossia::time_value{int64_t(420 + i)});
+    s.sc->set_request_fade(*s.clips[i], ossia::time_value{30});
+  }
+  CHECK(s.allocated_by([&] { s.tick(300, 600); }) == 0);
+  for(auto& c : s.clips)
+    CHECK_FALSE(c->running());
+  s.sc->stop();
+}

@@ -163,7 +163,7 @@ TEST_CASE("speed_inlet_override", "speed_inlet_override")
   REQUIRE(s.interval->get_speed(s.interval->get_date()) == 1.);
 
   // Write 2.0 into the Speed inlet, run the node as the graph would.
-  node->root_inputs()[2]->target<ossia::value_port>()->write_value(2.0f, 0);
+  node->clock_in->speed->write_value(2.0f, 0);
   node->run(ossia::token_request{}, ossia::exec_state_facade{});
   REQUIRE(node->speed_override == 2.0f);
   REQUIRE(s.interval->speed_override() == 2.);
@@ -174,16 +174,16 @@ TEST_CASE("speed_inlet_override", "speed_inlet_override")
   REQUIRE(s.interval->get_date() == 3000_tv);
 
   // Half speed.
-  node->root_inputs()[2]->target<ossia::value_port>()->get_data().clear();
-  node->root_inputs()[2]->target<ossia::value_port>()->write_value(0.5f, 0);
+  node->clock_in->speed->get_data().clear();
+  node->clock_in->speed->write_value(0.5f, 0);
   node->run(ossia::token_request{}, ossia::exec_state_facade{});
   REQUIRE(s.interval->get_speed(s.interval->get_date()) == 0.5);
   s.interval->tick(1000_tv, req);
   REQUIRE(s.interval->get_date() == 3500_tv);
 
   // A non-finite value must be ignored, keeping the previous override.
-  node->root_inputs()[2]->target<ossia::value_port>()->get_data().clear();
-  node->root_inputs()[2]->target<ossia::value_port>()->write_value(
+  node->clock_in->speed->get_data().clear();
+  node->clock_in->speed->write_value(
       std::numeric_limits<float>::quiet_NaN(), 0);
   node->run(ossia::token_request{}, ossia::exec_state_facade{});
   REQUIRE(node->speed_override == 0.5f);
@@ -210,8 +210,11 @@ TEST_CASE("fade_applies_to_every_token_of_a_tick", "fade_applies_to_every_token_
     t.date = ossia::time_value{from + 8};
     t.offset = ossia::time_value{from};
     t.speed = 1.;
-    node.run(t, ossia::exec_state_facade{&st});
+    node.request(t);
   }
+  node.begin_execution();
+  for(const auto& t : node.requested_tokens)
+    node.run(t, ossia::exec_state_facade{&st});
 
   const auto& out = node.audio_out->channel(0);
   REQUIRE(out.size() == 16);
@@ -271,7 +274,7 @@ TEST_CASE("tempo_inlet_propagates", "tempo_inlet_propagates")
   REQUIRE(s.interval->get_date() == 1000_tv);
 
   // Write 240 BPM into the Tempo inlet: the live value must override the curve.
-  node->root_inputs()[1]->target<ossia::value_port>()->write_value(240.0f, 0);
+  node->clock_in->tempo->write_value(240.0f, 0);
   node->run(ossia::token_request{}, ossia::exec_state_facade{});
   REQUIRE(node->tempo == 240.0f);
   REQUIRE(s.interval->get_speed(s.interval->get_date()) == 2.);
@@ -281,8 +284,8 @@ TEST_CASE("tempo_inlet_propagates", "tempo_inlet_propagates")
   REQUIRE(s.interval->get_date() == 3000_tv);
 
   // 60 BPM -> half rate
-  node->root_inputs()[1]->target<ossia::value_port>()->get_data().clear();
-  node->root_inputs()[1]->target<ossia::value_port>()->write_value(60.0f, 0);
+  node->clock_in->tempo->get_data().clear();
+  node->clock_in->tempo->write_value(60.0f, 0);
   node->run(ossia::token_request{}, ossia::exec_state_facade{});
   REQUIRE(node->tempo == 60.0f);
   REQUIRE(s.interval->get_speed(s.interval->get_date()) == 0.5);

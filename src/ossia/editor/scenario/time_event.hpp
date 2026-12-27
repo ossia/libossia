@@ -78,11 +78,15 @@ public:
   void remove_time_process(time_process*);
   [[nodiscard]] const auto& get_time_processes() const { return m_processes; }
 
-  void tick(ossia::time_value date, ossia::time_value offset, double speed);
+  //! `sample`: where in the audio buffer the event is, -1 if unknown. `left`: how many
+  //! samples later it really is, if the tick ends with it.
+  void tick(
+      ossia::time_value date, ossia::time_value offset, double speed,
+      int32_t sample = -1, int32_t left = 0);
 
   /*! get the #time_sync where the event is
    \return std::shared_ptr<#time_sync> */
-  [[nodiscard]] time_sync& get_time_sync() const;
+  [[nodiscard]] time_sync& get_time_sync() const { return *m_timesync; }
 
   void set_time_sync(time_sync&);
 
@@ -97,7 +101,7 @@ public:
 
   /*! get the status of the event
    \return #Status */
-  [[nodiscard]] status get_status() const;
+  [[nodiscard]] status get_status() const { return m_status; }
 
   /**
    * @brief getOffsetValue Returns the value of the condition if
@@ -110,6 +114,12 @@ public:
    * past this time event.
    */
   time_event& set_offset_behavior(offset_behavior);
+
+  //! Whether it happens, with the values of now
+  [[nodiscard]] bool holds() const;
+
+  //! What becomes of it when it is before the date of a seek
+  [[nodiscard]] status get_offset_status() const;
 
   /*! get previous time constraints attached to the event
    \return #Container<#time_interval> */
@@ -139,7 +149,32 @@ public:
 
   void mute(bool m);
 
+  //! Set by the scenario while it looks for what happened before a seek
+  uint64_t seek_mark{};
+  //! The tick of the scenario in which this happens without its values, since the
+  //! seek with this serial sent them. 0: none.
+  uint64_t sought_tick{};
+  uint64_t sought_serial{};
+
+  //! What an event holds of its processes and intervals
+  struct OSSIA_EXPORT storage
+  {
+    explicit storage(std::size_t processes, std::size_t intervals);
+
+    ossia::small_vector<std::shared_ptr<time_process>, 1> processes;
+    small_ptr_container<time_interval, 1> previous_time_intervals;
+    small_ptr_container<time_interval, 1> next_time_intervals;
+  };
+
+  /*! take the larger storage of each kind, with what the event has: what is
+   made off the audio thread leaves nothing to allocate there. The storage that
+   was replaced is in the argument, to be freed elsewhere. */
+  void exchange_storage(storage&) noexcept;
+
 private:
+  //! What starts here starts, or not, with it: see time_interval::get_start_status
+  void change_status(status) noexcept;
+
   time_event::exec_callback m_callback;
 
   time_sync* m_timesync{};

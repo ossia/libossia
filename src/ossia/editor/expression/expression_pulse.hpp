@@ -6,6 +6,7 @@
 #include <ossia/network/base/parameter.hpp>
 #include <ossia/network/value/value.hpp>
 
+#include <atomic>
 #include <memory>
 
 /**
@@ -54,7 +55,8 @@ private:
   destination m_destination;
 
   net::parameter_base::callback_index m_callback;
-  mutable bool m_result{};
+  //! Set by the thread which brings the message
+  mutable std::atomic_bool m_result{};
 };
 }
 }
