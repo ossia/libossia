@@ -147,6 +147,7 @@ if(OSSIA_EDITOR)
     ossia_add_test(SceneClockTest              "${CMAKE_CURRENT_SOURCE_DIR}/Editor/SceneClockTest.cpp")
     ossia_add_test(SeekTest                    "${CMAKE_CURRENT_SOURCE_DIR}/Editor/SeekTest.cpp")
     ossia_add_test(TrackTest                   "${CMAKE_CURRENT_SOURCE_DIR}/Editor/TrackTest.cpp")
+    ossia_add_test(SpeedTest                   "${CMAKE_CURRENT_SOURCE_DIR}/Editor/SpeedTest.cpp")
   endif()
 
   ossia_add_test(ScenarioAllocationTest      "${CMAKE_CURRENT_SOURCE_DIR}/Editor/ScenarioAllocationTest.cpp")

@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace ossia
@@ -167,8 +168,11 @@ int32_t clip::sample_at(const token_request& parent, int64_t into) noexcept
   const int64_t whole = std::abs((parent.date - parent.prev_date).impl);
   if(whole <= 0)
     return parent.start_sample;
-  return int32_t(
-      parent.start_sample + (int64_t{parent.length_sample} * into + whole / 2) / whole);
+  const int64_t length = parent.length_sample;
+  if(into > (std::numeric_limits<int64_t>::max() - whole) / std::max<int64_t>(length, 1))
+    return int32_t(
+        parent.start_sample + std::llround(length * (double(into) / double(whole))));
+  return int32_t(parent.start_sample + (length * into + whole / 2) / whole);
 }
 
 bool clip::has_room(const graph_node& n) noexcept

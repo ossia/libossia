@@ -9,6 +9,7 @@
 #include <ossia/editor/scenario/time_event.hpp>
 #include <ossia/editor/scenario/time_interval.hpp>
 #include <ossia/editor/scenario/time_process.hpp>
+#include <ossia/math/safe_math.hpp>
 
 #include <boost/config.hpp>
 
@@ -64,6 +65,14 @@ double time_interval::get_speed(time_value date) const noexcept
   }
 }
 
+void time_interval::set_speed(double g) noexcept
+{
+  constexpr double most = 1e6;
+  constexpr double least = 1e-9;
+  if(ossia::safe_isfinite(g))
+    m_speed = std::abs(g) < least ? 0. : std::clamp(g, -most, most);
+}
+
 double time_interval::speed_override() const noexcept
 {
   // The Speed inlet only exists once set_tempo_curve created the extra inlets,
@@ -98,6 +107,8 @@ void time_interval::tick_impl(
     ossia::time_value old_date, ossia::time_value new_date, ossia::time_value offset,
     const ossia::token_request& parent_request)
 {
+  if(new_date.infinite())
+    new_date = old_date;
   m_tick_offset = offset;
   m_date = new_date;
 
@@ -354,17 +365,26 @@ double time_interval::local_time_factor(
   return m_speed;
 }
 
+//! The speeds of all that an interval is in can lead past all dates: it then stays
+//! where it is.
+static double within_dates(double step) noexcept
+{
+  return ossia::safe_isfinite(step) && std::abs(step) < double(time_value::infinite_min)
+             ? step
+             : 0.;
+}
+
 ossia::time_value
 time_interval::to_local_offset(ossia::time_value offset, double factor) const noexcept
 {
   if(offset.impl == 0)
     return offset;
-  return ossia::time_value{int64_t(offset.impl * std::abs(factor))};
+  return ossia::time_value{int64_t(within_dates(offset.impl * std::abs(factor)))};
 }
 
 int64_t time_interval::take_step(double exact) noexcept
 {
-  const double want = exact + m_date_residue;
+  const double want = within_dates(exact + m_date_residue);
   const double step = std::floor(want);
   m_date_residue = want - step;
   return int64_t(step);
@@ -373,8 +393,8 @@ int64_t time_interval::take_step(double exact) noexcept
 int64_t time_interval::advance_for(
     ossia::time_value date, const ossia::token_request& parent_request) const noexcept
 {
-  return int64_t(
-      std::floor(date.impl * local_time_factor(parent_request) + m_date_residue));
+  return int64_t(std::floor(
+      within_dates(date.impl * local_time_factor(parent_request) + m_date_residue)));
 }
 
 int64_t time_interval::take_backward_step(

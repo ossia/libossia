@@ -885,7 +885,9 @@ public:
         ossia::value_port& vp = *clock_in->tempo;
         if(auto& data = vp.get_data(); !data.empty())
         {
-          tempo = ossia::convert<float>(data.back().value);
+          const float t = ossia::convert<float>(data.back().value);
+          if(ossia::safe_isfinite(t))
+            tempo = t;
         }
       }
       {

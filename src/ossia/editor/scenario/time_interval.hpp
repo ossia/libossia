@@ -113,7 +113,8 @@ public:
 
   void set_offset(ossia::time_value g) noexcept { m_offset = g; }
 
-  void set_speed(double g) noexcept { m_speed = g; }
+  //! Within a million times, either way; one that is not a number changes nothing.
+  void set_speed(double g) noexcept;
 
   void set_parent_speed(double sp) noexcept { m_parentSpeed = sp; }
   tick_transport_info current_transport_info() const noexcept;
