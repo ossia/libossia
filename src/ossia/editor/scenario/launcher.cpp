@@ -178,6 +178,17 @@ void launcher_content::replace(int32_t clip, int32_t by)
   m_replacements.emplace_back(clip, by);
 }
 
+void launcher_content::add_replaced(int32_t lane, launcher_clip c, int32_t by)
+{
+  const auto l = ossia::find_if(m_lanes, [=](const auto& l) { return l.id == lane; });
+  if(l == m_lanes.end())
+    return;
+  auto& added = m_replaced.emplace_back();
+  static_cast<launcher_clip&>(added) = std::move(c);
+  added.lane = int32_t(l - m_lanes.begin());
+  added.by_id = by;
+}
+
 void launcher_content::finish()
 {
   std::stable_sort(m_clips.begin(), m_clips.end(), [](const auto& a, const auto& b) {
@@ -203,6 +214,10 @@ void launcher_content::finish()
   const auto by_first
       = [](const auto& a, const auto& b) { return a.first < b.first; };
   std::stable_sort(m_by_id.begin(), m_by_id.end(), by_first);
+
+  for(auto& c : m_replaced)
+    if(const auto by = find(c.by_id); by && by->lane == c.lane)
+      c.by = by;
 }
 
 auto launcher_content::find(int32_t clip) noexcept -> placed_clip*
@@ -210,6 +225,13 @@ auto launcher_content::find(int32_t clip) noexcept -> placed_clip*
   const auto it = std::partition_point(
       m_by_id.begin(), m_by_id.end(), [=](const auto& p) { return p.first < clip; });
   return it != m_by_id.end() && it->first == clip ? it->second : nullptr;
+}
+
+auto launcher_content::find_replaced(int32_t clip) noexcept -> placed_clip*
+{
+  const auto it
+      = ossia::find_if(m_replaced, [=](const auto& c) { return c.id == clip; });
+  return it != m_replaced.end() ? &*it : nullptr;
 }
 
 auto launcher_content::find_lane(int32_t id) noexcept -> lane*
@@ -292,8 +314,16 @@ void launcher::swap_content(std::unique_ptr<launcher_content>& content) noexcept
     auto l = next.find_lane(old.id);
     const auto release = old.release;
     const auto same = [&](placed_clip* c) -> placed_clip* {
-      auto n = l && c ? next.find(c->id) : nullptr;
-      return n && n->player == c->player && n >= l->begin && n < l->end ? n : nullptr;
+      if(!l || !c)
+        return nullptr;
+      if(auto n = next.find(c->id);
+         n && n->player == c->player && n >= l->begin && n < l->end)
+        return n;
+      auto n = next.find_replaced(c->id);
+      if(!n || n->player != c->player || &next.m_lanes[n->lane] != l)
+        return nullptr;
+      n->due |= c->due;
+      return n;
     };
 
     for(auto& t : old.tails)
@@ -388,12 +418,34 @@ void launcher::swap_content(std::unique_ptr<launcher_content>& content) noexcept
     bypass_impl(true);
 }
 
+void launcher::take_over(int32_t replaced) noexcept
+{
+  if(auto c = m_content->find_replaced(replaced))
+    c->due = true;
+}
+
+bool launcher::uses(const ossia::clip& c) const noexcept
+{
+  const auto is = [&](const placed_clip* p) { return p && p->player.get() == &c; };
+  return ossia::any_of(m_content->m_lanes, [&](const lane& l) {
+    return is(l.current) || is(l.next.clip) || is(l.restart.by)
+           || ossia::any_of(l.tails, [&](const auto& t) { return is(t.clip); });
+  });
+}
+
 std::shared_ptr<ossia::clip> launcher::release(const ossia::clip& c) noexcept
 {
-  for(auto& placed : m_content->m_clips)
+  const auto of = [&](auto& clips) {
+    const auto it
+        = ossia::find_if(clips, [&](const auto& p) { return p.player.get() == &c; });
+    return it != clips.end() ? &*it : nullptr;
+  };
+  auto found = of(m_content->m_clips);
+  if(!found)
+    found = of(m_content->m_replaced);
+  if(found)
   {
-    if(placed.player.get() != &c)
-      continue;
+    auto& placed = *found;
     auto& l = m_content->m_lanes[placed.lane];
     if(l.current == &placed)
       remove(l);
@@ -1061,6 +1113,12 @@ void launcher::handle(
   if(!c)
     return;
   auto& l = content.m_lanes[c->lane];
+  if(l.current && l.current->by == c)
+  {
+    play(l, into);
+    l.current->due = true;
+    take_over(l, into);
+  }
   const bool releases = r.kind == launcher_request::release;
   if(!c->player && (r.kind == launcher_request::press || r.kind == launcher_request::start))
   {
@@ -1120,6 +1178,11 @@ void launcher::change_scene(
       (*c)->late.asked = false;
     play(l, into);
     l.asked = order;
+    if(*c && l.current && l.current->by == *c)
+    {
+      l.current->due = true;
+      take_over(l, into);
+    }
     if(*c && l.current == *c && (*c)->launch.legato)
     {
       l.release = {};
@@ -1368,17 +1431,21 @@ void launcher::enter(lane& l, placed_clip& c, int64_t into, int64_t late) noexce
 {
   l.release = {};
   wait(l, {}, into);
-  const bool again = l.current == &c;
 
   int64_t from = late;
-  if(c.launch.legato && l.current && !again)
+  if(c.launch.legato && l.current && l.current != &c)
   {
     from = pass_position(l);
     if(const auto length = length_of(c.settings);
        length > 0 && length != never && !loop_of(c))
       from %= length;
   }
+  enter_at(l, c, into, from);
+}
 
+void launcher::enter_at(lane& l, placed_clip& c, int64_t into, int64_t from) noexcept
+{
+  const bool again = l.current == &c;
   bool moves = again;
   if(again)
   {
@@ -1555,6 +1622,64 @@ void launcher::restart(lane& l) noexcept
   l.release = release;
 }
 
+void launcher::replace_next(lane& l) noexcept
+{
+  if(auto& next = l.next.clip; next && next->due)
+  {
+    if(l.next.on_trigger && next->ends)
+      clip_ends::give_up(*next->ends->start_sync);
+    if(next->by && next->by->player)
+      next = next->by;
+    else
+      l.next = {};
+  }
+}
+
+void launcher::take_over(lane& l, int64_t into) noexcept
+{
+  l.takes = never;
+  if(!l.current || !l.current->due)
+    return;
+
+  const auto waits = std::exchange(l.next, {});
+  const auto release = l.release;
+  const auto fires = l.fires, release_fires = l.release_fires;
+  const auto c = l.current->by;
+  if(!c || !c->player || (c->ends && !c->ends->enters()))
+  {
+    end(l, into);
+  }
+  else
+  {
+    int64_t from = pass_position(l);
+    const int32_t passes = l.passes;
+    const auto length = length_of(c->settings);
+    const bool own = bool(loop_of(*c));
+    if(length != never)
+    {
+      if(!is_looped(*c))
+        from = std::min(from, length);
+      else if(length > 0 && !own)
+        from %= length;
+    }
+    enter_at(l, *c, into, from);
+    if(is_looped(*c) && passes > 0)
+    {
+      if(l.counted)
+        l.position += passes * l.period;
+      if(l.counted || !own)
+      {
+        l.passes = passes;
+        apply_settings(l);
+      }
+    }
+    l.release = release;
+    l.release_fires = release_fires;
+  }
+  l.next = waits;
+  l.fires = fires;
+}
+
 void launcher::release_notes()
 {
   for(auto& l : m_content->m_lanes)
@@ -1601,7 +1726,10 @@ auto launcher::following(const lane& l) noexcept -> placed_clip*
 {
   const auto& launch = l.current->launch;
   const int64_t n = l.end - l.begin;
-  const int64_t i = l.current - l.begin;
+  const auto at = l.current->by ? l.current->by : l.current;
+  if(at < l.begin || at >= l.end)
+    return nullptr;
+  const int64_t i = at - l.begin;
 
   switch(launch.follow)
   {
@@ -1883,6 +2011,12 @@ void launcher::state(const token_request& tok)
     l.cursor = 0;
     l.ended = 0;
     restart(l);
+    replace_next(l);
+    // Not on the first sample: what plays has some to fade out, as for a launch
+    l.takes = !l.current || !l.current->due ? never
+              : tok.length_sample > 1
+                  ? into_of(int32_t(tok.start_sample + tok.length_sample / 2))
+                  : 0;
     if(l.next.kind == lane_status::nothing)
       l.fires = never;
     else if(l.next.on_trigger)
@@ -1911,20 +2045,28 @@ void launcher::state(const token_request& tok)
     bool ends = false;
     bool triggered = false;
     bool released = false;
+    bool takes = false;
     for(auto& l : lanes)
     {
+      if(l.takes < at)
+      {
+        at = l.takes;
+        next = &l;
+        ends = triggered = released = false;
+        takes = true;
+      }
       if(l.release.kind != lane_status::nothing && l.release_fires < at)
       {
         at = l.release_fires;
         next = &l;
-        ends = triggered = false;
+        ends = triggered = takes = false;
         released = true;
       }
       if(l.fires < at)
       {
         at = l.fires;
         next = &l;
-        ends = triggered = released = false;
+        ends = triggered = released = takes = false;
       }
       if(l.current)
         if(const auto left = end_left(l); left != never && l.cursor + left < at)
@@ -1932,7 +2074,7 @@ void launcher::state(const token_request& tok)
           at = l.cursor + left;
           next = &l;
           ends = triggered = true;
-          released = false;
+          released = takes = false;
         }
       if(!l.current || !has_room(l))
         continue;
@@ -1942,7 +2084,7 @@ void launcher::state(const token_request& tok)
         at = l.cursor + left;
         next = &l;
         ends = true;
-        triggered = released = false;
+        triggered = released = takes = false;
       }
     }
     if(at >= m_length)
@@ -1958,6 +2100,11 @@ void launcher::state(const token_request& tok)
     {
       handle(m_events.front());
       m_events.erase(m_events.begin());
+    }
+    else if(takes)
+    {
+      play(*next, at);
+      take_over(*next, at);
     }
     else if(released)
     {
@@ -2063,15 +2210,17 @@ void launcher::transport_impl(time_value)
 
 void launcher::mute_impl(bool b)
 {
-  for(auto& c : m_content->m_clips)
-    if(c.player)
-      c.player->mute_from_parent(b);
+  for(auto* clips : {&m_content->m_clips, &m_content->m_replaced})
+    for(auto& c : *clips)
+      if(c.player)
+        c.player->mute_from_parent(b);
 }
 
 void launcher::bypass_impl(bool b)
 {
-  for(auto& c : m_content->m_clips)
-    if(c.player)
-      c.player->bypass_from_parent(b);
+  for(auto* clips : {&m_content->m_clips, &m_content->m_replaced})
+    for(auto& c : *clips)
+      if(c.player)
+        c.player->bypass_from_parent(b);
 }
 }

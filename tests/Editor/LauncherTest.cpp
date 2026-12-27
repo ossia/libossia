@@ -359,6 +359,8 @@ struct fixture
       res->keep(l, s);
     for(auto [clip, by] : replaced)
       res->replace(clip, by);
+    for(auto& o : outgoing)
+      res->add_replaced(0, o.first, o.second);
     res->finish();
     return res;
   }
@@ -379,6 +381,17 @@ struct fixture
     return add(0, scene, by, {.length = at(400), .end = clip_end_mode::loop});
   }
   std::vector<std::pair<int32_t, int32_t>> replaced;
+
+  //! The same, but `clip` plays on until launcher::take_over().
+  launcher_clip& put_over(int32_t clip, int32_t by, clip_settings settings, int content = 400)
+  {
+    const auto it = ossia::find_if(clips, [&](auto& c) { return c.second.id == clip; });
+    const auto scene = it->second.scene;
+    outgoing.emplace_back(it->second, by);
+    clips.erase(it);
+    return add(0, scene, by, settings, content);
+  }
+  std::vector<std::pair<launcher_clip, int32_t>> outgoing;
   void start()
   {
     publish();
@@ -1495,6 +1508,189 @@ TEST_CASE("launcher: a clip which plays is replaced", "[launcher]")
     for(auto& h : f.heard())
       CHECK(h.value == 1.);
     CHECK(f.status(0).playing == 1);
+  }
+}
+
+TEST_CASE("launcher: what replaces a clip goes on from where it is", "[launcher]")
+{
+  auto ptr = make();
+  auto& f = *ptr;
+  auto& first = f.add(0, 1, 1, looped(400));
+  f.add_notes(first, {{at(10), at(380), 60, 100}});
+  f.start();
+  f.press(1);
+  f.play_to(256);
+
+  SECTION("the first one plays until then, and nothing is heard twice")
+  {
+    f.put_over(1, 3, looped(400)).launch.rate = 1.;
+    f.publish();
+    f.play_to(320);
+    CHECK(f.heard(256) == hits{{300, 1.}});
+    CHECK(f.status(0).playing == 1);
+    REQUIRE(f.midi_out->events.size() == 1);
+
+    f.launcher->take_over(1);
+    f.play_to(1280);
+    CHECK(f.status(0).playing == 3);
+    hits expected;
+    for(int i = 400; i < 1280; i += 100)
+      expected.push_back({i, 3.});
+    CHECK(f.heard(320) == expected);
+    REQUIRE(f.midi_out->events.size() == 2);
+    CHECK(f.midi_out->events[1].value == -60.);
+    CHECK(f.midi_out->events[1].sample <= 384);
+    CHECK_FALSE(f.launcher->uses(*f.outgoing[0].first.player));
+    CHECK(f.launcher->release(*f.outgoing[0].first.player));
+    f.outgoing.clear();
+    f.publish();
+    f.play(400);
+    CHECK(f.status(0).playing == 3);
+  }
+  SECTION("a shorter loop")
+  {
+    // 256 is 56 in the third pass
+    f.put_over(1, 3, looped(100), 100);
+    f.publish();
+    f.launcher->take_over(1);
+    f.play_to(640);
+    // The first one is faded in, as what starts in a sound is
+    CHECK(f.heard(256).front().sample == 300);
+    CHECK(f.heard(301) == hits{{400, 3.}, {500, 3.}, {600, 3.}});
+  }
+  SECTION("a loop in the content, and an offset")
+  {
+    clip_settings s = looped(400);
+    s.content_start = at(50);
+    f.put_over(1, 3, s);
+    f.publish();
+    f.launcher->take_over(1);
+    f.play_to(384);
+    // 256 of the window is 306 of the content
+    CHECK(f.heard(256) == hits{{350, 3.}});
+  }
+  SECTION("a longer one goes on after the end of the first")
+  {
+    f.put_over(1, 3, looped(800), 800);
+    f.publish();
+    f.launcher->take_over(1);
+    f.play_buffer();
+    CHECK(f.status(0).position == at(320).impl);
+    f.play_to(576);
+    CHECK(f.status(0).position == at(576).impl);
+    CHECK(f.status(0).passes == 0);
+  }
+  SECTION("a shorter one that does not loop is over, and is followed")
+  {
+    auto& c = f.put_over(1, 3, once(100), 100);
+    c.launch.follow = follow_kind::clip;
+    c.launch.follow_clip = 2;
+    f.add(0, 2, 2, looped(400));
+    f.publish();
+    f.launcher->take_over(1);
+    f.play_to(448);
+    // In the middle of the buffer, where the first one stops
+    CHECK(f.heard(256) == hits{{288, 2.}, {388, 2.}});
+    CHECK(f.status(0).playing == 2);
+  }
+  SECTION("a shorter one that does not loop, without anything after it")
+  {
+    f.put_over(1, 3, once(100), 100);
+    f.publish();
+    f.launcher->take_over(1);
+    f.play_to(448);
+    CHECK(f.heard(256).empty());
+    CHECK(f.status(0).playing == -1);
+  }
+  SECTION("what waits goes on waiting")
+  {
+    f.add(0, 2, 2, looped(400)).launch.rate = 1.;
+    f.publish();
+    f.press(2);
+    f.play_buffer(); // 320
+    f.put_over(1, 3, looped(400));
+    f.publish();
+    f.launcher->take_over(1);
+    f.play_to(1280);
+    CHECK(f.heard(320).front() == hit{400, 3.});
+    CHECK(f.heard(990).front() == hit{1000, 2.});
+  }
+  SECTION("a stop that waits")
+  {
+    launcher_request stop;
+    stop.kind = launcher_request::stop_lane;
+    stop.lane = 0;
+    stop.rate = 1.;
+    f.launcher->request(stop);
+    f.play_buffer();
+    f.put_over(1, 3, looped(400));
+    f.publish();
+    f.launcher->take_over(1);
+    f.play_to(1280);
+    CHECK(f.heard(320).back() == hit{900, 3.});
+    CHECK(f.status(0).playing == -1);
+  }
+  SECTION("its own launch that waits")
+  {
+    f.stop_lane(0);
+    f.play_buffer();
+    REQUIRE(f.status(0).playing == -1);
+    f.ask(launcher_request::press, 1, -1, 1.);
+    f.play_buffer();
+    REQUIRE(f.status(0).waiting == 1);
+    f.put_over(1, 3, looped(400));
+    f.publish();
+    f.launcher->take_over(1);
+    f.play_to(1152);
+    CHECK(f.heard(320) == hits{{1000, 3.}, {1100, 3.}});
+  }
+  SECTION("the passes are counted on")
+  {
+    f.play_to(960); // The third pass
+    REQUIRE(f.status(0).passes == 2);
+    auto& c = f.put_over(1, 3, looped(400));
+    c.launch.follow = follow_kind::stop;
+    c.launch.follow_loops = 4;
+    f.publish();
+    f.launcher->take_over(1);
+    f.play_buffer();
+    CHECK(f.status(0).passes == 2);
+    f.play_to(1920);
+    CHECK(f.heard(960).back() == hit{1500, 3.});
+    CHECK(f.status(0).playing == -1);
+  }
+  SECTION("what is asked of the new one is done at once")
+  {
+    f.put_over(1, 3, looped(400));
+    f.publish();
+    f.ask(launcher_request::stop, 3, 10);
+    f.play_to(640);
+    CHECK(f.heard(256).empty());
+    CHECK(f.status(0).playing == -1);
+  }
+  SECTION("it is replaced again before")
+  {
+    f.put_over(1, 3, looped(400));
+    f.publish();
+    f.play_buffer();
+    f.clips.pop_back();
+    f.outgoing[0].second = 4;
+    f.add(0, 1, 4, looped(400));
+    f.publish();
+    f.launcher->take_over(1);
+    f.play_to(576);
+    CHECK(f.heard(320) == hits{{400, 4.}, {500, 4.}});
+  }
+  SECTION("one that does not play stays stopped")
+  {
+    f.stop_lane(0);
+    f.play_buffer();
+    f.put_over(1, 3, looped(400));
+    f.publish();
+    f.launcher->take_over(1);
+    f.play_to(640);
+    CHECK(f.heard(256).empty());
+    CHECK_FALSE(f.launcher->uses(*f.outgoing[0].first.player));
   }
 }
 

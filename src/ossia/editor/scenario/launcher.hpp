@@ -170,6 +170,10 @@ public:
   //! If `clip` is not there anymore while it plays, `by` starts at once in its
   //! place.
   void replace(int32_t clip, int32_t by);
+  //! A clip that is not there anymore, but plays on in its lane until
+  //! launcher::take_over(). Then `by`, of the same lane, goes on from where it is, with
+  //! what waits. It cannot be launched.
+  void add_replaced(int32_t lane, launcher_clip, int32_t by);
   //! To be called once everything was added.
   void finish();
 
@@ -194,8 +198,13 @@ private:
   struct placed_clip : launcher_clip
   {
     late_stop late;
+    //! For one that was replaced: what takes over
+    placed_clip* by{};
+    int32_t by_id{-1};
     int32_t lane{};
     int32_t row{};
+    //! It does in the next tick
+    bool due{};
   };
   struct waiting
   {
@@ -257,6 +266,8 @@ private:
     int64_t cursor{};
     int64_t fires{};
     int64_t release_fires{};
+    //! And where what plays is taken over
+    int64_t takes{};
     //! Since the clip started, whatever its passes
     int64_t played{};
     //! Of a clip which ends on a trigger: where it comes in the tick
@@ -276,12 +287,15 @@ private:
   };
 
   [[nodiscard]] placed_clip* find(int32_t clip) noexcept;
+  [[nodiscard]] placed_clip* find_replaced(int32_t clip) noexcept;
   [[nodiscard]] lane* find_lane(int32_t id) noexcept;
 
   std::vector<lane> m_lanes;
   std::vector<scene> m_scenes;
   //! By lane, then in the order of the scenes
   std::vector<placed_clip> m_clips;
+  //! See add_replaced()
+  std::vector<placed_clip> m_replaced;
   std::vector<std::pair<int32_t, placed_clip*>> m_by_id;
   //! Those which have a trigger, in the order of the clips
   std::vector<placed_clip*> m_triggered;
@@ -383,6 +397,11 @@ public:
   //! The clip is about to be released: it stops, and cannot be launched
   //! anymore. Returns what the content held.
   [[nodiscard]] std::shared_ptr<ossia::clip> release(const ossia::clip&) noexcept;
+
+  //! Audio thread: see launcher_content::add_replaced().
+  void take_over(int32_t replaced) noexcept;
+  //! Audio thread: whether it plays, fades out or is about to start.
+  [[nodiscard]] bool uses(const ossia::clip&) const noexcept;
 
   void set_scenes(std::shared_ptr<scene_clock>& clock) noexcept;
 
@@ -504,6 +523,8 @@ private:
   //! From its beginning if it is the one which plays. `late` is how long ago it
   //! should have started.
   void enter(lane& l, placed_clip& c, int64_t into, int64_t late = 0) noexcept;
+  //! The same, from there in its window
+  void enter_at(lane& l, placed_clip& c, int64_t into, int64_t from) noexcept;
   //! The same, if its condition is true
   bool try_enter(lane& l, placed_clip& c, int64_t into, int64_t late = 0) noexcept;
   //! The same, or it waits for its trigger. False if nothing comes.
@@ -515,6 +536,10 @@ private:
   //! It leaves, and something may start in its place.
   void remove(lane& l) noexcept;
   void restart(lane& l) noexcept;
+  //! If what plays was replaced and it is time
+  void take_over(lane& l, int64_t into) noexcept;
+  //! The same for what waits
+  void replace_next(lane& l) noexcept;
   //! Before one more fades out in the lane
   void make_tail_room(lane& l) noexcept;
   void leave_all() noexcept;
