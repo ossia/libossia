@@ -93,6 +93,14 @@ struct launcher_clip
   int32_t scene{-1};
 };
 
+//! When a clip would have been launched to be where it is, in the time of the launcher
+struct clip_place
+{
+  int64_t since{};
+  //! What plays in the lane: the launch it comes from, whatever was replaced since
+  int64_t launch{};
+};
+
 //! What a lane does, as of the last tick. Dates are in the time of the launcher.
 struct lane_status
 {
@@ -106,7 +114,10 @@ struct lane_status
   //! it, what comes before the loop is not played again.
   int64_t position{};
   int64_t length{};
-  //! Since the launch, whatever was replaced since
+  //! Of what plays or is over
+  int64_t since{};
+  int64_t launch{};
+  //! Since the launch
   int64_t elapsed{};
   //! Until what waits happens; -1 when it cannot be known.
   int64_t wait{-1};
@@ -178,8 +189,12 @@ public:
   //! launcher::take_over(). Then `by`, of the same lane, goes on from where it is, with
   //! what waits. It cannot be launched.
   //!
+  //! `place`: `by` already played there. If that was since the same launch, it is where
+  //! it would be by now.
   //! `back`: `by` is what `clip` replaced before. It also comes back if `clip` is over.
-  void add_replaced(int32_t lane, launcher_clip clip, int32_t by, bool back = false);
+  void add_replaced(
+      int32_t lane, launcher_clip clip, int32_t by,
+      std::optional<clip_place> place = {}, bool back = false);
   //! To be called once everything was added.
   void finish();
 
@@ -206,6 +221,7 @@ private:
     late_stop late;
     //! For one that was replaced: what takes over
     placed_clip* by{};
+    std::optional<clip_place> place;
     int32_t by_id{-1};
     int32_t lane{};
     int32_t row{};
@@ -279,8 +295,9 @@ private:
     int64_t takes{};
     //! Since the clip started, whatever its passes
     int64_t played{};
-    //! When what plays was launched, or what it replaced: in the time of the launcher
+    //! Of what plays or is over: see clip_place
     int64_t since{};
+    int64_t launch{};
     //! Of a clip which ends on a trigger: where it comes in the tick
     int64_t ends{};
     int32_t passes{};

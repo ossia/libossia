@@ -179,7 +179,8 @@ void launcher_content::replace(int32_t clip, int32_t by)
 }
 
 void launcher_content::add_replaced(
-    int32_t lane, launcher_clip c, int32_t by, bool back)
+    int32_t lane, launcher_clip c, int32_t by, std::optional<clip_place> place,
+    bool back)
 {
   const auto l = ossia::find_if(m_lanes, [=](const auto& l) { return l.id == lane; });
   if(l == m_lanes.end())
@@ -188,6 +189,7 @@ void launcher_content::add_replaced(
   static_cast<launcher_clip&>(added) = std::move(c);
   added.lane = int32_t(l - m_lanes.begin());
   added.by_id = by;
+  added.place = place;
   added.back = back;
 }
 
@@ -350,6 +352,7 @@ void launcher::swap_content(std::unique_ptr<launcher_content>& content) noexcept
       l->passes = old.passes;
       l->played = old.played;
       l->since = old.since;
+      l->launch = old.launch;
       l->taken = old.taken;
       l->current = n;
       apply_settings(*l);
@@ -415,6 +418,7 @@ void launcher::swap_content(std::unique_ptr<launcher_content>& content) noexcept
     {
       l->over = n;
       l->since = old.since;
+      l->launch = old.launch;
     }
     old.current = nullptr;
     old.over = nullptr;
@@ -1487,6 +1491,7 @@ void launcher::enter_at(lane& l, placed_clip& c, int64_t into, int64_t from) noe
   l.position = from;
   l.played = from;
   l.since = m_time + into - from;
+  l.launch = l.since;
   l.taken = false;
   l.ends = never;
   if(again && c.ends)
@@ -1685,15 +1690,20 @@ void launcher::take_over(lane& l, int64_t into) noexcept
   else
   {
     const int32_t passes = l.passes;
-    const int64_t since = l.since;
-    const int64_t elapsed = std::max<int64_t>(0, m_time + into - since);
+    const int64_t launch = l.launch;
     const auto length = length_of(c->settings);
     const bool loops = is_looped(*c);
-    int64_t from = l.current ? pass_position(l) : elapsed;
+    const auto now = m_time + into;
+    int64_t from = l.current ? pass_position(l) : now - launch;
+    const auto place
+        = old->place && old->place->launch == launch ? old->place : std::nullopt;
+    if(place)
+      from = now - place->since;
+    from = std::max<int64_t>(0, from);
     if(!loops)
-      from = std::min(old->back ? elapsed : from, length);
+      from = std::min(from, length);
     else if(length != never || loop_of(*c))
-      from = in_pass(*c, elapsed);
+      from = in_pass(*c, from);
 
     if(l.current || loops || from < length)
     {
@@ -1713,7 +1723,8 @@ void launcher::take_over(lane& l, int64_t into) noexcept
     {
       l.over = c;
     }
-    l.since = since;
+    l.since = place ? place->since : now - from;
+    l.launch = launch;
     l.taken = true;
     l.release = release;
     l.release_fires = release_fires;
@@ -1994,7 +2005,11 @@ void launcher::tell(lane& l) noexcept
   if(l.over)
     s.over = l.over->id;
   if(l.current || l.over)
-    s.elapsed = std::max<int64_t>(0, m_time + m_length - l.since);
+  {
+    s.since = l.since;
+    s.launch = l.launch;
+    s.elapsed = std::max<int64_t>(0, m_time + m_length - l.launch);
+  }
   if(l.next.kind != lane_status::nothing)
   {
     s.waits = l.next.kind;

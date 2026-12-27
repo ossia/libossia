@@ -360,7 +360,7 @@ struct fixture
     for(auto [clip, by] : replaced)
       res->replace(clip, by);
     for(auto& o : outgoing)
-      res->add_replaced(0, o.first, o.second, back);
+      res->add_replaced(0, o.first, o.second, place, back);
     res->finish();
     return res;
   }
@@ -394,6 +394,18 @@ struct fixture
   std::vector<std::pair<launcher_clip, int32_t>> outgoing;
   //! What comes is what they replaced
   bool back{};
+  std::optional<clip_place> place;
+  //! Then what is put over comes back with the place that it has now
+  void undone()
+  {
+    outgoing.clear();
+    back = true;
+  }
+  [[nodiscard]] clip_place place_now()
+  {
+    const auto& s = status(0);
+    return {s.since, s.launch};
+  }
   void start()
   {
     publish();
@@ -1582,24 +1594,58 @@ TEST_CASE("launcher: what replaces a clip goes on from where it is", "[launcher]
     CHECK(f.status(0).position == at(576).impl);
     CHECK(f.status(0).passes == 0);
   }
-  SECTION("a longer one is where it would be if it had been launched")
+  SECTION("dropped in the second turn, and undone")
   {
-    f.play_to(576);
-    f.put_over(1, 3, looped(1000), 1000);
+    // Where it is in the first one, then as if that had never left
+    const auto [length, position] = GENERATE(
+        std::pair{800, 240}, std::pair{200, 40}, std::pair{300, 240});
+    CAPTURE(length);
+    f.play_to(576); // 176 in the second pass
+    const auto first_place = f.place_now();
+    f.put_over(1, 3, looped(length), length);
     f.publish();
     f.launcher->take_over(1);
     f.play_buffer();
-    CHECK(f.status(0).position == at(640).impl);
-    CHECK(f.status(0).elapsed == at(640).impl);
+    CHECK(f.status(0).position == at(position).impl);
+    f.play_to(1024);
+    CHECK(f.status(0).position == at((position + 384) % length).impl);
+    const auto other_place = f.place_now();
+
+    f.undone();
+    f.place = first_place;
+    f.put_over(3, 4, looped(400));
+    f.publish();
+    f.launcher->take_over(3);
+    f.play_buffer();
+    CHECK(f.status(0).position == at(1088 % 400).impl);
+    CHECK(f.place_now().since == first_place.since);
+
+    // Redone
+    f.undone();
+    f.place = other_place;
+    f.put_over(4, 5, looped(length), length);
+    f.publish();
+    f.launcher->take_over(4);
+    f.play_buffer();
+    CHECK(f.status(0).position == at((position + 512) % length).impl);
+  }
+  SECTION("a place from another launch is not one")
+  {
+    f.place = clip_place{at(-100).impl, at(-100).impl};
+    f.put_over(1, 3, looped(400));
+    f.publish();
+    f.launcher->take_over(1);
+    f.play_buffer();
+    CHECK(f.status(0).position == at(320).impl);
   }
   SECTION("what was replaced by a shorter loop comes back at its own place")
   {
+    f.place = f.place_now();
     f.put_over(1, 3, looped(100), 100);
     f.publish();
     f.launcher->take_over(1);
     f.play_to(576);
-    f.outgoing.clear();
-    f.back = true;
+    f.undone();
     f.put_over(3, 4, looped(400));
     f.publish();
     f.launcher->take_over(3);
@@ -1609,12 +1655,12 @@ TEST_CASE("launcher: what replaces a clip goes on from where it is", "[launcher]
   }
   SECTION("one that does not loop comes back at its own place")
   {
+    f.place = f.place_now();
     f.put_over(1, 3, looped(100), 100);
     f.publish();
     f.launcher->take_over(1);
     f.play_to(576);
-    f.outgoing.clear();
-    f.back = true;
+    f.undone();
     f.put_over(3, 4, once(1000), 1000);
     f.publish();
     f.launcher->take_over(3);
@@ -1623,6 +1669,7 @@ TEST_CASE("launcher: what replaces a clip goes on from where it is", "[launcher]
   }
   SECTION("what was replaced by one that is over")
   {
+    f.place = f.place_now();
     f.put_over(1, 3, once(100), 100);
     f.publish();
     f.launcher->take_over(1);
