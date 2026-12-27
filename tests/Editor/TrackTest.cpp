@@ -795,6 +795,39 @@ TEST_CASE("track: at another speed, and backwards", "[track]")
   }
 }
 
+TEST_CASE("track: a loop is where it should be after passes under a sample", "[track][speed]")
+{
+  auto ptr = std::make_unique<fixture>();
+  auto& f = *ptr;
+  const auto begin = GENERATE(0, 30);
+  auto& c = f.add(
+      0,
+      {.length = at(1e6),
+       .loop_start = at(begin),
+       .loop_length = at(130),
+       .end = clip_end_mode::loop},
+      400);
+  auto p = std::make_shared<probe>();
+  c.content()->add_time_process(p);
+  f.publish();
+  f.root->start();
+  const auto place = [&](int64_t date) {
+    return at(date < begin + 130 ? date : begin + (date - begin) % 130);
+  };
+  const auto next = [&] {
+    p->tokens.clear();
+    f.play(64);
+    REQUIRE(!p->tokens.empty());
+    return p->tokens.front().prev_date;
+  };
+  f.play(64, 1000.);
+  CHECK(next() == place(64000));
+  f.play(64, -500.);
+  CHECK(next() == place(32064));
+  f.play(64, -501.);
+  CHECK(next() == place(64));
+}
+
 TEST_CASE("track: turning back outside of the content", "[track]")
 {
   auto ptr = std::make_unique<fixture>();

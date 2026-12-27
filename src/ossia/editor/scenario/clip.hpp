@@ -356,6 +356,9 @@ private:
   //! Has the sounds loop by themselves if they can, once in the loop and as long
   //! as it `stays` there.
   [[nodiscard]] bool repeat_sounds(const clip_loop& r, bool stays) noexcept;
+  //! Goes on in another pass, `past` further than the end of this one, or its start
+  //! going backwards. False without room for it: `left` of the tick is then skipped.
+  bool loop_past(int64_t past, const token_request& parent, int64_t into, int64_t left);
   void loop_content(int64_t position, const token_request& parent, int64_t into);
   void hold_content(const token_request& parent, time_value into, int64_t date);
   void play_forward(

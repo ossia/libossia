@@ -369,6 +369,38 @@ void clip::loop_content(int64_t position, const token_request& parent, int64_t i
   m_position = position;
 }
 
+bool clip::loop_past(
+    int64_t past, const token_request& parent, int64_t into, int64_t left)
+{
+  const auto [begin, end] = played_range();
+  const bool room = has_room(*m_content->node);
+  if(!room)
+    past += int64_t(double(left) * std::abs(m_content->local_time_factor(parent)));
+
+  const int64_t length = end - begin;
+  int64_t position{};
+  if(parent.backward())
+  {
+    // What is before the loop comes once
+    const int64_t passes
+        = begin > 0 ? std::min(past / length, m_pass - 1) : past / length;
+    position = end + passes * length - past;
+    m_pass -= 1 + passes;
+  }
+  else
+  {
+    position = begin + past % length;
+    m_pass += 1 + past / length;
+  }
+
+  if(room && position >= 0)
+    loop_content(position, parent, into);
+  else
+    end_content();
+  m_position = position;
+  return room;
+}
+
 void clip::hold_content(const token_request& parent, time_value into, int64_t date)
 {
   static_cast<nodes::interval&>(*m_content->node).play_envelope(date, date);
@@ -434,22 +466,15 @@ void clip::play_forward(
       break;
     if(m_position >= end && !repeats)
     {
-      const auto ahead = int64_t(
-          double(total - played) * std::abs(m_content->local_time_factor(parent)));
       if(m_settings.end == clip_end_mode::loop)
       {
-        if(!has_room(itv))
-        {
-          m_position = begin + ahead % (end - begin);
-          m_pass += 1 + ahead / (end - begin);
-          end_content();
+        if(!loop_past(0, parent, into.impl + played, total - played))
           break;
-        }
-        loop_content(begin, parent, into.impl + played);
-        m_pass++;
       }
       else
       {
+        const auto ahead = int64_t(
+            double(total - played) * std::abs(m_content->local_time_factor(parent)));
         if(total > 0)
         {
           finish_content(parent, into.impl + played);
@@ -484,10 +509,15 @@ void clip::play_forward(
     const int64_t content_left = end - m_position;
     const bool ends = !repeats && factor > 0. && left > 0
                       && m_content->advance_for(time_value{left}, parent) >= content_left;
+    // A pass that lasts longer than it should leaves the next ones less
+    int64_t late = 0;
     if(ends)
-      step = std::clamp<int64_t>(
-          std::max(int64_t(std::ceil(double(content_left) / factor)), least(factor)), 1,
-          left);
+    {
+      const auto needed = int64_t(std::ceil(double(content_left) / factor));
+      step = std::clamp<int64_t>(std::max(needed, least(factor)), 1, left);
+      if(step > needed)
+        late = int64_t(double(step - needed) * factor);
+    }
 
     const time_value offset = parent.offset + into + time_value{played};
     const int32_t s0 = sample_at(parent, into.impl + played);
@@ -501,6 +531,9 @@ void clip::play_forward(
           time_value{step}, offset, parent, s0, samples_between(s0, s1));
     m_position = m_content->get_date().impl;
     played += step;
+    if(late > 0 && m_settings.end == clip_end_mode::loop
+       && !loop_past(late, parent, into.impl + played, total - played))
+      break;
   } while(played < total);
 
   if(from < m_settings.length && std::exchange(m_end_sent, false) && m_ends)
@@ -528,6 +561,10 @@ void clip::play_backward(
   const int64_t total = (from - to).impl;
   int64_t played = 0;
   auto& itv = *static_cast<nodes::interval*>(m_content->node.get());
+  const auto loops_back = [this] {
+    return m_settings.end == clip_end_mode::loop
+           && (m_pass > 0 || played_range().begin <= 0);
+  };
   m_finished = false;
   const auto loop = played_range();
   const auto [begin, end] = loop;
@@ -557,23 +594,15 @@ void clip::play_backward(
     const int64_t first = m_pass > 0 ? begin : 0;
     if(m_position <= first && !repeats)
     {
-      const auto ahead = int64_t(
-          double(total - played) * std::abs(m_content->local_time_factor(parent)));
-      if(m_settings.end != clip_end_mode::loop || (m_pass <= 0 && begin > 0))
+      if(!loops_back())
       {
         end_content();
-        m_position -= ahead;
+        m_position -= int64_t(
+            double(total - played) * std::abs(m_content->local_time_factor(parent)));
         break;
       }
-      if(!has_room(itv))
-      {
-        m_position = end - ahead % (end - begin);
-        m_pass -= 1 + ahead / (end - begin);
-        end_content();
+      if(!loop_past(0, parent, into.impl + played, total - played))
         break;
-      }
-      loop_content(end, parent, into.impl + played);
-      m_pass--;
       continue;
     }
 
@@ -596,12 +625,15 @@ void clip::play_backward(
     if(m_ended)
       place(m_position, entry::transport, parent);
 
+    int64_t late = 0;
     int64_t back = m_content->take_backward_step(time_value{left}, parent);
     if(!repeats && back >= m_position - first)
     {
       back = m_position - first;
-      step = std::clamp<int64_t>(
-          std::max(int64_t(std::ceil(double(back) / factor)), least(factor)), 1, left);
+      const auto needed = int64_t(std::ceil(double(back) / factor));
+      step = std::clamp<int64_t>(std::max(needed, least(factor)), 1, left);
+      if(step > needed)
+        late = int64_t(double(step - needed) * factor);
     }
 
     const int32_t s0 = sample_at(parent, into.impl + played);
@@ -612,6 +644,9 @@ void clip::play_backward(
         samples_between(s0, s1));
     m_position = m_content->get_date().impl;
     played += step;
+    if(late > 0 && loops_back()
+       && !loop_past(late, parent, into.impl + played, total - played))
+      break;
   }
 }
 
