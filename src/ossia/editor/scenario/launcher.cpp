@@ -1475,10 +1475,13 @@ void launcher::make_tail_room(lane& l) noexcept
             / double(std::max<int64_t>((s.fade_out + s.fade_out_left).impl, 1)),
         0., 1.);
   };
-  const auto quieter = [&](const tail& a, const tail& b) {
-    return left(a) * std::abs(a.clip->player->settings().gain)
-           < left(b) * std::abs(b.clip->player->settings().gain);
+  const auto level = [&](const tail& t) {
+    const auto& player = *t.clip->player;
+    const auto& content = static_cast<const nodes::interval&>(*player.content()->node);
+    return left(t) * std::abs(player.settings().gain * content.audio_out.gain);
   };
+  const auto quieter
+      = [&](const tail& a, const tail& b) { return level(a) < level(b); };
 
   const auto is_long = [](const tail& t) { return t.end - t.position > short_fade; };
   if(std::size_t(ossia::count_if(l.tails, is_long)) >= long_tails)

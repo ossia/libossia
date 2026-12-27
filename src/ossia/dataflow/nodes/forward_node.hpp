@@ -959,7 +959,10 @@ private:
       if(m_envelope->run_index != std::ssize(requested_tokens) || spans.empty())
         return;
       const auto& last = spans.back();
-      shown *= last.shape.ended ? 0. : last.shape.at(double(last.to));
+      // One level for the sound and the picture. A message for the gain is applied
+      // after this node runs: the picture gets it in the next buffer.
+      shown *= last.shape.ended ? 0.
+                                : last.shape.at(double(last.to)) * audio_out.gain;
     }
     else if(m_draws = faded < 1.; !m_draws)
     {
