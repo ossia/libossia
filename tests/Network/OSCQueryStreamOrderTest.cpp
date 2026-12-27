@@ -692,7 +692,7 @@ TEST_CASE("test_oscquery_stream_pushes_allocate_nothing", "[oscquery]")
   for(int i = 1; i <= 100; i++)
     d.f->push_value(float(i));
   counting_allocations = false;
-  if(count_allocations)
+  if(asio || count_allocations)
     CHECK(allocations == 0);
 
   c.send_frame(0xA, ping);
@@ -703,7 +703,7 @@ TEST_CASE("test_oscquery_stream_pushes_allocate_nothing", "[oscquery]")
   for(int i = 101; i <= 200; i++)
     d.f->push_value(float(i));
   counting_allocations = false;
-  if(count_allocations)
+  if(asio || count_allocations)
     CHECK(allocations == 0);
   CHECK(sink.wait_for(200, 3000ms));
 }
