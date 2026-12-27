@@ -643,14 +643,16 @@ TEST_CASE("launcher: down, up, down in a buffer", "[launcher]")
 
 TEST_CASE("launcher: what is asked before the start is for the start", "[launcher]")
 {
-  // The scene 1 starts with the interval, as whatever its clips wait for otherwise
+  // The scene 1 is at the start of the interval, whatever its clips wait for otherwise
   const double r = GENERATE(0., 1.);
   auto ptr = make();
   auto& f = *ptr;
   f.add(0, 1, 1, looped(400)).launch.rate = r;
   f.add(0, 2, 2, looped(400)).launch.rate = r;
   f.add(1, 1, 3, looped(400)).launch.rate = r;
-  f.clock->set_first(1);
+  std::vector<scene_marker> markers;
+  markers.emplace_back(0_tv, 1);
+  f.clock->swap_markers(markers);
   f.publish();
 
   // The two lanes together

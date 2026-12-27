@@ -203,22 +203,6 @@ void scene_clock::apply_markers(const token_request& tok, span sp) noexcept
   });
 }
 
-void scene_clock::apply_first(const token_request& tok, span sp) noexcept
-{
-  const bool opening = std::exchange(m_opening, false);
-  if(!opening || find(m_first) < 0 || m_current >= 0 || m_at_end >= 0
-     || !m_requests.empty())
-    return;
-  const auto marker
-      = std::ranges::lower_bound(m_markers, tok.prev_date, {}, &scene_marker::date);
-  if(!m_held && marker != m_markers.end() && marker->date == tok.prev_date)
-    return;
-  const request_order order{
-      .date = m_state ? m_buffer + (sp.carried ? sp.start : 0) : 0};
-  m_applied = std::max(m_applied, order);
-  change(m_first, sp.start, scene_source::none, order, 0, tok, sp);
-}
-
 void scene_clock::apply_requests(
     int32_t until, const token_request& tok, span sp) noexcept
 {
@@ -637,7 +621,6 @@ void scene_clock::advance(const token_request& tok) noexcept
   if(m_pending)
     m_waits.push_back(
         {.order = m_pending->order, .scene = m_pending->scene, .from = sp.start});
-  apply_first(tok, sp);
   if(!m_markers.empty())
     apply_markers(tok, sp);
   apply_requests(end, tok, sp);
@@ -922,7 +905,6 @@ void scene_clock::flush_deferred(const time_process& process) noexcept
 
 void scene_clock::start() noexcept
 {
-  m_opening = true;
   for(const auto& e : m_scenes)
     if(e.trigger)
       e.trigger->skip();
@@ -951,7 +933,6 @@ void scene_clock::stop() noexcept
   m_waits.clear();
   m_changes.clear();
   m_ticked_until = 0;
-  m_opening = false;
   m_at_end = -1;
   if(m_current >= 0)
     m_seq++;
@@ -966,9 +947,7 @@ void scene_clock::stop() noexcept
 void scene_clock::seek() noexcept
 {
   const auto scene = seek_scope::is_known() ? m_sought.scene : -1;
-  const bool opening = m_opening;
   stop();
-  m_opening = opening;
   m_sought.scene = scene;
 }
 

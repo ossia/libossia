@@ -1737,51 +1737,6 @@ TEST_CASE("A move that is a little late is made at once", "[scene_clock][markers
   }
 }
 
-TEST_CASE("The first scene starts with its interval", "[scene_clock][first]")
-{
-  markers_fixture f;
-  constexpr auto by_none = scene_source::none;
-  f.clock->set_first(2);
-  SECTION("each time, and once")
-  {
-    f.root->start();
-    f.run(3);
-    CHECK(f.seen == changes{{0, 0, 2, by_none}});
-    f.root->stop();
-    f.root->start();
-    f.run(1);
-    CHECK(f.seen.size() == 2);
-  }
-  SECTION("in the middle")
-  {
-    f.root->start();
-    f.root->offset(5000_tv);
-    f.run(1);
-    CHECK(f.seen == changes{{0, 0, 2, by_none}});
-  }
-  SECTION("a marker there wins")
-  {
-    f.mark({{0, 1}});
-    f.root->start();
-    f.run(1);
-    CHECK(f.seen == changes{{0, 0, 1, by_marker}});
-  }
-  SECTION("not a later one")
-  {
-    f.mark({{2560, 1}});
-    f.root->start();
-    f.run(3);
-    CHECK(f.seen == changes{{0, 0, 2, by_none}, {2, 0, 1, by_marker}});
-  }
-  SECTION("what is asked wins")
-  {
-    f.root->start();
-    f.clock->request({.scene = 3, .source = scene_source::gui});
-    f.run(1);
-    CHECK(f.seen == changes{{0, 0, 3, scene_source::gui}});
-  }
-}
-
 TEST_CASE("A marker that rounds to the end of its buffer opens the next one",
           "[scene_clock][markers]")
 {
@@ -2099,12 +2054,6 @@ TEST_CASE("Markers start nothing while they are held", "[scene_clock][markers][h
     f.root->start();
     f.run(3);
     CHECK(f.seen.empty());
-    // What is on play starts, as if there was no marker
-    f.clock->set_first(2);
-    f.root->stop();
-    f.root->start();
-    f.run(1);
-    CHECK(f.clock->current() == 2);
     f.root->stop();
     f.clock->follow_markers(true);
     f.root->start();

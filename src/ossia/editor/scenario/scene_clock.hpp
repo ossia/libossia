@@ -259,9 +259,6 @@ public:
   //! By date, each date once. They start on their sample, before anything asked
   //! there. The argument gets the previous ones, to be freed elsewhere.
   void swap_markers(std::vector<scene_marker>& markers) noexcept;
-  //! The scene that starts with the interval, unless a marker or a request gives one
-  //! there. -1: none
-  void set_first(int32_t scene) noexcept { m_first = scene; }
   [[nodiscard]] bool has_markers() const noexcept { return !m_markers.empty(); }
 
   //! The latest request wins: without room for it the oldest goes. Returns
@@ -424,7 +421,6 @@ private:
   //! The requests before `until`, or that a seek made there
   void apply_requests(int32_t until, const token_request&, span) noexcept;
   void apply_markers(const token_request&, span) noexcept;
-  void apply_first(const token_request&, span) noexcept;
   void apply_marker(int32_t scene, int32_t at, const token_request&, span) noexcept;
   void back(const queued_request&, const token_request&, span) noexcept;
   //! f(scene, date) for what the markers start in this tick
@@ -485,10 +481,7 @@ private:
   int32_t m_ticked_until{};
   //! Of the marker reached at the very end of the last tick: it opens the next one
   int32_t m_at_end{-1};
-  int32_t m_first{-1};
   uint32_t m_refused{};
-  //! The interval has started, and nothing of it was played
-  bool m_opening{};
 
   scene_snapshot m_published;
   ossia::triple_buffer<scene_snapshot> m_snapshot;
