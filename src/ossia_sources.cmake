@@ -236,6 +236,7 @@ set(API_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/sockets/var_size_prefix_framing.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/sockets/websocket.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/sockets/websocket_client.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/sockets/socketio_client.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/sockets/websocket_client_beast.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/sockets/websocket_client_interface.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/sockets/websocket_common.hpp"
@@ -542,6 +543,7 @@ set(OSSIA_OSCQUERY_HEADERS
     )
 
 set(OSSIA_WEBSOCKET_SRCS
+    "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/sockets/socketio_client.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/sockets/websocket_client_beast.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/sockets/websocket_client_interface.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ossia/network/sockets/websocket_factory.cpp"
