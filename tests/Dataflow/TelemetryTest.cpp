@@ -324,6 +324,32 @@ TEST_CASE("Time not read yet is folded into the next frame", "[telemetry][bench]
   CHECK(a.latest().window_frames == 2 * frames);
 }
 
+TEST_CASE("A playhead that leaves late does not take the next one with it", "[telemetry][playhead]")
+{
+  arena a{0, 0, 1};
+  a.set_publish_interval(frames);
+  auto first = std::make_shared<playhead_tap>(), second = std::make_shared<playhead_tap>();
+  auto* t = second.get();
+  a.attach_playhead(0, 1, first);
+  a.attach_playhead(0, 2, second);
+  std::shared_ptr<playhead_tap> none;
+  a.detach_playhead(0, 1, none);
+  CHECK(!none);
+
+  t->running = true;
+  t->date = 100;
+  a.tick(frames, 48000);
+  REQUIRE(a.consume());
+  CHECK(a.latest().playheads[0].generation == 2);
+  CHECK(a.latest().playheads[0].date == 100);
+
+  a.detach_playhead(0, 2, none);
+  CHECK(none.get() == t);
+  a.tick(frames, 48000);
+  REQUIRE(a.consume());
+  CHECK(!a.latest().playheads[0].running);
+}
+
 TEST_CASE("A playhead publishes its latest position", "[telemetry][playhead]")
 {
   arena a{0, 0, 2};
