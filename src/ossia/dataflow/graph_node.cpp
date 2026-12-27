@@ -1,5 +1,6 @@
 // This is an open source non-commercial project. Dear PVS-Studio, please check
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
+#include <ossia/dataflow/bypass.hpp>
 #include <ossia/detail/math.hpp>
 #include <ossia/dataflow/dataflow.hpp>
 #include <ossia/dataflow/execution_state.hpp>
@@ -559,6 +560,74 @@ void graph_node::begin_request(
 }
 
 void graph_node::all_notes_off() noexcept { }
+
+const ossia::inlet* graph_node::forwarded_inlet(const ossia::outlet&) const noexcept
+{
+  return nullptr;
+}
+
+void graph_node::set_bypass(bool b, bypass_route route) noexcept
+{
+  auto* const buffers = m_bypass_buffers.get();
+  const bool passes = b && route.valid() && buffers;
+  // Without a route, what was passing until now is still to fade out.
+  const bool same_route = !route.valid() || !buffers || route == buffers->route;
+  if(b == m_bypass.bypassed && passes == m_bypass.passes && same_route)
+    return;
+
+  m_bypass.bypassed = b;
+  m_bypass.passes = passes;
+  if(route.valid() && buffers)
+    buffers->route = route;
+  m_bypass.switched = true;
+  m_bypass.engaged = true;
+  if(m_muted)
+    m_bypass.snap = true;
+}
+
+void graph_node::set_bypass_buffers(std::unique_ptr<bypass_buffers>& b) noexcept
+{
+  if(b && m_bypass_buffers)
+  {
+    b->route = m_bypass_buffers->route;
+    b->dry = m_bypass_buffers->dry;
+  }
+  std::swap(m_bypass_buffers, b);
+  if(!m_bypass_buffers)
+    m_bypass.passes = false;
+}
+
+bypass_route graph_node::passing_route() const noexcept
+{
+  return m_bypass.passes && m_bypass_buffers ? m_bypass_buffers->route : bypass_route{};
+}
+
+const ossia::inlet* graph_node::passed_inlet(const ossia::outlet& out) const noexcept
+{
+  if(!m_bypass.bypassed)
+    return forwarded_inlet(out);
+  if(!m_bypass.passes || !m_bypass_buffers)
+    return nullptr;
+
+  const auto along = [&](bypass_route r) -> const ossia::inlet* {
+    const bool leads = ossia::valid_index(r.outlet, m_outlets)
+                       && ossia::valid_index(r.inlet, m_inlets)
+                       && m_outlets[r.outlet] == &out
+                       && m_inlets[r.inlet]->which() == out.which();
+    return leads ? m_inlets[r.inlet] : nullptr;
+  };
+  if(auto in = along(m_bypass_buffers->route))
+    return in;
+  for(const auto& r : m_bypass_buffers->more)
+    if(auto in = along(r))
+      return in;
+  return nullptr;
+}
+
+void graph_node::run_pass_through(
+    const token_request&, bypass_route, exec_state_facade) noexcept
+{
+}
 
 void release_held_notes(const graph_interface& g, execution_state& e)
 {

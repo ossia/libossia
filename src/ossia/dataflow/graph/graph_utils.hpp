@@ -1,5 +1,6 @@
 #pragma once
 #include <ossia/dataflow/bench_state.hpp>
+#include <ossia/dataflow/bypass.hpp>
 #include <ossia/dataflow/data_copy.hpp>
 #include <ossia/dataflow/dataflow.hpp>
 #include <ossia/dataflow/execution_state.hpp>
@@ -669,6 +670,14 @@ struct OSSIA_EXPORT graph_util
        && !any_of_outlet(*node, test_disable_outlet))
       return false;
 
+    // Only the pair a bypassed node uses matters to it.
+    if(node->bypassed())
+    {
+      return ossia::any_of(node->root_outputs(), [&](const ossia::outlet* out) {
+        const auto in = node->passed_inlet(*out);
+        return in && (test_disable_inlet(*in) || test_disable_outlet(*out));
+      });
+    }
     return true;
   }
 
@@ -756,6 +765,14 @@ struct OSSIA_EXPORT graph_util
     check_inputs(first_node, e);
 #endif
 
+    if(first_node.bypass_state().engaged)
+    {
+      [[unlikely]];
+      const bool ran = run_bypassed(first_node, e);
+      first_node.set_executed(true);
+      teardown_bypassed(first_node, e, ran);
+      return;
+    }
     run_tokens(first_node, e);
 
     first_node.set_executed(true);
@@ -773,11 +790,19 @@ struct OSSIA_EXPORT graph_util
 #endif
 
     log_inputs(first_node, logger);
-    run_tokens(first_node, e);
+    const bool engaged = first_node.bypass_state().engaged;
+    bool ran = true;
+    if(engaged)
+      ran = run_bypassed(first_node, e);
+    else
+      run_tokens(first_node, e);
     log_outputs(first_node, logger);
 
     first_node.set_executed(true);
-    teardown_node(first_node, e);
+    if(engaged)
+      teardown_bypassed(first_node, e, ran);
+    else
+      teardown_node(first_node, e);
   }
 
   // These methods are only accessed by ossia::graph
