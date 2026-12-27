@@ -313,6 +313,20 @@ scene_clock::grid_at(const token_request& tok, double rate, double position) noe
   return {std::fmod(since, unit), unit};
 }
 
+static bool
+tolerated(const token_request& tok, double quarters, double tolerance) noexcept
+{
+  return tolerance > 0. && quarters * 60. / tok.tempo <= tolerance;
+}
+
+std::optional<double> scene_clock::late(
+    const token_request& tok, double rate, double tolerance, double position) noexcept
+{
+  const auto [since, unit] = grid_at(tok, rate, position);
+  return unit > 0. && tolerated(tok, since, tolerance) ? std::optional{since}
+                                                       : std::nullopt;
+}
+
 std::optional<double> scene_clock::late(
     int32_t at, double rate, double tolerance, int64_t age, const token_request& tok,
     span sp) noexcept
@@ -335,9 +349,7 @@ std::optional<double> scene_clock::late(
     if(late <= per_sample)
       return 0.;
   }
-  if(tolerance <= 0. || late * 60. / tok.tempo > tolerance)
-    return std::nullopt;
-  return late;
+  return tolerated(tok, late, tolerance) ? std::optional{late} : std::nullopt;
 }
 
 void scene_clock::change(
@@ -487,7 +499,7 @@ void scene_clock::apply(
   if(r.from_node)
     age = m_buffer - q.buffer + (sp.carried && m_state ? at - q.made : 0);
   const auto by = rate <= 0.
-                      ? std::optional{0.}
+                      ? std::optional{q.late}
                       : late(at, rate, target.late_tolerance, age, tok, sp);
   end_wait(at);
   if(by)
@@ -599,7 +611,8 @@ void scene_clock::advance(const token_request& tok) noexcept
             .request = {.scene = scene, .sample = -1, .source = scene_source::gui},
             .buffer = m_buffer,
             .order = {.date = m_state ? m_buffer : 0},
-            .sought = false});
+            .sought = false,
+            .late = m_moved_late});
   take_triggers();
 
   const int32_t end = sp.start + sp.length;
@@ -930,6 +943,9 @@ void scene_clock::stop() noexcept
       m_moved_buffer = buffer();
     }
   }
+  const double late = std::exchange(m_moved_late, 0.);
+  if(m_moved >= 0)
+    m_moved_late = late;
   m_requests.clear();
   m_sought.scene = -1;
   m_pending.reset();

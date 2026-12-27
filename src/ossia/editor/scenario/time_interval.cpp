@@ -336,6 +336,27 @@ void time_interval::request_transport(time_value date, double rate) noexcept
   m_asked = {.date = date, .rate = rate, .pending = true};
 }
 
+bool time_interval::transport_late(time_value date, double rate, double tolerance)
+{
+  if(!m_running || m_date <= 0_tv || !(rate > 0.) || !(tolerance > 0.)
+     || !(m_current_tempo > 0.))
+    return false;
+  ossia::token_request tok{m_date, m_date, m_nominal, 0_tv, m_globalSpeed,
+                           m_current_signature, m_current_tempo};
+  tok.musical_start_last_signature = m_musical_start_last_signature;
+  tok.musical_start_last_bar = m_musical_end_last_bar;
+  tok.musical_start_position = m_musical_end_position;
+  tok.musical_end_last_bar = m_musical_end_last_bar;
+  tok.musical_end_position = m_musical_end_position;
+  const auto late = scene_clock::late(tok, rate, tolerance, m_musical_end_position);
+  if(!late)
+    return false;
+  if(m_scenes)
+    m_scenes->move_late(*late);
+  transport(date + time_value{std::llround(*late * m_quarter_duration)});
+  return true;
+}
+
 void time_interval::tick_current(
     ossia::time_value offset, const ossia::token_request& parent_request)
 {

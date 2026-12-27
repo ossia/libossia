@@ -1696,6 +1696,47 @@ TEST_CASE("The scene of a marker that is moved to is told as waiting", "[scene_c
   }
 }
 
+TEST_CASE("A move that is a little late is made at once", "[scene_clock][markers][transport]")
+{
+  // A bar has 4000 flicks, a buffer 1280
+  markers_fixture f;
+  f.mark({{0, 1}, {20000, 2}});
+  f.root->start();
+  f.run(4);
+  REQUIRE(f.root->get_date() == 5120_tv);
+  const bool held = GENERATE(false, true);
+  CAPTURE(held);
+  f.clock->follow_markers(!held);
+  const auto move = [&](double tolerance) {
+    f.clock->request(
+        {.rate = 1., .scene = 2, .kind = scene_request::move, .source = by_hand});
+    if(!f.root->transport_late(20000_tv, 1., tolerance))
+      f.root->request_transport(20000_tv, 1.);
+  };
+  SECTION("out of the tolerance it waits")
+  {
+    move(0.01);
+    f.run(1);
+    CHECK(f.root->get_date() == 6400_tv);
+    CHECK(f.clock->pending() == 2);
+    CHECK(f.clock->current() == 1);
+  }
+  SECTION("within it, it is where it would have been")
+  {
+    move(10.);
+    CHECK(f.root->get_date() == 21120_tv);
+    f.run(1);
+    CHECK(f.root->get_date() == 22400_tv);
+    CHECK(f.clock->pending() == -1);
+    CHECK(f.clock->current() == 2);
+    if(held)
+    {
+      REQUIRE(f.clock->changes().size() == 1);
+      CHECK(std::abs(f.clock->changes()[0].late - 1.12) < 1e-9);
+    }
+  }
+}
+
 TEST_CASE("The first scene starts with its interval", "[scene_clock][first]")
 {
   markers_fixture f;

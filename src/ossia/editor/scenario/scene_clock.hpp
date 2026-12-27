@@ -332,6 +332,11 @@ public:
   //! if there is no grid there.
   [[nodiscard]] static std::pair<double, double>
   grid_at(const token_request&, double rate, double position) noexcept;
+  //! In quarter notes, how late a launch there is, if within `tolerance` seconds
+  static std::optional<double> late(
+      const token_request&, double rate, double tolerance, double position) noexcept;
+  //! The move that comes is this late, in quarter notes: see scene_request::move
+  void move_late(double quarters) noexcept { m_moved_late = quarters; }
 
   [[nodiscard]] const scene_changes& changes() const noexcept { return m_changes; }
   [[nodiscard]] uint32_t refused() const noexcept { return m_refused; }
@@ -400,6 +405,8 @@ private:
     bool kept{};
     //! Of a seek: what the state of the scene holds has been sent
     bool sought{};
+    //! What is launched at once is this late, in quarter notes
+    double late{};
   };
   struct deferred
   {
@@ -455,6 +462,7 @@ private:
   //! What a move starts, when no marker does, in this buffer
   int32_t m_moved{-1};
   int64_t m_moved_buffer{};
+  double m_moved_late{};
   int32_t m_current{-1};
   scene_source m_current_source{scene_source::none};
   bool m_held{};

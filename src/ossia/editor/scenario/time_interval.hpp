@@ -218,6 +218,10 @@ public:
   //! other move or a stop comes instead.
   void request_transport(ossia::time_value date, double rate) noexcept;
   void cancel_transport() noexcept { m_asked = {}; }
+  //! Between two ticks: if the last point of the grid is less than `tolerance`
+  //! seconds ago, moves the interval at once to where it would be had it been moved
+  //! there. As scene_clock::entry::late_tolerance.
+  bool transport_late(ossia::time_value date, double rate, double tolerance);
   [[nodiscard]] bool transport_pending() const noexcept { return m_asked.pending; }
 
   //! The tempo the processes are told about when the interval is moved to
