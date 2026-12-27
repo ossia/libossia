@@ -880,6 +880,31 @@ TEST_CASE("speeds: sound files and notes", "[speed][sound]")
   CHECK(levels_of(std::span{w.out->samples}.last(64)).max == 0.);
 }
 
+TEST_CASE("speeds: a tick plays a bounded number of passes of a loop", "[speed][loop]")
+{
+  const int64_t length = GENERATE(700, 1000000);
+  const int64_t from = 12345;
+  const int64_t to = GENERATE(as<int64_t>{}, 1000000000, 99999999, -999999999);
+  token_request tk{time_value{from}, time_value{to}, 0_tv, 0_tv, 1., {}, 120.};
+  tk.start_sample = 3;
+  tk.length_sample = 512;
+  int passes = 0;
+  std::optional<token_request> last;
+  tk.loop(
+      0_tv, time_value{length},
+      [&](const token_request& t) {
+    passes++;
+    CHECK(t.start_sample >= (last ? last->start_sample + last->length_sample : 3));
+    last = t;
+  },
+      [](time_value) { });
+  CHECK(passes <= token_request::max_loop_passes + 2);
+  REQUIRE(last);
+  CHECK(last->start_sample + last->length_sample == 515);
+  const int64_t end = ((to % length) + length) % length;
+  CHECK(last->date.impl % length == end);
+}
+
 TEST_CASE("speeds: what a buffer costs", "[.][speed][benchmark]")
 {
   enum

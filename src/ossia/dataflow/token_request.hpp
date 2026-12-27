@@ -150,6 +150,11 @@ struct token_request
     }
   }
 
+  //! A tick plays at most that many passes of a loop. Of more, the first ones and
+  //! the last one are played: a node has room for far less, see
+  //! graph_node::split_requests.
+  static constexpr int64_t max_loop_passes = 1024;
+
   template <typename Exec, typename Transport>
   constexpr void loop(
       ossia::time_value start_offset, ossia::time_value loop_duration, Exec f,
@@ -201,11 +206,23 @@ struct token_request
       consumed += piece;
     };
 
+    const int64_t skipped
+        = std::max<int64_t>(total_amount / loop_duration.impl - max_loop_passes, 0)
+          * loop_duration.impl;
+    int64_t passes = 0;
+
     if(tick_amount >= 0_tv)
     {
       // Forward playback
       while(tick_amount > 0_tv)
       {
+        if(skipped > 0 && ++passes == max_loop_passes)
+        {
+          tick_amount.impl -= skipped;
+          orig_from.impl += skipped;
+          other.offset.impl += skipped;
+          consumed += skipped;
+        }
         const time_value cur_from{orig_from % loop_duration};
         if(cur_from == 0_tv)
           other.discontinuity = true;
@@ -243,6 +260,13 @@ struct token_request
 
       while(remaining > 0)
       {
+        if(skipped > 0 && ++passes == max_loop_passes)
+        {
+          remaining -= skipped;
+          orig_from.impl -= skipped;
+          other.offset.impl += skipped;
+          consumed += skipped;
+        }
         int64_t cur_from = orig_from.impl % loop_dur;
         if(cur_from < 0)
           cur_from += loop_dur;
