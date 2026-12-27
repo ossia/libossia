@@ -742,14 +742,24 @@ TEST_CASE("speeds: a launcher", "[speed][launcher]")
                launcher_request::stop, launcher_request::stop_lane,
                launcher_request::release}[r() % 6]});
     if(scenes && r() % 5 == 0)
-      w.clock->request(
-          {.rate = r() % 2 ? 0. : 1.,
-           .scene = int32_t(1 + r() % 4),
-           .sample = int32_t(r() % 512),
-           .kind = std::array{
-               scene_request::launch, scene_request::launch, scene_request::next,
-               scene_request::previous, scene_request::cancel, scene_request::hold,
-               scene_request::follow, scene_request::back}[r() % 8]});
+    {
+      scene_request q{
+          .rate = r() % 2 ? 0. : 1.,
+          .scene = int32_t(1 + r() % 4),
+          .sample = int32_t(r() % 512)};
+      constexpr std::array kinds{
+          scene_request::launch,   scene_request::launch, scene_request::next,
+          scene_request::previous, scene_request::cancel, scene_request::back};
+      if(const auto what = r() % 8; what < kinds.size())
+      {
+        q.kind = kinds[what];
+        w.clock->request(q);
+      }
+      else
+      {
+        w.clock->follow_markers(what % 2);
+      }
+    }
   };
   for(int i = 0; i < 300; i++)
   {
