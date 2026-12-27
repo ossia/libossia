@@ -2,10 +2,12 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/logger.hpp>
+#include <ossia/editor/expression/expression.hpp>
 #include <ossia/editor/scenario/time_interval.hpp>
 #include <ossia/editor/scenario/time_sync.hpp>
 
 #include <csignal>
+#include <utility>
 
 namespace ossia
 {
@@ -17,6 +19,12 @@ void time_sync_callback::entered_triggering() { }
 void time_sync_callback::trigger_date_fixed(ossia::time_value) { }
 void time_sync_callback::left_evaluation() { }
 void time_sync_callback::finished_evaluation(bool) { }
+
+played_buffer& this_buffer() noexcept
+{
+  static constinit thread_local played_buffer buffer;
+  return buffer;
+}
 
 uint64_t time_sync::next_creation_index() noexcept
 {
@@ -105,6 +113,69 @@ time_sync::iterator time_sync::emplace(
 bool time_sync::is_evaluating() const noexcept
 {
   return m_evaluating;
+}
+
+bool time_sync::has_trigger() const noexcept
+{
+  return m_expression && !is_expression_true(*m_expression);
+}
+
+void time_sync::enter_evaluation() noexcept
+{
+  if(m_evaluating)
+    return;
+  m_evaluating = true;
+  if(!m_latch)
+    end_trigger_request();
+  callbacks.entered_evaluation();
+}
+
+void time_sync::leave_evaluation() noexcept
+{
+  if(!m_evaluating)
+    return;
+  m_evaluating = false;
+  if(!m_latch)
+    end_trigger_request();
+  callbacks.left_evaluation();
+}
+
+bool time_sync::is_asked()
+{
+  if(!has_trigger_date() && !is_being_triggered())
+  {
+    const auto [buffer, later_part] = this_buffer();
+    if(std::exchange(m_evaluated_in, buffer) == buffer && later_part)
+      return false;
+
+    // update the expression one time, then observe and evaluate it
+    if(!is_observing_expression())
+      expressions::update(*m_expression);
+
+    observe_expression(true);
+
+    if(trigger_request)
+      end_trigger_request();
+    else if(!expressions::evaluate(*m_expression))
+      return false;
+  }
+
+  // at this point we can assume we are going to trigger.
+  set_is_being_triggered(true);
+  return true;
+}
+
+void time_sync::finish_evaluation(bool maximal_duration_reached)
+{
+  // stop expression observation now the TimeSync has been processed
+  observe_expression(false);
+
+  // notify observers
+  callbacks.triggered();
+
+  m_evaluating = false;
+  callbacks.finished_evaluation(maximal_duration_reached);
+  m_status = maximal_duration_reached ? status::DONE_MAX_REACHED : status::DONE_TRIGGERED;
 }
 
 void time_sync::start_trigger_request() noexcept

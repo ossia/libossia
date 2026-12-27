@@ -31,6 +31,7 @@ scenario::scenario()
   m_pendingEvents.reserve(m_nodes.capacity() * 2);
   m_maxReachedEvents.reserve(m_nodes.capacity() * 2);
   m_overticks.reserve(m_nodes.capacity());
+  m_reached_at_end.reserve(m_intervals.capacity());
   m_itv_end_map.reserve(m_intervals.capacity());
   m_endNodes.reserve(m_nodes.capacity());
   // Caches the tick fills: never grown on the audio thread
@@ -43,14 +44,15 @@ scenario::scenario()
   constexpr std::size_t clips = 256;
   m_itv_to_start.reserve(clips);
   m_itv_to_stop.reserve(clips);
-  m_due_starts.reserve(clips);
+  m_due.reserve(2 * clips);
   m_late_starts.reserve(clips);
   m_running_in.reserve(clips);
   m_group_members.reserve(clips);
   m_follows.reserve(clips);
   m_stopped_between_loops.reserve(clips);
+  m_to_loop.reserve(clips);
   m_abandoned_fades.reserve(clips);
-  m_cascade_group_starts.reserve(clips);
+  m_cascade_group_starts.reserve(2 * clips);
   m_finishing.reserve(clips);
   m_consumed_overticks.reserve(clips);
   m_handed_ticks.reserve(clips);
@@ -64,8 +66,8 @@ scenario::scenario()
   m_runningIntervals.reserve(1024);
   m_waitingNodes.reserve(1024);
   m_component_visit_cache.reserve(1024);
+  m_reset_syncs.reserve(1024);
   m_component_visit_stack.reserve(1024);
-  m_other_syncs.reserve(1024);
 #endif
 }
 
@@ -95,11 +97,12 @@ void scenario::start()
   m_pendingEvents.reserve(m_nodes.size() * 2);
   m_maxReachedEvents.reserve(m_nodes.size() * 2);
   m_overticks.reserve(m_nodes.size());
+  m_reached_at_end.reserve(m_intervals.size());
   m_itv_end_map.reserve(m_intervals.size());
   m_endNodes.reserve(m_nodes.size());
   m_component_visit_cache.reserve(m_nodes.size());
+  m_reset_syncs.reserve(m_nodes.size());
   m_component_visit_stack.reserve(m_nodes.size());
-  m_other_syncs.reserve(m_nodes.size());
   // Caches the tick fills: never grown on the audio thread
   m_ready_overticks.reserve(m_nodes.capacity());
   m_ready_cascaded.reserve(m_nodes.capacity());
@@ -122,6 +125,7 @@ void scenario::start()
   for(auto& node : m_nodes)
   {
     node->reset();
+    node->look_again();
   }
 
   // start each TimeInterval if possible
@@ -225,6 +229,9 @@ void scenario::stop()
       node->start_trigger_request();
   }
 
+  // What a seek sent for the next tick is not for what starts again
+  ++m_tick_count;
+
   m_runningIntervals.clear();
   clear_abandoned_fades();
   // The events stay, the stops above included: whoever reads them does so
@@ -242,6 +249,7 @@ void scenario::stop()
   m_pendingEvents.clear();
   m_maxReachedEvents.clear();
   m_overticks.clear();
+  m_reached_at_end.clear();
   m_ready_overticks.clear();
   m_ready_cascaded.clear();
   m_itv_end_map.clear();
@@ -289,6 +297,8 @@ void scenario::add_time_interval(std::shared_ptr<time_interval> itv)
 #if defined(OSSIA_SCENARIO_DATAFLOW)
     if(node->muted())
       itv->mute_from_parent(true);
+    if(node->bypassed())
+      itv->bypass_from_parent(true);
 #endif
     m_intervals.push_back(std::move(itv));
 
@@ -318,10 +328,9 @@ void scenario::remove_time_interval(const std::shared_ptr<time_interval>& itv)
     if(auto it = ossia::find(m_runningIntervals, itv.get());
        it != m_runningIntervals.end())
       m_runningIntervals.erase(it);
-    if(auto it = ossia::find(m_itv_to_start, itv.get()); it != m_itv_to_start.end())
-      m_itv_to_start.erase(it);
-    if(auto it = ossia::find(m_itv_to_stop, itv.get()); it != m_itv_to_stop.end())
-      m_itv_to_stop.erase(it);
+    for(auto* requests : {&m_itv_to_start, &m_itv_to_stop})
+      requests->erase(
+          std::remove(requests->begin(), requests->end(), itv.get()), requests->end());
 
     m_abandoned_fades.erase(
         std::remove(m_abandoned_fades.begin(), m_abandoned_fades.end(), itv.get()),
@@ -362,7 +371,7 @@ void scenario::add_time_sync(std::shared_ptr<time_sync> timeSync)
     auto& t = *timeSync;
     // m_sg.add_vertice(&t);
 #if defined(OSSIA_SCENARIO_DATAFLOW)
-    if(node->muted())
+    if(node->state() != node_state::active)
       t.mute(true);
 #endif
     m_nodes.push_back(std::move(timeSync));
@@ -493,7 +502,7 @@ void scenario::update_requests(
             [&](const quantized_interval& q) { return q.after == &itv; }),
         m_itv_to_start.end());
   }
-  // A stop is asked of the run that plays: it goes with a run that is cut,
+  // A stop is asked of the run that plays, or of a launch yet to come: it goes with a run that is cut,
   // and does not reach a run the interval's sync or a seek starts. A run that
   // reached its end keeps it, for the loop that may carry it on.
   if(kind == scenario_execution_event::stopped
@@ -502,7 +511,9 @@ void scenario::update_requests(
     m_itv_to_stop.erase(
         std::remove_if(
             m_itv_to_stop.begin(), m_itv_to_stop.end(),
-            [&](const quantized_interval& q) { return q.interval == &itv; }),
+            [&](const quantized_interval& q) {
+              return q.interval == &itv && q.of_launch == 0;
+            }),
         m_itv_to_stop.end());
   }
 }
@@ -512,7 +523,8 @@ void scenario::tell(
 {
   if(!m_record_events && !on_interval_event)
     return;
-  const scenario_execution_event e{&itv, kind, into, itv.runs(), ++m_event_seq, m_event_tick};
+  const scenario_execution_event e{&itv,       kind,          m_part_start + into,
+                                   itv.runs(), ++m_event_seq, m_event_tick};
   if(m_record_events)
     m_events.push_back(e);
   if(on_interval_event)
@@ -530,25 +542,92 @@ void scenario::mute_impl(bool m)
   {
     itv->mute_from_parent(m);
   }
-  for(auto& s : get_time_syncs())
+  mute_time_syncs();
+}
+
+void scenario::add_start(quantized_interval q)
+{
+  q.seq = ++m_request_seq;
+  m_itv_to_start.push_back(q);
+}
+
+void scenario::add_stop(quantized_interval q)
+{
+  q.seq = ++m_request_seq;
+  m_itv_to_stop.push_back(q);
+}
+
+template <typename F>
+void scenario::drop_starts(const time_interval& itv, F&& pred)
+{
+  const auto drop_its_stops = [this](uint64_t launch) {
+    m_itv_to_stop.erase(
+        std::remove_if(
+            m_itv_to_stop.begin(), m_itv_to_stop.end(),
+            [=](const quantized_interval& q) { return q.of_launch == launch; }),
+        m_itv_to_stop.end());
+  };
+  for(auto it = m_itv_to_start.begin(); it != m_itv_to_start.end();)
   {
-    s->mute(m);
+    if(it->interval != &itv || !pred(*it))
+    {
+      ++it;
+      continue;
+    }
+    drop_its_stops(it->seq);
+    it = m_itv_to_start.erase(it);
+  }
+  for(auto& [q, into] : m_follows)
+  {
+    if(q.interval != &itv || !pred(q))
+      continue;
+    drop_its_stops(q.seq);
+    q.interval = nullptr;
   }
 }
 
-// The last request about an interval wins: a start replaces a pending stop
-// and the other way round.
+void scenario::mute_time_syncs()
+{
+#if defined(OSSIA_SCENARIO_DATAFLOW)
+  const bool silent = !unmuted() || bypassed();
+#else
+  const bool silent = !unmuted();
+#endif
+  for(auto& s : get_time_syncs())
+    s->mute(silent);
+}
+
+#if defined(OSSIA_SCENARIO_DATAFLOW)
+void scenario::bypass_impl(bool b)
+{
+  for(auto& itv : get_time_intervals())
+    itv->bypass_from_parent(b);
+  mute_time_syncs();
+}
+#endif
+
 bool scenario::request_start_interval(
     time_interval& itv, double ratio, ossia::time_value from, time_interval* legato)
 {
   if(!owns(itv))
     return false;
-  cancel_interval_requests(itv);
+  drop_starts(itv, [](const quantized_interval&) { return true; });
+  // The last press wins between a stop and a launch both waiting for the grid.
+  // A stop at once or at a date still happens: the launch may come later.
+  m_itv_to_stop.erase(
+      std::remove_if(
+          m_itv_to_stop.begin(), m_itv_to_stop.end(),
+          [&](const quantized_interval& q) {
+            const bool waits = q.date.infinite()
+                               && (q.quantization_ratio > 0.
+                                   || q.mode == interval_stop_mode::loop_end);
+            return q.interval == &itv && waits;
+          }),
+      m_itv_to_stop.end());
   replace_group_starts(itv);
   if(legato && !owns(*legato))
     legato = nullptr;
-  m_itv_to_start.emplace_back(
-      quantized_interval{&itv, ratio, from, ossia::Infinite, {}, legato});
+  add_start({&itv, ratio, from, ossia::Infinite, {}, legato});
   return true;
 }
 
@@ -556,14 +635,20 @@ void scenario::replace_group_starts(const time_interval& itv)
 {
   if(m_mode != scenario_execution_mode::exclusive_groups || itv.exclusive_group < 0)
     return;
-  m_itv_to_start.erase(
-      std::remove_if(
-          m_itv_to_start.begin(), m_itv_to_start.end(),
-          [&](const quantized_interval& q) {
-            return !q.after && q.date.infinite()
-                   && q.interval->exclusive_group == itv.exclusive_group;
-          }),
-      m_itv_to_start.end());
+  for(auto it = m_itv_to_start.begin(); it != m_itv_to_start.end();)
+  {
+    if(it->after || !it->date.infinite()
+       || it->interval->exclusive_group != itv.exclusive_group)
+    {
+      ++it;
+      continue;
+    }
+    // Its stop still ends the run that plays.
+    for(auto& stop : m_itv_to_stop)
+      if(stop.of_launch == it->seq)
+        stop.of_launch = 0;
+    it = m_itv_to_start.erase(it);
+  }
 }
 
 bool scenario::request_stop_interval(
@@ -572,7 +657,7 @@ bool scenario::request_stop_interval(
   if(!owns(itv))
     return false;
   const bool fading = replace_stop(itv);
-  m_itv_to_stop.emplace_back(quantized_interval{&itv, ratio, {}, ossia::Infinite, mode});
+  add_stop({&itv, ratio, {}, ossia::Infinite, mode});
   m_itv_to_stop.back().fading_out = fading;
   return true;
 }
@@ -583,10 +668,20 @@ bool scenario::request_start_interval_at(
 {
   if(!owns(itv))
     return false;
-  cancel_interval_requests(itv);
+  // A launch without a date is before this one if it is at once, or if a stop
+  // before this one ends it.
+  drop_starts(itv, [&](const quantized_interval& q) {
+    if(!q.date.infinite())
+      return q.date >= date;
+    if(!q.after && q.quantization_ratio <= 0.)
+      return false;
+    return ossia::none_of(m_itv_to_stop, [&](const quantized_interval& stop) {
+      return stop.of_launch == q.seq && stop.date <= date;
+    });
+  });
   if(legato && !owns(*legato))
     legato = nullptr;
-  m_itv_to_start.emplace_back(quantized_interval{&itv, 0., from, date, {}, legato});
+  add_start({&itv, 0., from, date, {}, legato});
   return true;
 }
 
@@ -598,7 +693,7 @@ bool scenario::request_start_interval_after(
   cancel_interval_requests(itv);
   quantized_interval q{&itv, 0., from};
   q.after = &after;
-  m_itv_to_start.push_back(q);
+  add_start(q);
   return true;
 }
 
@@ -607,20 +702,34 @@ bool scenario::request_stop_interval_at(
 {
   if(!owns(itv))
     return false;
-  const bool fading = replace_stop(itv);
-  m_itv_to_stop.emplace_back(quantized_interval{&itv, 0., {}, date, mode});
+  drop_starts(itv, [&](const quantized_interval& q) {
+    return !q.date.infinite() && q.date > date;
+  });
+  // The launches of an interval are in the order of their dates.
+  uint64_t launch = 0;
+  for(const auto& q : m_itv_to_start)
+    if(q.interval == &itv)
+      launch = q.seq;
+  for(const auto& [q, into] : m_follows)
+    if(q.interval == &itv)
+      launch = q.seq;
+  const bool fading = replace_stop_of(itv, launch);
+  add_stop({&itv, 0., {}, date, mode});
   m_itv_to_stop.back().fading_out = fading;
+  m_itv_to_stop.back().of_launch = launch;
   return true;
 }
 
 void scenario::set_request_fade(time_interval& itv, ossia::time_value fade)
 {
-  for(auto& q : m_itv_to_start)
-    if(q.interval == &itv)
-      q.fade = fade;
-  for(auto& q : m_itv_to_stop)
-    if(q.interval == &itv)
-      q.fade = fade;
+  // The last one asked: the others have theirs.
+  quantized_interval* last{};
+  for(auto* requests : {&m_itv_to_start, &m_itv_to_stop})
+    for(auto& q : *requests)
+      if(q.interval == &itv && (!last || q.seq > last->seq))
+        last = &q;
+  if(last)
+    last->fade = fade;
 }
 
 void scenario::abandon(const quantized_interval& stop) noexcept
@@ -632,7 +741,9 @@ void scenario::abandon(const quantized_interval& stop) noexcept
 
 void scenario::abandon_later(const quantized_interval& stop)
 {
-  if(stop.fading_out && stop.interval)
+  if(m_ticking)
+    abandon(stop);
+  else if(stop.fading_out && stop.interval)
     m_abandoned_fades.push_back(stop.interval);
 }
 
@@ -644,17 +755,41 @@ void scenario::clear_abandoned_fades() noexcept
   m_abandoned_fades.clear();
 }
 
+void scenario::drop_follows(const time_interval* itv) noexcept
+{
+  for(auto& f : m_follows)
+    if(!itv || f.first.interval == itv)
+      f.first.interval = nullptr;
+}
+
 bool scenario::replace_stop(time_interval& itv)
 {
   auto is = [&](const quantized_interval& q) { return q.interval == &itv; };
   const bool fading = ossia::any_of(
       m_itv_to_stop, [&](const quantized_interval& q) { return is(q) && q.fading_out; });
+  drop_follows(&itv);
   m_itv_to_start.erase(
       std::remove_if(m_itv_to_start.begin(), m_itv_to_start.end(), is),
       m_itv_to_start.end());
   m_itv_to_stop.erase(
       std::remove_if(m_itv_to_stop.begin(), m_itv_to_stop.end(), is),
       m_itv_to_stop.end());
+  return fading;
+}
+
+bool scenario::replace_stop_of(const time_interval& itv, uint64_t launch)
+{
+  bool fading = false;
+  for(auto it = m_itv_to_stop.begin(); it != m_itv_to_stop.end();)
+  {
+    if(it->interval == &itv && it->of_launch == launch)
+    {
+      fading |= it->fading_out;
+      it = m_itv_to_stop.erase(it);
+    }
+    else
+      ++it;
+  }
   return fading;
 }
 
@@ -669,6 +804,7 @@ void scenario::cancel_requests()
 {
   for(const auto& q : m_itv_to_stop)
     abandon_later(q);
+  drop_follows(nullptr);
   m_itv_to_start.clear();
   m_itv_to_stop.clear();
 }
@@ -679,6 +815,7 @@ void scenario::cancel_interval_requests(time_interval& itv)
   for(const auto& q : m_itv_to_stop)
     if(is(q))
       abandon_later(q);
+  drop_follows(&itv);
   m_itv_to_start.erase(
       std::remove_if(m_itv_to_start.begin(), m_itv_to_start.end(), is),
       m_itv_to_start.end());
@@ -715,7 +852,7 @@ void scenario::reset_all_components_except(ossia::time_sync& n, ossia::time_valu
   // Then:
   // reset_component(n)
 
-  auto& nodes_to_process = m_other_syncs;
+  auto& nodes_to_process = m_reset_syncs;
   nodes_to_process.clear();
   // 1. Compute the set of nodes to process
   {

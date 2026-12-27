@@ -898,3 +898,98 @@ struct test_process final : node_process
   using node_process::node_process;
 };
 }
+
+TEST_CASE("A bypassed scenario passes its input and silences its content", "[bypass]")
+{
+  auto graph = std::make_unique<tc_graph>();
+  tc_graph& g = *graph;
+  execution_state e;
+  e.sampleRate = rate;
+  e.bufferSize = 64;
+  e.modelToSamplesRatio = 1.;
+  e.samplesToModelRatio = 1.;
+
+  auto outer_source = std::make_shared<source_node>();
+  auto inner_source = std::make_shared<source_node>();
+  auto sink = std::make_shared<sink_node>();
+  scenario s;
+  s.node = std::make_shared<nodes::scenario>();
+
+  auto start = s.get_start_time_sync();
+  auto end = std::make_shared<time_sync>();
+  auto itv = time_interval::create(
+      {}, **start->emplace(start->get_time_events().begin(), {}),
+      **end->emplace(end->get_time_events().begin(), {}), 1000000_tv, 1000000_tv,
+      1000000_tv);
+  s.add_time_interval(itv);
+  auto inner = std::make_shared<test_process>(inner_source);
+  itv->add_time_process(inner);
+
+  for(node_ptr n : std::initializer_list<node_ptr>{
+          outer_source, inner_source, sink, s.node, itv->node})
+  {
+    n->prepare(e);
+    g.add_node(n);
+  }
+  auto connect = [&](outlet* o, inlet* i, node_ptr a, node_ptr b) {
+    g.connect(g.allocate_edge(immediate_glutton_connection{}, o, i, a, b));
+  };
+  connect(outer_source->audio, s.node->root_inputs()[0], outer_source, s.node);
+  connect(inner_source->audio, itv->node->root_inputs()[0], inner_source, itv->node);
+  connect(itv->node->root_outputs()[0], s.node->root_inputs()[0], itv->node, s.node);
+  connect(s.node->root_outputs()[0], sink->audio, s.node, sink);
+
+  int64_t date = 0;
+  auto tick = [&](int count) {
+    for(int k = 0; k < count; k++)
+    {
+      token_request tk;
+      tk.prev_date = time_value{date};
+      tk.date = time_value{date + 64};
+      tk.parent_duration = 1000000_tv;
+      tk.start_sample = 0;
+      tk.length_sample = 64;
+      outer_source->request(tk);
+      s.state(tk);
+      sink->request(tk);
+      e.begin_tick();
+      g.state(e);
+      e.commit();
+      date += 64;
+    }
+  };
+
+  s.start();
+  tick(20);
+  const auto before = inner_source->frame;
+  REQUIRE(before > 0);
+
+  auto buffers = std::make_unique<bypass_buffers>(2, 64);
+  s.node->set_bypass_buffers(buffers);
+  s.bypass(true, {0, 0});
+  CHECK(inner->bypassed());
+  CHECK(inner->unmuted());
+  tick(20);
+  CHECK(inner_source->frame == before + 64 * 8);
+  for(int i = 64 * 30; i < 64 * 40; i++)
+    REQUIRE(sink->heard[0][i] == source_node::sample(0, i));
+
+  // A process added meanwhile is silent too.
+  auto late = std::make_shared<test_process>(std::make_shared<source_node>());
+  itv->add_time_process(late);
+  CHECK(late->bypassed());
+
+  // Its own state is found again when the scenario plays.
+  late->bypass(true);
+  s.bypass(false);
+  CHECK(late->bypassed());
+  CHECK_FALSE(inner->bypassed());
+  tick(20);
+  CHECK(inner_source->frame > before + 64 * 8);
+
+  // Both play twice the sine at most, and the interval's fade and that of its
+  // process add up.
+  const double steepest = 0.25 * 2. * (2. * std::numbers::pi * 220. / rate);
+  CHECK(largest_step(sink->heard[0], 64) <= steepest + 2. * 0.25 / fade_frames);
+  g.clear();
+}

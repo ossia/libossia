@@ -200,3 +200,248 @@ TEST_CASE("test_execution", "test_execution")
   REQUIRE(events_date[2] >= first_end_node->get_date());
   // todo REQUIRE(events_date[2] < first_end_node->get_date() + main_interval->getGranularity());
 }
+
+namespace
+{
+struct played_scenario
+{
+  std::shared_ptr<scenario> scenar = std::make_shared<scenario>();
+  std::vector<std::shared_ptr<time_interval>> intervals;
+  ossia::time_value date{};
+
+  std::shared_ptr<time_sync> sync()
+  {
+    auto s = std::make_shared<time_sync>();
+    scenar->add_time_sync(s);
+    return s;
+  }
+  static std::shared_ptr<time_event> event(time_sync& s, bool condition = true)
+  {
+    auto ev = *s.emplace(s.get_time_events().end(), time_event::exec_callback{});
+    ev->set_offset_behavior(time_event::offset_behavior::EXPRESSION);
+    if(!condition)
+      ev->set_expression(expressions::make_expression_false());
+    return ev;
+  }
+  std::shared_ptr<time_interval>
+  interval(time_event& a, time_event& b, ossia::time_value length = 100_tv)
+  {
+    auto itv = time_interval::create({}, a, b, length, length, length);
+    scenar->add_time_interval(itv);
+    intervals.push_back(itv);
+    return itv;
+  }
+  void tick(ossia::time_value to)
+  {
+    for(; date < to; date += 10_tv)
+      scenar->state(simple_token_request{date, date + 10_tv});
+  }
+};
+
+//! Both play the same until `to`
+void play_same(played_scenario& edited, played_scenario& other, ossia::time_value to)
+{
+  REQUIRE(edited.date == other.date);
+  while(edited.date < to)
+  {
+    edited.tick(edited.date + 10_tv);
+    other.tick(other.date + 10_tv);
+    INFO("at " << edited.date.impl);
+    for(std::size_t i = 0; i < edited.intervals.size(); i++)
+    {
+      INFO("interval " << i);
+      CHECK(edited.intervals[i]->running() == other.intervals[i]->running());
+      CHECK(edited.intervals[i]->get_date() == other.intervals[i]->get_date());
+      CHECK(edited.intervals[i]->runs() == other.intervals[i]->runs());
+    }
+  }
+}
+}
+
+TEST_CASE("test_event_split_while_playing", "test_event_split_while_playing")
+{
+  enum arrival
+  {
+    before_it,
+    played,
+    offset,
+    transport,
+    launched
+  };
+  enum edit
+  {
+    split,
+    joined,
+    sync_split
+  };
+  struct chain : played_scenario
+  {
+    std::shared_ptr<time_sync> middle_sync = sync();
+    std::shared_ptr<time_event> middle;
+    std::shared_ptr<time_event> end = event(*sync());
+    std::shared_ptr<time_interval> before, after;
+
+    chain(arrival how, bool condition)
+        : middle{event(*middle_sync, condition)}
+        , before{interval(*event(*scenar->get_start_time_sync()), *middle)}
+        // Launched by hand, it ends before the one before it
+        , after{interval(*middle, *end, 60_tv)}
+    {
+      scenar->start();
+      tick(20_tv);
+      switch(how)
+      {
+        case before_it:
+          break;
+        case played:
+          tick(150_tv);
+          break;
+        case offset:
+          scenar->offset(150_tv);
+          date = 150_tv;
+          break;
+        case transport:
+          scenar->transport(150_tv);
+          date = 150_tv;
+          break;
+        case launched:
+          scenar->request_start_interval(*after, 0.);
+          tick(60_tv);
+          break;
+      }
+    }
+  };
+
+  const auto check = [](arrival how, bool condition, edit what, bool both) {
+    INFO("arrival " << how << ", condition " << condition);
+    INFO("edit " << what << ", both intervals " << both);
+    chain edited{how, condition}, other{how, condition};
+    CHECK(
+        edited.after->running() == (how == launched || (how != before_it && condition)));
+
+    const auto move = [&](time_event& to) {
+      edited.after->set_start_event(to);
+      if(both)
+        edited.before->set_end_event(to);
+    };
+    auto part = edited.event(*edited.middle_sync, condition);
+    move(*part);
+    if(what == sync_split)
+    {
+      auto later = edited.sync();
+      edited.middle_sync->remove(part);
+      later->insert(later->get_time_events().end(), part);
+      part->set_time_sync(*later);
+    }
+    else if(what == joined)
+    {
+      play_same(edited, other, edited.date + 10_tv);
+      move(*edited.middle);
+      edited.middle_sync->remove(part);
+      part->cleanup();
+      part.reset();
+    }
+
+    play_same(edited, other, 350_tv);
+    CHECK(!edited.after->running());
+    CHECK(edited.end->get_status() == other.end->get_status());
+    edited.scenar->stop();
+    other.scenar->stop();
+  };
+
+  for(const auto how : {before_it, played, offset, transport, launched})
+    for(const bool condition : {true, false})
+    {
+      for(const auto what : {split, joined})
+        for(const bool both : {false, true})
+          check(how, condition, what, both);
+      // The two parts of a sync which has not happened are not one anymore
+      if(how != before_it)
+        check(how, condition, sync_split, true);
+    }
+}
+
+TEST_CASE("test_event_merge_while_playing", "test_event_merge_while_playing")
+{
+  struct branches : played_scenario
+  {
+    std::shared_ptr<time_event> happens = event(*scenar->get_start_time_sync());
+    std::shared_ptr<time_event> disposed = event(*scenar->get_start_time_sync(), false);
+    std::shared_ptr<time_sync> end = sync();
+    std::shared_ptr<time_interval> started = interval(*happens, *event(*end));
+    std::shared_ptr<time_interval> silent = interval(*disposed, *event(*end));
+    std::shared_ptr<time_interval> after
+        = interval(*end->get_time_events()[0], *event(*sync()));
+
+    branches()
+    {
+      scenar->start();
+      tick(50_tv);
+    }
+  };
+
+  for(const bool into_disposed : {false, true})
+  {
+    INFO("into disposed " << into_disposed);
+    branches edited, other;
+    REQUIRE(edited.started->running());
+    REQUIRE(!edited.silent->running());
+    if(into_disposed)
+      edited.started->set_start_event(*edited.disposed);
+    else
+      edited.silent->set_start_event(*edited.happens);
+    play_same(edited, other, 150_tv);
+    CHECK(edited.after->running());
+    play_same(edited, other, 250_tv);
+
+    // They have the same start from the next one on
+    edited.scenar->stop();
+    edited.scenar->start();
+    edited.date = 0_tv;
+    edited.tick(50_tv);
+    CHECK(edited.started->running() == !into_disposed);
+    CHECK(edited.silent->running() == !into_disposed);
+    edited.scenar->stop();
+    other.scenar->stop();
+  }
+}
+
+TEST_CASE("test_event_split_order", "test_event_split_order")
+{
+  // Of the members of a group that start together, the order tells which plays
+  struct group : played_scenario
+  {
+    std::shared_ptr<time_sync> middle_sync = sync();
+    std::shared_ptr<time_event> middle = event(*middle_sync);
+
+    group()
+    {
+      scenar->set_execution_mode(scenario_execution_mode::exclusive_groups);
+      interval(*event(*scenar->get_start_time_sync()), *middle);
+      for(int i = 0; i < 3; i++)
+        interval(*middle, *event(*sync()))->exclusive_group = 0;
+      scenar->start();
+      tick(50_tv);
+    }
+  };
+
+  for(int moved : {1, 2, 3})
+    for(const bool seek : {false, true})
+    {
+      INFO("moved " << moved << ", seek " << seek);
+      group edited, other;
+      auto part = edited.event(*edited.middle_sync);
+      edited.intervals[moved]->set_start_event(*part);
+      edited.intervals[moved]->set_start_event(*edited.middle);
+      edited.middle_sync->remove(part);
+      if(seek)
+        for(auto g : {&edited, &other})
+        {
+          g->scenar->transport(150_tv);
+          g->date = 150_tv;
+        }
+      play_same(edited, other, 250_tv);
+      edited.scenar->stop();
+      other.scenar->stop();
+    }
+}

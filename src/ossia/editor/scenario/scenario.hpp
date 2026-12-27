@@ -177,17 +177,28 @@ public:
   void offset_impl(ossia::time_value) override;
 
   void state_impl(const ossia::token_request& req);
+  //! In how many parts a buffer can be played, see next_cut(), with those of the
+  //! scenarios that this one is in. A node takes at least
+  //! graph_node::split_requests tokens in a buffer: a clip that plays through all
+  //! the parts and loops in some has room.
+  static constexpr int max_tick_parts = 8;
 
   void start() override;
   void stop() override;
   void pause() override;
   void resume() override;
 
-  void transport_impl(ossia::time_value offset) override;
+  void transport_impl(ossia::time_value date) override;
+  void held(const seek_frame&) override;
   //! A loop of the scenario process wraps: it plays again from `offset`, and
   //! keeps its pending requests, run counts and recorded events.
   void loop_impl(ossia::time_value offset);
+  void loop_to(ossia::time_value date) override { loop_impl(date); }
   void mute_impl(bool) override;
+#if defined(OSSIA_SCENARIO_DATAFLOW)
+  void bypass_impl(bool) override;
+#endif
+  void mute_time_syncs();
 
   /*! Used to play an off-time interval,
    *  disregarding all the rules of the scenario.
@@ -196,6 +207,14 @@ public:
    */
   //! The requests below take an interval of this scenario: any other is
   //! ignored, and they return false.
+  //!
+  //! A launch at a grid point or after another interval takes the place of the
+  //! launches the interval has waiting, and a stop without a date that of all
+  //! its requests. Requests at a date are a schedule: those of one interval are
+  //! all carried out, each at its date, however many fall in one buffer. A
+  //! launch at a date drops the ones asked before for the same date or a later
+  //! one, and a stop at a date ends the last launch asked before it. To move a
+  //! launch to a later date, cancel it first.
 
   //! Starts the interval at the next point of the `ratio` grid, `from` into it.
   bool request_start_interval(
@@ -287,6 +306,22 @@ private:
   //! what plays is stopped.
   void stop_on_seek(time_interval& itv);
   void prepare_offset();
+  //! The two below take a date of the content.
+  void offset_to(ossia::time_value date);
+  void transport_to(ossia::time_value date);
+  [[nodiscard]] ossia::time_value position_at(ossia::time_value date) const noexcept;
+  //! Tells the seek going on what was played before `date`. What plays there
+  //! does it when it is moved.
+  void held_before(const seek_frame& f);
+  //! Whether nothing is left to play at this position but the end
+  bool ends_at(const time_interval& itv, time_value position) const noexcept;
+  void held_in_pass(const seek_frame& pass, bool with_running);
+  void find_happened(time_sync& sync, const seek_frame& pass);
+  bool happens_next(time_sync& sync) const noexcept;
+  void sent_by_seek(time_event& ev) noexcept;
+  [[nodiscard]] bool happened(const time_event&) const noexcept;
+  //! When a later start of its group stopped the interval, if it did
+  [[nodiscard]] time_value replaced_at(const time_interval& itv) const noexcept;
   //! In exclusive groups: whether a later start of the group stopped `itv`
   //! before the date of a seek, as playing up to there would have.
   [[nodiscard]] bool replaced_in_group(const time_interval& itv) const noexcept;
@@ -296,6 +331,8 @@ private:
   bool m_looping{};
   bool m_seeking{};
   bool m_running{};
+  //! See time_event::seek_mark
+  uint64_t m_seek_mark{};
 
   //! Durations overridden by an offset, restored on the next offset or stop.
   struct saved_durations
@@ -315,6 +352,15 @@ private:
   small_event_vec m_pendingEvents;
   small_event_vec m_maxReachedEvents;
   overtick_map m_overticks; // used as cache
+  //! The syncs an interval got to exactly at the end of what it played: where in
+  //! the tick, and that sample. Used as cache.
+  struct reached_sync
+  {
+    const time_sync* sync{};
+    ossia::time_value into{};
+    int32_t sample{};
+  };
+  std::vector<reached_sync> m_reached_at_end;
   // Where, in this tick, the intervals before a sync all passed their min:
   // used when that sync fires without any interval reaching its max (no
   // trigger, a trigger, an expression), so what follows starts at that point
@@ -343,8 +389,8 @@ private:
   // scenario_graph m_sg;    // used as cache
 
   sync_set m_component_visit_cache;
+  sync_set m_reset_syncs; // used as cache
   std::vector<ossia::time_sync*> m_component_visit_stack;
-  sync_set m_other_syncs; // used as cache
 
   bool m_exclusive{};
   scenario_execution_mode m_mode{scenario_execution_mode::parallel};
@@ -352,6 +398,33 @@ private:
   uint64_t m_retain_ticks{};
   uint64_t m_event_seq{};
   uint64_t m_event_tick{};
+  //! Where the part of the tick that is played begins
+  ossia::time_value m_part_start{};
+  bool m_ticking{};
+  uint64_t m_buffer{};
+  uint64_t m_tick_count{};
+  //! What plays this one, how often this buffer was cut here, and by what is in
+  //! it at most
+  scenario* m_outer{};
+  int m_cuts{};
+  int m_inner_cuts{};
+  [[nodiscard]] bool has_room_for_part() const noexcept;
+  void count_part() noexcept;
+  void play_tick(const ossia::token_request& tk);
+  //! Ends and loops are handled after the requests of a tick. When one comes
+  //! before a request, the tick is played in parts that begin at the requests:
+  //! where to cut it next, 0 for nowhere. In exclusive groups, also at the ends:
+  //! what starts there stops the others of its group.
+  [[nodiscard]] ossia::time_value
+  next_cut(const ossia::token_request& tk) const noexcept;
+  //! How long an interval that something follows plays from one of its dates
+  //! until its end, in the time of the scenario; infinite if it is not known.
+  [[nodiscard]] ossia::time_value time_to_end(
+      const time_interval& itv, ossia::time_value from,
+      const ossia::token_request& tk) const noexcept;
+  [[nodiscard]] static bool ends_at_min(const time_interval& itv) noexcept;
+  //! Sets where the quantized ends that are asked for are, for next_cut().
+  void quantify_ends(const ossia::token_request& tk) noexcept;
   std::vector<scenario_execution_event> m_events;
   void record(
       time_interval& itv, scenario_execution_event::kind_t kind,
@@ -388,16 +461,44 @@ private:
     //! A stop whose fade out has begun, or that replaced one: the interval
     //! plays on, fading.
     bool fading_out{};
+    //! Order of arrival, unique.
+    uint64_t seq{};
+    //! The seq of the pending launch a stop ends; 0 for the current run.
+    uint64_t of_launch{};
     operator ossia::time_interval*() const noexcept { return interval; }
   };
+  //! Where in the tick a request falls, if it does
+  [[nodiscard]] static std::optional<ossia::time_value> request_point(
+      const quantized_interval& q, const ossia::token_request& tk,
+      ossia::time_value tick_start) noexcept;
 
   ossia::small_vector<quantized_interval, 2> m_itv_to_start;
   //! In exclusive groups, a launch at a grid point takes the place of those
   //! its group already has waiting for one. Launches at a date or after
   //! another interval are a schedule: they stay.
   void replace_group_starts(const time_interval& itv);
-  //! The launches that fall in the current tick, and where.
-  std::vector<std::pair<quantized_interval, ossia::time_value>> m_due_starts;
+  //! The launches and stops that fall in the current tick, and where.
+  struct due_request
+  {
+    //! Of a stop, only the interval and seq are used: it stays in
+    //! m_itv_to_stop, from where what happens before it may remove it.
+    quantized_interval request;
+    ossia::time_value into{};
+    //! Among those at the same point: the launches, the stops, then what was
+    //! asked again of the same intervals.
+    int phase{};
+    bool stop{};
+  };
+  std::vector<due_request> m_due;
+  void add_due(const quantized_interval& q, ossia::time_value into, bool stop);
+  void sort_due(std::size_t from) noexcept;
+  uint64_t m_request_seq{};
+  void add_start(quantized_interval q);
+  void add_stop(quantized_interval q);
+  //! Drops the pending launches of `itv` that verify the predicate, with the
+  //! stops asked of them.
+  template <typename F>
+  void drop_starts(const time_interval& itv, F&& pred);
   struct late_start
   {
     time_interval* interval{};
@@ -414,6 +515,8 @@ private:
   //! and where: the loop that comes back at that point does not restart it.
   ossia::small_vector<std::pair<ossia::time_interval*, ossia::time_value>, 2>
       m_stopped_between_loops;
+  //! See time_interval::stop_to_loop. Empty between two ticks.
+  ossia::small_vector<ossia::time_interval*, 2> m_to_loop;
   [[nodiscard]] bool
   stopped_between_loops(const time_interval& itv, ossia::time_value into) const noexcept
   {
@@ -430,17 +533,33 @@ private:
   //! thread then, and its fade is only cleared in the next tick or stop.
   void abandon_later(const quantized_interval& stop);
   void clear_abandoned_fades() noexcept;
+  //! What `itv` waited for has ended in this tick, but the request for it to
+  //! start then is dropped. Of all for null.
+  void drop_follows(const time_interval* itv) noexcept;
   ossia::small_vector<ossia::time_interval*, 4> m_abandoned_fades;
   //! A new stop takes the place of the interval's requests. Returns whether
   //! a fade out was in progress: it goes on, the new stop starts from it.
   bool replace_stop(time_interval& itv);
+  //! The same for the stops of one launch, or of the current run.
+  bool replace_stop_of(const time_interval& itv, uint64_t launch);
   [[nodiscard]] bool fading_out(const time_interval& itv) const noexcept;
 
   void make_happen(
       time_event& event, interval_set& started, interval_set& stopped,
       ossia::time_value tick_offset, const ossia::token_request& tok);
 
-  void make_dispose(time_event& event, interval_set& stopped);
+  //! The sample of the buffer an event at `tick_offset` falls on, or -1.
+  [[nodiscard]] int32_t sample_of(
+      const time_event& event, ossia::time_value tick_offset,
+      const ossia::token_request& tok) const noexcept;
+
+  void make_dispose(
+      time_event& event, interval_set& stopped, ossia::time_value tick_offset,
+      const ossia::token_request& tok);
+  //! It ends at an event, and not because it was asked to stop
+  void end_reached(
+      time_interval& itv, const time_event& event, ossia::time_value tick_offset,
+      const ossia::token_request& tok);
 
   sync_status process_this(
       time_sync& node, small_event_vec& pendingEvents, small_event_vec& maxReachedEvents,
@@ -488,10 +607,22 @@ private:
   //! component back to waiting, so that its trigger starts it again; one
   //! sharing it with other intervals, or with `itv`, stops alone.
   void stop_group_members(ossia::time_interval& itv, ossia::time_value into);
-  //! Members of a group started by the cascade of a sync, whose others are
-  //! stopped once the cascade is over.
-  ossia::small_vector<std::pair<ossia::time_interval*, ossia::time_value>, 4>
-      m_cascade_group_starts;
+  //! The members of groups started in this tick, and where: once it is played,
+  //! the first one in the order of decides() stops the others of its group.
+  struct group_start
+  {
+    ossia::time_interval* interval{};
+    ossia::time_value into{};
+    bool launched{};
+  };
+  ossia::small_vector<group_start, 4> m_cascade_group_starts;
+  [[nodiscard]] bool decides(const group_start& a, const group_start& b) const noexcept;
+  //! Which of two members that start at the same date plays: the one whose sync
+  //! was made first, then the one added to the scenario first.
+  [[nodiscard]] bool
+  goes_first(const time_interval& a, const time_interval& b) const noexcept;
+  [[nodiscard]] bool
+  replaces(const time_interval& other, const time_interval& itv) const noexcept;
   void reset_all_components_except(ossia::time_sync& n, ossia::time_value into = {});
   //! The syncs connected to n through intervals, n included. Valid until the
   //! next call, or the next reset.
