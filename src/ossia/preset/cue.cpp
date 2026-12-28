@@ -307,11 +307,12 @@ void namespace_selection::on_node_created(const net::node_base& n)
   }
   else
   {
-    while(auto parent = n.get_parent())
+    for(auto parent = n.get_parent(); parent; parent = parent->get_parent())
     {
       if(m_selection.find(parent) != m_selection.end())
       {
         m_selection.insert(const_cast<net::node_base*>(&n));
+        break;
       }
     }
   }

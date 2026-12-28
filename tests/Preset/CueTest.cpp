@@ -205,3 +205,50 @@ TEST_CASE("test_cue_ns", "test_cue_ns")
     }
   }
 }
+
+// These looped without end in on_node_created: a node created while the root of
+// the device was not in the selection
+TEST_CASE("test_cue_node_created", "test_cue_node_created")
+{
+  default_cue_device device;
+  ossia::cues c;
+  ossia::namespace_selection sel;
+  sel.set_device(&device.dev);
+
+  auto create = [&](std::string_view address) {
+    return &ossia::net::find_or_create_node(device.root, address);
+  };
+
+  SECTION("everything selected: the node joins the selection")
+  {
+    CHECK(sel.m_selection.contains(create("/bim/new")));
+  }
+
+  SECTION("after the recall of the first cue, which holds nothing")
+  {
+    c.recall(device.root, sel, "Init");
+    REQUIRE(sel.m_selection.empty());
+    create("/bim/new/deep");
+    CHECK(sel.m_selection.empty());
+  }
+
+  SECTION("after the recall of a name that does not exist")
+  {
+    c.recall(device.root, sel, "nope");
+    create("/new");
+    CHECK(sel.m_selection.empty());
+  }
+
+  SECTION("after everything is taken out: only what is below a selected node joins")
+  {
+    sel.namespace_deselect("/");
+    sel.namespace_select("/bim");
+    auto in = create("/bim/new/deep");
+    auto out = create("/foo/new");
+    CHECK(sel.m_selection.contains(in));
+    CHECK(sel.m_selection.contains(in->get_parent()));
+    CHECK(!sel.m_selection.contains(out));
+  }
+
+  sel.set_device(nullptr);
+}
