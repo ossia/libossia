@@ -79,6 +79,7 @@ set(PROJECT_SRCS
     src/remote.cpp
     src/router.cpp
     src/router.hpp
+    src/router_address.hpp
     src/search.hpp
     src/search.cpp
     src/search_filter.hpp

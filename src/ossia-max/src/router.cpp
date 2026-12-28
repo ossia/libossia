@@ -5,12 +5,6 @@
 #include <ossia-max/src/ossia-max.hpp>
 #include <ossia-max/src/router.hpp>
 
-#include <ossia/network/common/path.hpp>
-
-#include <boost/algorithm/string/predicate.hpp>
-
-#include <regex>
-
 using namespace ossia::max_binding;
 
 static void print_atom_list(std::string name, long argc, t_atom* argv)
@@ -74,7 +68,9 @@ extern "C" void* ossia_router_new(t_symbol* s, long argc, t_atom* argv)
 
   if(argc == 0)
   {
-    x->m_inlets.push_back(proxy_new(x, 2, 0L));
+    // One address, given by the right inlet: until then it takes nothing
+    x->m_patterns.resize(1);
+    x->m_inlets.push_back(proxy_new(x, 1, 0L));
     x->m_outlets.push_back(outlet_new(x, nullptr));
   }
   else
@@ -116,72 +112,17 @@ extern "C" void* ossia_router_new(t_symbol* s, long argc, t_atom* argv)
 
 void router::change_pattern(int index, std::string&& pattern)
 {
-  if(!pattern.empty() && pattern[0] == '/')
-  {
-    pattern = pattern.substr(1);
-  }
-
-  const bool simple = ossia::traversal::is_pattern(pattern);
-  ossia::net::expand_ranges(pattern); // FIXME check if this shouldn't be "canonicalize_str" ??
-  pattern = ossia::traversal::substitute_characters(pattern);
+  if(index < 0 || index >= std::ssize(m_patterns))
+    return;
 
   try
   {
-    m_patterns[index].pattern = pattern;
-    m_patterns[index].simple = simple;
-    if(!simple)
-      m_patterns[index].regex = std::regex("^/?" + pattern + "($|/)");
+    m_patterns[index].set(pattern);
   }
   catch(std::exception& e)
   {
     error("'%s' bad regex: %s", pattern.data(), e.what());
   }
-}
-
-static bool process_simple(router* x, const std::string& address, int i, long argc, t_atom* argv)
-{
-  const auto& pattern_regex = x->m_patterns[i].regex;
-
-  std::smatch smatch;
-  if(std::regex_search(address, smatch, pattern_regex))
-  {
-    const std::string& newaddress = (x->m_truncate) ? smatch.suffix() : address;
-    if(newaddress.size() > 0)
-    {
-      outlet_anything(x->m_outlets[i + 1], gensym(newaddress.c_str()), argc, argv);
-    }
-    else
-    {
-      outlet_list(x->m_outlets[i + 1], nullptr, argc, argv);
-    }
-
-    return true;
-  }
-
-  return false;
-}
-
-static bool process_regex(router* x, const std::string& address, int i, long argc, t_atom* argv)
-{
-  const auto& pattern_regex = x->m_patterns[i].regex;
-
-  std::smatch smatch;
-  if(std::regex_search(address, smatch, pattern_regex))
-  {
-    const std::string& newaddress = (x->m_truncate) ? smatch.suffix() : address;
-    if(newaddress.size() > 0)
-    {
-      outlet_anything(x->m_outlets[i + 1], gensym(newaddress.c_str()), argc, argv);
-    }
-    else
-    {
-      outlet_list(x->m_outlets[i + 1], nullptr, argc, argv);
-    }
-
-    return true;
-  }
-
-  return false;
 }
 
 void router::in_anything(router* x, t_symbol* s, long argc, t_atom* argv)
@@ -232,59 +173,11 @@ void router::in_anything(router* x, t_symbol* s, long argc, t_atom* argv)
     bool match = false;
     for(std::size_t i = 0; i < x->m_patterns.size(); i++)
     {
-      auto& pat = x->m_patterns[i];
-      auto outlet = x->m_outlets[i + 1];
-
-      if(pat.simple)
+      if(auto rest = x->m_patterns[i].match(address))
       {
-        if(address.starts_with('/'))
-        {
-          auto aa = address.substr(1);
-          if(aa.starts_with(pat.pattern))
-          {
-            auto aaa = aa.substr(pat.pattern.size());
-            if(aaa.empty() || aaa[0] == '/') {
-              match = true;
-              if(x->m_truncate)
-                process(aaa, outlet);
-              else
-                process(address, outlet);
-              break;
-            }
-          }
-        }
-        else
-        {
-          if(address.starts_with(pat.pattern))
-          {
-            auto aaa = address.substr(pat.pattern.size());
-            if(aaa.empty() || aaa[0] == '/') {
-              match = true;
-              if(x->m_truncate)
-                process(aaa, outlet);
-              else
-                process(address, outlet);
-              break;
-            }
-          }
-        }
-      }
-      else
-      {
-        const auto& pattern_regex = x->m_patterns[i].regex;
-
-        std::cmatch smatch;
-        if(std::regex_search(
-               address.data(), address.data() + address.size(), smatch, pattern_regex))
-        {
-          match = true;
-          if(x->m_truncate)
-            process(std::string_view(
-                        smatch.suffix().first, smatch.suffix().second - smatch.suffix().first), outlet);
-          else
-            process(address, outlet);
-          break;
-        }
+        match = true;
+        process(x->m_truncate ? *rest : address, x->m_outlets[i + 1]);
+        break;
       }
     }
 
