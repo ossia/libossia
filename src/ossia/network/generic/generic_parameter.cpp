@@ -339,7 +339,13 @@ void generic_parameter::on_first_callback_added()
 
 void generic_parameter::on_removing_last_callback()
 {
-  m_protocol.observe(*this, false);
+  if(!m_leftTree)
+    m_protocol.observe(*this, false);
+}
+
+void generic_parameter::left_tree()
+{
+  m_leftTree = true;
 }
 
 generic_parameter& generic_parameter::set_unit(const unit_t& v)

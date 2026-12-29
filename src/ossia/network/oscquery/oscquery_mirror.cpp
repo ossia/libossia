@@ -799,6 +799,7 @@ bool oscquery_mirror_protocol::on_WSMessage(
           get_ws_promise p;
           if(m_getWSPromises.try_dequeue(p))
           {
+            ossia::net::tree_reading reading{*m_device};
             auto node = ossia::net::find_node(m_device->get_root_node(), p.address);
 
             const rapidjson::Value* obj_value = data.get();
@@ -839,6 +840,7 @@ bool oscquery_mirror_protocol::on_WSMessage(
               auto path = get_string_view(it->name);
               if(!path.empty() && path[0] == '/')
               {
+                ossia::net::tree_reading reading{*m_device};
                 auto node = ossia::net::find_node(m_device->get_root_node(), path);
                 if(node)
                 {

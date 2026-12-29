@@ -66,6 +66,8 @@ public:
     return [&proto, &hdl](
                std::string_view path,
                string_map<std::string>&& parameters) -> ossia::net::server_reply {
+      // The host may remove what is found while the answer is written
+      ossia::net::tree_reading reading{proto.get_device()};
       // Here we handle the url elements relative to oscquery
       if(parameters.size() == 0)
       {

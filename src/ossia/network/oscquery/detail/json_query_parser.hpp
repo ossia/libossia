@@ -213,6 +213,7 @@ struct json_query_answerer
       Protocol& proto, const typename Protocol::connection_handler& hdl,
       const rapidjson::Document& doc)
   {
+    ossia::net::tree_reading reading{proto.get_device()};
     // First we find for a corresponding client
     auto clt = proto.find_client(hdl);
 
@@ -237,6 +238,7 @@ struct json_query_answerer
       Protocol& proto, const typename Protocol::connection_handler& hdl,
       const rapidjson::Document& doc)
   {
+    ossia::net::tree_reading reading{proto.get_device()};
     // First we find for a corresponding client
     auto clt = proto.find_client(hdl);
 

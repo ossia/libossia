@@ -8,6 +8,7 @@
 #include <ossia/network/generic/generic_device.hpp>
 #include <ossia/network/value/value.hpp>
 
+#include <atomic>
 #include <string>
 #include <thread>
 #include <vector>
@@ -86,7 +87,10 @@ public:
   void on_first_callback_added() final override;
   void on_removing_last_callback() final override;
 
+  void left_tree() final override;
+
 private:
+  std::atomic_bool m_leftTree{false};
   friend struct update_parameter_visitor;
 };
 }

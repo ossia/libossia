@@ -388,8 +388,11 @@ void minuit_protocol::on_received_message(
   else
   {
     if(m_device)
+    {
+      ossia::net::tree_reading reading{*m_device};
       ossia::minuit::minuit_message_handler::handleMinuitMessage(
           *this, *m_device, address, m);
+    }
   }
 
   m_lastRecvMessage = get_time();

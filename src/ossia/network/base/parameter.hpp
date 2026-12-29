@@ -63,6 +63,11 @@ public:
   ossia::net::node_base& get_node() const noexcept { return m_node; }
   virtual ossia::net::protocol_base& get_protocol() const noexcept;
 
+  //! Called by its node, once it gave it up and told the protocol. It may be
+  //! freed later (see tree_reading), when another parameter has its address: it
+  //! says nothing of that address to the protocol any more.
+  virtual void left_tree() { }
+
   /// Value getters ///
   /**
    * @brief pull_value

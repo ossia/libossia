@@ -800,6 +800,7 @@ bool oscquery_mirror_asio_protocol::on_value_http_message(
       return false;
     }
 
+    ossia::net::tree_reading reading{*m_device};
     auto node = ossia::net::find_node(m_device->get_root_node(), address);
 
     const rapidjson::Value* obj_value = data.get();

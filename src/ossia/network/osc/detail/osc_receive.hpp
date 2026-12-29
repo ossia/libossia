@@ -138,6 +138,8 @@ void on_input_message(
     std::string_view addr_txt, F&& f, const ossia::net::listened_parameters& listening,
     ossia::net::device_base& dev, network_logger& logger)
 {
+  // Another thread may remove the node while the message is applied to it
+  tree_reading reading{dev};
   auto addr = listening.find(addr_txt);
 
   if(addr && *addr)
