@@ -324,6 +324,69 @@ TEST_CASE("Time not read yet is folded into the next frame", "[telemetry][bench]
   CHECK(a.latest().window_frames == 2 * frames);
 }
 
+TEST_CASE(
+    "A playhead that leaves late does not take the next one with it",
+    "[telemetry][playhead]")
+{
+  arena a{0, 0, 2};
+  a.set_publish_interval(frames);
+  const auto first = std::make_shared<playhead_tap>();
+  const auto second = std::make_shared<playhead_tap>();
+  const auto adjacent = std::make_shared<playhead_tap>();
+  auto initial = first;
+  auto other = adjacent;
+  a.attach_playhead(0, 1, initial);
+  a.attach_playhead(1, 1, other);
+  CHECK(!initial);
+  CHECK(!other);
+  first->running = adjacent->running = true;
+  first->date = 50;
+  adjacent->date = 75;
+  a.tick(frames, 48000); // Leave the first generation unread.
+
+  auto replacement = second;
+  a.attach_playhead(0, 2, replacement);
+  CHECK(replacement == first);
+  std::shared_ptr<playhead_tap> late;
+  a.detach_playhead(0, 1, late);
+  CHECK(!late);
+  std::shared_ptr<playhead_tap> outside;
+  a.detach_playhead(a.playhead_capacity(), 2, outside);
+  CHECK(!outside);
+
+  second->running = true;
+  for(const auto date : {100, 250})
+  {
+    second->date = date;
+    a.tick(frames, 48000);
+    REQUIRE(a.consume());
+    const auto& playheads = a.latest().playheads;
+    CHECK(playheads[0].generation == 2);
+    CHECK(playheads[0].running);
+    CHECK(playheads[0].date == date);
+    CHECK(playheads[1].generation == 1);
+    CHECK(playheads[1].running);
+    CHECK(playheads[1].date == 75);
+  }
+
+  std::shared_ptr<playhead_tap> retired;
+  a.detach_playhead(0, 2, retired);
+  CHECK(retired == second);
+  std::shared_ptr<playhead_tap> duplicate;
+  a.detach_playhead(0, 2, duplicate);
+  CHECK(!duplicate);
+  adjacent->date = 300;
+  a.tick(frames, 48000);
+  REQUIRE(a.consume());
+  const auto& playheads = a.latest().playheads;
+  CHECK(playheads[0].generation == 0);
+  CHECK(!playheads[0].running);
+  CHECK(playheads[0].date == 0);
+  CHECK(playheads[1].generation == 1);
+  CHECK(playheads[1].running);
+  CHECK(playheads[1].date == 300);
+}
+
 TEST_CASE("A playhead publishes its latest position", "[telemetry][playhead]")
 {
   arena a{0, 0, 2};
