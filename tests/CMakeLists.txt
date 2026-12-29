@@ -315,6 +315,27 @@ if(OSSIA_PROTOCOL_OSCQUERY)
   ossia_add_test(WebSocketServerBeastCloseTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/WebSocketServerBeastCloseTest.cpp")
   ossia_add_test(OSCQueryServerBeastTest  "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSCQueryServerBeastTest.cpp")
   ossia_add_test(OSCQueryPortZeroTest     "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSCQueryPortZeroTest.cpp")
+  # libossia starts Winsock itself, when it is first used and not when it is
+  # loaded: programs of their own, without the WSAStartup of the other tests.
+  # A static libossia: with a DLL, the asio of the program itself starts it.
+  if(MSVC AND OSSIA_STATIC)
+    add_executable(ossia_WinsockTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/WinsockTest.cpp")
+    target_compile_options(ossia_WinsockTest PRIVATE ${OSSIA_COMPILE_OPTIONS})
+    target_link_libraries(ossia_WinsockTest PRIVATE ${OSSIA_LINK_OPTIONS} ossia)
+    foreach(_use classic asio resolve websocket mirror context)
+      add_test(NAME ossia_target_WinsockTest_${_use} COMMAND ossia_WinsockTest ${_use})
+    endforeach()
+
+    add_library(ossia_WinsockDll MODULE "${CMAKE_CURRENT_SOURCE_DIR}/Network/WinsockDll.cpp")
+    target_compile_options(ossia_WinsockDll PRIVATE ${OSSIA_COMPILE_OPTIONS})
+    target_link_libraries(ossia_WinsockDll PRIVATE ${OSSIA_LINK_OPTIONS} ossia)
+    add_executable(ossia_WinsockDllTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/WinsockDllTest.cpp")
+    add_dependencies(ossia_WinsockDllTest ossia_WinsockDll)
+    foreach(_server asio classic)
+      add_test(NAME ossia_target_WinsockDllTest_${_server}
+               COMMAND ossia_WinsockDllTest $<TARGET_FILE:ossia_WinsockDll> ${_server})
+    endforeach()
+  endif()
   ossia_add_test(OSCQueryRename "Network/OSCQuery_rename.cpp")
 endif()
 

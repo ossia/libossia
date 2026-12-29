@@ -20,6 +20,7 @@
 #endif
 
 #include <ossia/detail/logger.hpp>
+#include <ossia/network/context_functions.hpp>
 
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
@@ -34,6 +35,8 @@ using strand_type
 struct network_context
 {
   boost::asio::io_context context;
+
+  network_context() { start_winsock(); }
 
   void run()
   {

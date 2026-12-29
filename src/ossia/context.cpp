@@ -16,6 +16,7 @@
 #include <ossia/detail/any_map.hpp>
 #include <ossia/detail/callback_container.hpp>
 #include <ossia/detail/thread.hpp>
+#include <ossia/network/context_functions.hpp>
 
 #include <smallfun.hpp>
 
@@ -26,6 +27,8 @@
 #endif
 
 // https://svn.boost.org/trac10/ticket/3605
+// asio does not start Winsock from its global objects, which a DLL builds under
+// the loader lock: ossia::net::start_winsock() does, later.
 #if defined(_MSC_VER)
 #include <boost/asio/detail/winsock_init.hpp>
 #pragma warning(push)
@@ -75,6 +78,7 @@ static void ossia_global_init()
 #if defined(_WIN32) && !defined(_MSC_VER)
     static boost::asio::detail::winsock_init<>::manual manual_winsock_init;
 #endif
+    ossia::net::start_winsock();
 
 // Register QML types
 #if defined(QT_QML_LIB)

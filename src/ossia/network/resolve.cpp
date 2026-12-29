@@ -1,5 +1,7 @@
 #include "resolve.hpp"
 
+#include <ossia/network/context_functions.hpp>
+
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/basic_resolver.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -174,6 +176,7 @@ resolve_sync_v4(const std::string_view host, const std::string_view port)
       }
     }
 
+    ossia::net::start_winsock();
     boost::asio::io_context io_service;
     typename Proto::resolver resolver(io_service);
 

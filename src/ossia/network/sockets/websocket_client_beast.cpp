@@ -1,4 +1,5 @@
 #include <ossia/network/sockets/websocket_client_beast.hpp>
+#include <ossia/network/context_functions.hpp>
 #include <ossia/network/sockets/websocket_frame_layer.hpp>
 #include <ossia/network/sockets/websocket_write_queue.hpp>
 
@@ -860,6 +861,9 @@ void websocket_client_beast::connect(const std::string& uri)
 {
   if(m_session->stopped)
     return;
+
+  // The io_context may be the client's own, or the program's
+  start_winsock();
 
   auto parsed = parse_websocket_uri(uri);
   if(parsed.secure)
