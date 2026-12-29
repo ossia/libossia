@@ -75,7 +75,15 @@ public:
     auto addr = boost::asio::ip::make_address(conf.bind);
     proto::endpoint ep{addr, conf.port};
     m_acceptor.open(ep.protocol());
+#if defined(_WIN32)
+    // On Windows SO_REUSEADDR lets two sockets listen on one port, and a client
+    // reaches either; as in websocket_server_beast.cpp
+    m_acceptor.set_option(
+        boost::asio::detail::socket_option::boolean<SOL_SOCKET, SO_EXCLUSIVEADDRUSE>{
+            true});
+#else
     m_acceptor.set_option(boost::asio::socket_base::reuse_address(true));
+#endif
     if(addr.is_v6())
     {
       boost::system::error_code ec;

@@ -62,6 +62,7 @@ endif()
 
 
 ossia_add_test(OSCTest   "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSCTest.cpp")
+ossia_add_test(TCPServerPortTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/TCPServerPortTest.cpp")
 ossia_add_test(OSCReceiverTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/OSCReceiverTest.cpp")
 ossia_add_test(ZeroconfServerFdTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/ZeroconfServerFdTest.cpp")
 
