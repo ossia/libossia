@@ -230,6 +230,14 @@ void arena::attach_playhead(
   src.generation = generation;
 }
 
+void arena::detach_playhead(
+    std::size_t index, uint32_t generation, std::shared_ptr<playhead_tap>& tap) noexcept
+{
+  if(index < m_playheadSources.size()
+     && m_playheadSources[index].generation == generation)
+    attach_playhead(index, 0, tap);
+}
+
 void arena::accumulate_hardware(const ossia::audio_tick_state& st) noexcept
 {
   for(auto& src : m_sources)
