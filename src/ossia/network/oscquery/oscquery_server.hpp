@@ -4,6 +4,7 @@
 #include <ossia/detail/mutex.hpp>
 #include <ossia/network/base/listening.hpp>
 #include <ossia/network/base/protocol.hpp>
+#include <ossia/network/context_functions.hpp>
 #include <ossia/network/generic/generic_device.hpp>
 #include <ossia/network/sockets/websocket_reply.hpp>
 #include <ossia/network/zeroconf/zeroconf.hpp>
@@ -134,7 +135,8 @@ private:
   on_BinaryWSrequest(const connection_handler& hdl, const std::string& message);
 
   std::unique_ptr<osc::receiver> m_oscServer;
-  std::unique_ptr<ossia::net::websocket_server_interface> m_websocketServer;
+  ossia::net::network_context_ptr m_wsContext;
+  std::shared_ptr<ossia::net::websocket_server_interface> m_websocketServer;
 
   net::zeroconf_server m_zeroconfServerWS;
   net::zeroconf_server m_zeroconfServerOSC;

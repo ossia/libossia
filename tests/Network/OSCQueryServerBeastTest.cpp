@@ -98,6 +98,81 @@ TEST_CASE("oscquery_legacy_server_destroyed_with_ws_client", "[oscquery][lifetim
   CHECK(std::chrono::steady_clock::now() - t0 < 2s);
 }
 
+namespace
+{
+//! A legacy server device with one WebSocket client, once it is connected
+struct legacy_server_with_client
+{
+  legacy_server_with_client()
+  {
+    auto p = std::make_unique<legacy_server>(0, ws_port);
+    proto = p.get();
+    connect_signals(*p, log);
+    dev = std::make_shared<generic_device>(std::move(p), "dev");
+    REQUIRE(peer.connect(ws_port));
+    REQUIRE(wait_until([&] {
+      std::lock_guard l{log.mutex};
+      return log.connected.size() == 1;
+    }));
+  }
+
+  //! The close the client reads once it reads again
+  bool reads_close(boost::beast::websocket::close_code expected)
+  {
+    boost::beast::flat_buffer buffer;
+    peer.run_op(
+        [&](auto done) {
+      peer.ws.async_read(buffer, [done](boost::system::error_code ec, std::size_t) {
+        done(ec);
+      });
+    },
+        3s);
+    return peer.error == boost::beast::websocket::error::closed
+           && peer.ws.reason().code == expected;
+  }
+
+  const uint16_t ws_port = free_port();
+  signal_log log;
+  legacy_server* proto{};
+  std::shared_ptr<generic_device> dev;
+  ws_peer peer;
+};
+}
+
+TEST_CASE("oscquery_legacy_server_stops_at_once_with_a_silent_ws_client", "[oscquery][lifetime]")
+{
+  // Connected, never reads, so never answers the close
+  legacy_server_with_client s;
+  const auto t0 = std::chrono::steady_clock::now();
+  REQUIRE(returns_within([dev = std::move(s.dev)]() mutable { dev.reset(); }, 10s));
+  CHECK(std::chrono::steady_clock::now() - t0 < 500ms);
+}
+
+TEST_CASE("oscquery_legacy_server_destroyed_closes_its_clients", "[oscquery][lifetime]")
+{
+  legacy_server_with_client s;
+  REQUIRE(returns_within([dev = std::move(s.dev)]() mutable { dev.reset(); }, 10s));
+  CHECK(s.reads_close(boost::beast::websocket::close_code::going_away));
+}
+
+TEST_CASE("oscquery_legacy_server_stopped_closes_its_clients", "[oscquery][lifetime]")
+{
+  legacy_server_with_client s;
+  const auto t0 = std::chrono::steady_clock::now();
+  REQUIRE(returns_within([&] { s.proto->stop(); }, 10s));
+  CHECK(std::chrono::steady_clock::now() - t0 < 500ms);
+  CHECK(s.reads_close(boost::beast::websocket::close_code::going_away));
+}
+
+TEST_CASE("oscquery_legacy_server_created_and_destroyed_at_once", "[oscquery][lifetime]")
+{
+  for(int i = 0; i < 200; i++)
+  {
+    generic_device dev{std::make_unique<legacy_server>(0, 0), "dev"};
+  }
+  SUCCEED();
+}
+
 TEST_CASE("oscquery_asio_server_destroyed_with_ws_client", "[oscquery][lifetime]")
 {
   auto ctx = std::make_shared<network_context>();
