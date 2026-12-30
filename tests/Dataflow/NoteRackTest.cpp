@@ -1181,7 +1181,7 @@ static libremidi::ump m2(int status, int a, int b, uint32_t v, int64_t at)
 {
   return raw(0x40000000u | status << 16 | a << 8 | b, v, at);
 }
-static void near(const points& a, const points& b)
+static void check_points_near(const points& a, const points& b)
 {
   REQUIRE(a.size() == b.size());
   for(std::size_t i = 0; i < a.size(); i++)
@@ -1210,7 +1210,7 @@ TEST_CASE("A pad says its hits at their sample", "[note_rack][events]")
     CHECK(
         p->numbers(rack_event::gate)
         == points{{10, 1.f}, {40, 0.f}, {100, 1.f}, {200, 0.f}, {200, 1.f}, {600, 0.f}});
-    near(
+    check_points_near(
         p->numbers(rack_event::velocity),
         {{10, 1.f}, {100, 64 / 127.f}, {200, 32 / 127.f}});
     CHECK(p->said[int(rack_event::on)][0].second.target<ossia::impulse>());
@@ -1242,7 +1242,7 @@ TEST_CASE("A pad says its hits at their sample", "[note_rack][events]")
   {
     r.to_play = {m2(0x90, 36, 0, 0x80000000u, 10)};
     r.run_to(512);
-    near(p->numbers(rack_event::velocity), {{10, 0.5f}});
+    check_points_near(p->numbers(rack_event::velocity), {{10, 0.5f}});
   }
 }
 
@@ -1302,8 +1302,9 @@ TEST_CASE("A pad has the pressure of its notes", "[note_rack][events]")
            m2(0xA0, 38, 0, 0x40000000u, 40), m1(0x80, 36, 0, 50),
            m1(0xA0, 36, 64, 60), m1(0x90, 36, 100, 700)};
     r.run_to(1024);
-    near(a->numbers(rack_event::pressure), {{10, 0.f}, {30, 1.f}, {700, 0.f}});
-    near(b->numbers(rack_event::pressure), {{20, 0.f}, {40, 0.25f}});
+    check_points_near(
+        a->numbers(rack_event::pressure), {{10, 0.f}, {30, 1.f}, {700, 0.f}});
+    check_points_near(b->numbers(rack_event::pressure), {{20, 0.f}, {40, 0.25f}});
   }
   SECTION("that of the channel, for all that it holds")
   {
@@ -1311,8 +1312,10 @@ TEST_CASE("A pad has the pressure of its notes", "[note_rack][events]")
         = {m1(0x90, 36, 100, 10), m1(0xD0, 127, 0, 20), m1(0x90, 38, 100, 30),
            m2(0xD0, 0, 0, 0x80000000u, 40), m1(0x80, 36, 0, 50), m1(0xD0, 0, 0, 60)};
     r.run_to(512);
-    near(a->numbers(rack_event::pressure), {{10, 0.f}, {20, 1.f}, {40, 0.5f}});
-    near(b->numbers(rack_event::pressure), {{30, 0.f}, {40, 0.5f}, {60, 0.f}});
+    check_points_near(
+        a->numbers(rack_event::pressure), {{10, 0.f}, {20, 1.f}, {40, 0.5f}});
+    check_points_near(
+        b->numbers(rack_event::pressure), {{30, 0.f}, {40, 0.5f}, {60, 0.f}});
   }
   SECTION("one that comes with the hit counts, before the note or after")
   {
@@ -1330,7 +1333,7 @@ TEST_CASE("A pad has the pressure of its notes", "[note_rack][events]")
         = {m1(0x90, 36, 100, 10), m1(0x91, 36, 100, 20), m1(0xD0, 127, 0, 30),
            m1(0xD1, 64, 0, 40),   m1(0x81, 36, 0, 50),   m1(0xD0, 127, 0, 60)};
     r.run_to(512);
-    near(
+    check_points_near(
         a->numbers(rack_event::pressure),
         {{10, 0.f}, {20, 0.f}, {40, 64 / 127.f}, {50, 1.f}, {60, 1.f}});
   }
@@ -1357,12 +1360,13 @@ TEST_CASE("Each pad has the expression of its own MPE notes", "[note_rack][event
          m1(0xB2, 74, 0, 640),   m1(0xE0, 0, 0x50, 700), m1(0x81, 36, 0, 710),
          m1(0xE1, 0, 0x40, 720), m1(0xD1, 0, 0, 730)};
   r.run_to(1024);
-  near(a->numbers(rack_event::bend), {{601, 0.5f}, {700, 0.75f}});
-  near(a->numbers(rack_event::slide), {{601, 1.f}});
-  near(a->numbers(rack_event::pressure), {{601, 0.f}, {630, 1.f}});
-  near(b->numbers(rack_event::bend), {{610, 0.f}, {620, -1.f}, {700, -0.75f}});
-  near(b->numbers(rack_event::slide), {{610, 0.5f}, {640, 0.f}});
-  near(b->numbers(rack_event::pressure), {{610, 0.f}});
+  check_points_near(a->numbers(rack_event::bend), {{601, 0.5f}, {700, 0.75f}});
+  check_points_near(a->numbers(rack_event::slide), {{601, 1.f}});
+  check_points_near(a->numbers(rack_event::pressure), {{601, 0.f}, {630, 1.f}});
+  check_points_near(
+      b->numbers(rack_event::bend), {{610, 0.f}, {620, -1.f}, {700, -0.75f}});
+  check_points_near(b->numbers(rack_event::slide), {{610, 0.5f}, {640, 0.f}});
+  check_points_near(b->numbers(rack_event::pressure), {{610, 0.f}});
   CHECK(
       a->received
       == events{
@@ -1391,8 +1395,8 @@ TEST_CASE("The zones of MPE have their own masters", "[note_rack][events]")
   r.run_to(512);
   r.to_play = {m1(0xD0, 127, 0, 600), m1(0xDF, 64, 0, 610)};
   r.run_to(1024);
-  near(low->numbers(rack_event::pressure), {{10, 0.f}, {600, 1.f}});
-  near(high->numbers(rack_event::pressure), {{10, 0.f}, {610, 64 / 127.f}});
+  check_points_near(low->numbers(rack_event::pressure), {{10, 0.f}, {600, 1.f}});
+  check_points_near(high->numbers(rack_event::pressure), {{10, 0.f}, {610, 64 / 127.f}});
 }
 
 TEST_CASE("A note comes after what its channels had", "[note_rack][events]")
@@ -1420,8 +1424,8 @@ TEST_CASE("The channel of MIDI 1 speaks to the pads it holds", "[note_rack][even
       = {m1(0x90, 36, 100, 10), m1(0x91, 38, 100, 20), m1(0xE0, 0x7F, 0x7F, 30),
          m1(0xE1, 0, 0, 40)};
   r.run_to(512);
-  near(a->numbers(rack_event::bend), {{10, 0.f}, {30, 1.f}});
-  near(b->numbers(rack_event::bend), {{20, 0.f}, {40, -1.f}});
+  check_points_near(a->numbers(rack_event::bend), {{10, 0.f}, {30, 1.f}});
+  check_points_near(b->numbers(rack_event::bend), {{20, 0.f}, {40, -1.f}});
   CHECK(a->received == events{{10, "on 60"}, {30, "cc 127"}});
   CHECK(b->received == events{{20, "on 60"}, {40, "cc 0"}});
 }
@@ -1438,10 +1442,10 @@ TEST_CASE("The expression of a note in MIDI 2", "[note_rack][events]")
          m2(0x60, 36, 0, 0xFFFFFFFFu, 20), m2(0x00, 38, 74, 0xFFFFFFFFu, 30),
          m2(0xE0, 0, 0, 0x40000000u, 40),  m2(0xB0, 74, 0, 0x40000000u, 50)};
   r.run_to(512);
-  near(a->numbers(rack_event::bend), {{10, 0.f}, {20, 1.f}, {40, 0.5f}});
-  near(b->numbers(rack_event::bend), {{10, 0.f}, {40, -0.5f}});
-  near(a->numbers(rack_event::slide), {{10, 0.5f}, {50, 0.25f}});
-  near(b->numbers(rack_event::slide), {{10, 0.5f}, {30, 1.f}, {50, 0.25f}});
+  check_points_near(a->numbers(rack_event::bend), {{10, 0.f}, {20, 1.f}, {40, 0.5f}});
+  check_points_near(b->numbers(rack_event::bend), {{10, 0.f}, {40, -0.5f}});
+  check_points_near(a->numbers(rack_event::slide), {{10, 0.5f}, {50, 0.25f}});
+  check_points_near(b->numbers(rack_event::slide), {{10, 0.5f}, {30, 1.f}, {50, 0.25f}});
 }
 
 TEST_CASE("The expression of a note goes with it", "[note_rack][events]")
@@ -1457,12 +1461,12 @@ TEST_CASE("The expression of a note goes with it", "[note_rack][events]")
            m2(0xA2, 36, 0, 0x80000000u, 32), m2(0x82, 36, 0, 0, 40),
            m2(0xE1, 0, 0, 0x80000000u, 50)};
     r.run_to(512);
-    near(
+    check_points_near(
         p->numbers(rack_event::bend),
         {{10, 0.f}, {20, 0.f}, {30, 0.75f}, {40, 0.f}, {50, 0.f}});
-    near(
+    check_points_near(
         p->numbers(rack_event::slide), {{10, 0.5f}, {20, 0.5f}, {31, 1.f}, {40, 0.5f}});
-    near(
+    check_points_near(
         p->numbers(rack_event::pressure), {{10, 0.f}, {20, 0.f}, {32, 0.5f}, {40, 0.f}});
   }
   SECTION("What came for one below is there when it is the last")
@@ -1472,9 +1476,11 @@ TEST_CASE("The expression of a note goes with it", "[note_rack][events]")
            m2(0x61, 36, 0, 0xFFFFFFFFu, 30), m2(0xA1, 36, 0, 0xFFFFFFFFu, 31),
            m2(0xB1, 74, 0, 0, 32),           m2(0x82, 36, 0, 0, 40)};
     r.run_to(512);
-    near(p->numbers(rack_event::bend), {{10, 0.f}, {20, 0.f}, {40, 1.f}});
-    near(p->numbers(rack_event::pressure), {{10, 0.f}, {20, 0.f}, {40, 1.f}});
-    near(p->numbers(rack_event::slide), {{10, 0.5f}, {20, 0.5f}, {40, 0.f}});
+    check_points_near(p->numbers(rack_event::bend), {{10, 0.f}, {20, 0.f}, {40, 1.f}});
+    check_points_near(
+        p->numbers(rack_event::pressure), {{10, 0.f}, {20, 0.f}, {40, 1.f}});
+    check_points_near(
+        p->numbers(rack_event::slide), {{10, 0.5f}, {20, 0.5f}, {40, 0.f}});
   }
   SECTION("struck again, it starts from the middle")
   {
@@ -1482,7 +1488,7 @@ TEST_CASE("The expression of a note goes with it", "[note_rack][events]")
         = {m2(0x91, 36, 0, 0xFFFF0000u, 10), m2(0x61, 36, 0, 0xFFFFFFFFu, 30),
            m2(0x91, 36, 0, 0xFFFF0000u, 40)};
     r.run_to(512);
-    near(p->numbers(rack_event::bend), {{10, 0.f}, {30, 1.f}, {40, 0.f}});
+    check_points_near(p->numbers(rack_event::bend), {{10, 0.f}, {30, 1.f}, {40, 0.f}});
   }
 }
 
