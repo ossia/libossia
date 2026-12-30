@@ -38,7 +38,7 @@ struct seek_lists
   //! The states at the position
   std::vector<seek_state> states;
 };
-thread_local constinit seek_lists g_seek;
+thread_local seek_lists g_seek;
 constinit std::atomic<uint64_t> g_serial{};
 
 template <typename T, typename F>
