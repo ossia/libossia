@@ -335,7 +335,8 @@ TEST_CASE("What a cable that is off does to the nodes depends on its type", "[in
     // A delayed strict cable needs something in its buffer to start
     if(t.late)
       send();
-    CHECK(send() == values{{3, value - float(t.late)}, {5, 100.f}});
+    const auto actual = send();
+    CHECK(actual == values{{3, value - float(t.late)}, {5, 100.f}});
     CHECK(r.a->to_send.empty());
     CHECK(!written());
   };
