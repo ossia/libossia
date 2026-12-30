@@ -616,8 +616,8 @@ struct nested_fixture : graph_fixture
   void step(int64_t from, int64_t to)
   {
     token_request t{};
-    t.prev_date = time_value{from};
-    t.date = time_value{to};
+    t.prev_date = ossia::time_value{from};
+    t.date = ossia::time_value{to};
     t.parent_duration = 100000_tv;
     t.speed = 1.;
     t.tempo = ossia::root_tempo;

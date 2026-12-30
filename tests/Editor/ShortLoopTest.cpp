@@ -43,9 +43,9 @@ using namespace ossia;
 constexpr int rate = 48000;
 constexpr int64_t flicks = flicks_per_second<int64_t> / rate;
 
-time_value at(double samples)
+ossia::time_value at(double samples)
 {
-  return time_value{std::llround(samples * flicks)};
+  return ossia::time_value{std::llround(samples * flicks)};
 }
 
 struct audio_sink final : nonowning_graph_node
@@ -75,8 +75,8 @@ struct other_process final : time_process
 {
   int64_t passes{};
   void state(const token_request& t) override { passes += t.discontinuity; }
-  void offset_impl(time_value) override { }
-  void transport_impl(time_value) override { }
+  void offset_impl(ossia::time_value) override { }
+  void transport_impl(ossia::time_value) override { }
 };
 
 enum class source
@@ -394,7 +394,9 @@ TEST_CASE("loops: a part of the content, each sample", "[loop][track][launcher]"
   CAPTURE(bs, l.content, l.from, l.start, l.length, from == source::mapped, cut, launched);
 
   const auto loop = clip_loop::of(
-      {.loop_start = time_value{l.start}, .loop_length = time_value{l.length}}, l.content);
+      {.loop_start = ossia::time_value{l.start},
+       .loop_length = ossia::time_value{l.length}},
+      l.content);
   const auto expected = [&](int64_t date) {
     if(date < 0)
       return 0.;

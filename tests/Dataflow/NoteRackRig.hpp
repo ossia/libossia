@@ -269,17 +269,22 @@ struct rack_rig
   {
     const int64_t to = date + frames;
     token_request tk{
-        time_value{date},     time_value{to}, time_value{1 << 30}, time_value{0}, 1.,
-        time_signature{4, 4}, 120.};
+        ossia::time_value{date},
+        ossia::time_value{to},
+        ossia::time_value{1 << 30},
+        ossia::time_value{0},
+        1.,
+        time_signature{4, 4},
+        120.};
     const auto ask = [&](graph_node& n) {
       if(parts.empty())
         n.request(tk);
       for(const auto [from, end] : parts)
       {
         auto part = tk;
-        part.prev_date = time_value{date + from};
-        part.date = time_value{date + end};
-        part.offset = time_value{from};
+        part.prev_date = ossia::time_value{date + from};
+        part.date = ossia::time_value{date + end};
+        part.offset = ossia::time_value{from};
         part.start_sample = from;
         part.length_sample = end - from;
         n.request(part);

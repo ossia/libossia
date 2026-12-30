@@ -199,8 +199,13 @@ struct rig
     const int64_t from = date + begin;
     const int64_t to = date + end;
     token_request tk{
-        time_value{from},  time_value{to}, time_value{1 << 30}, time_value{begin}, 1.,
-        time_signature{4, 4}, 480.};
+        ossia::time_value{from},
+        ossia::time_value{to},
+        ossia::time_value{1 << 30},
+        ossia::time_value{begin},
+        1.,
+        time_signature{4, 4},
+        480.};
     tk.start_sample = begin;
     tk.length_sample = end - begin;
     tk.musical_start_position = from / q;

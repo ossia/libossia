@@ -69,8 +69,8 @@ struct fixture
   std::shared_ptr<time_sync> start = std::make_shared<time_sync>();
   std::shared_ptr<time_sync> end = std::make_shared<time_sync>();
   std::shared_ptr<time_interval> root = time_interval::create(
-      {}, *add_event(*start), *add_event(*end), time_value{1000000}, time_value{1000000},
-      time_value{1000000});
+      {}, *add_event(*start), *add_event(*end), ossia::time_value{1000000},
+      ossia::time_value{1000000}, ossia::time_value{1000000});
 
   fixture()
   {
@@ -108,7 +108,7 @@ struct fixture
   {
     std::vector<timed_message_list::event> events;
     for(auto [date, target, value] : entries)
-      events.push_back({time_value{date}, uint32_t(target), value});
+      events.push_back({ossia::time_value{date}, uint32_t(target), value});
     auto list = std::make_unique<timed_message_list>(
         std::vector<timed_message_list::target>{
             {destination{*a}, State}, {destination{*b}, State}, {destination{*e}, Event}},
@@ -122,7 +122,7 @@ struct fixture
   void tick(time_interval& itv, int64_t duration = buffer)
   {
     st.begin_tick();
-    itv.tick(time_value{duration}, token_request{});
+    itv.tick(ossia::time_value{duration}, token_request{});
     graph->state(st);
     st.commit();
   }
@@ -173,7 +173,7 @@ TEST_CASE(
   {
     INFO("tick " << t);
     f.st.begin_tick();
-    f.root->tick(time_value{f.buffer}, token_request{});
+    f.root->tick(ossia::time_value{f.buffer}, token_request{});
     if(t == 1)
       state->request(token_request{});
     from_messages->request(token_request{});
@@ -201,7 +201,8 @@ TEST_CASE(
     f.tick();
     f.take();
     const auto seek = [&](int64_t date) {
-      transport ? f.root->transport(time_value{date}) : f.root->offset(time_value{date});
+      transport ? f.root->transport(ossia::time_value{date})
+                : f.root->offset(ossia::time_value{date});
     };
 
     seek(400);
@@ -237,7 +238,7 @@ TEST_CASE(
 {
   fixture f;
   auto p = f.make({{10, 0, 1}, {20, 2, 2}, {520, 1, 3}, {550, 2, 4}, {590, 0, 5}});
-  p->set_start_offset(time_value{500});
+  p->set_start_offset(ossia::time_value{500});
   SECTION("Trimmed")
   {
     f.root->add_time_process(p);
@@ -250,7 +251,7 @@ TEST_CASE(
   SECTION("Looped, wrapping inside a tick")
   {
     p->set_loops(true);
-    p->set_loop_duration(time_value{150});
+    p->set_loop_duration(ossia::time_value{150});
     f.root->add_time_process(p);
     f.root->start();
     f.tick();
@@ -265,10 +266,10 @@ TEST_CASE(
   SECTION("Seeking in a later pass")
   {
     p->set_loops(true);
-    p->set_loop_duration(time_value{150});
+    p->set_loop_duration(ossia::time_value{150});
     f.root->add_time_process(p);
     f.root->start();
-    f.root->offset(time_value{360});
+    f.root->offset(ossia::time_value{360});
     f.tick(20);
     CHECK(f.take() == sends{{'a', 5}, {'b', 3}});
   }
@@ -279,7 +280,7 @@ TEST_CASE("What an earlier pass of a loop left is sent after a seek", "[timed_me
   fixture f;
   auto p = f.make({{50, 1, 1}, {250, 1, 2}, {300, 0, 7}, {320, 2, 9}, {450, 0, 8}});
   p->set_loops(true);
-  p->set_loop_duration(time_value{400});
+  p->set_loop_duration(ossia::time_value{400});
   f.root->add_time_process(p);
   f.root->start();
 
@@ -290,7 +291,7 @@ TEST_CASE("What an earlier pass of a loop left is sent after a seek", "[timed_me
     CHECK(f.a->value() == ossia::value{7});
     CHECK(f.b->value() == ossia::value{1});
     f.take();
-    f.root->offset(time_value{500});
+    f.root->offset(ossia::time_value{500});
     f.tick();
     CHECK(f.take() == sends{{'a', 7}, {'b', 1}});
     f.tick();
@@ -298,13 +299,13 @@ TEST_CASE("What an earlier pass of a loop left is sent after a seek", "[timed_me
   }
   SECTION("Not in the first pass")
   {
-    f.root->offset(time_value{100});
+    f.root->offset(ossia::time_value{100});
     f.tick();
     CHECK(f.take() == sends{{'b', 1}});
   }
   SECTION("At the start of a pass, and not at each one after it")
   {
-    f.root->offset(time_value{800});
+    f.root->offset(ossia::time_value{800});
     f.tick(50);
     CHECK(f.take() == sends{{'b', 2}, {'a', 7}});
     for(int i = 0; i < 3; i++)
@@ -315,10 +316,10 @@ TEST_CASE("What an earlier pass of a loop left is sent after a seek", "[timed_me
   }
   SECTION("Across the end of the pass")
   {
-    f.root->offset(time_value{690});
+    f.root->offset(ossia::time_value{690});
     f.tick(110);
     CHECK(f.take() == sends{{'a', 7}, {'b', 2}, {'a', 7}, {'e', 9}});
-    f.root->offset(time_value{610});
+    f.root->offset(ossia::time_value{610});
     f.tick(300);
     CHECK(f.take() == sends{{'a', 7}, {'b', 1}, {'b', 2}, {'a', 7}, {'e', 9}, {'b', 1}});
   }
@@ -327,7 +328,7 @@ TEST_CASE("What an earlier pass of a loop left is sent after a seek", "[timed_me
     const bool bypass = GENERATE(false, true);
     const auto silence = [&](bool b) { bypass ? p->bypass(b) : p->mute(b); };
     silence(true);
-    f.root->offset(time_value{500});
+    f.root->offset(ossia::time_value{500});
     f.tick();
     CHECK(f.take() == sends{});
     silence(false);
@@ -389,9 +390,10 @@ TEST_CASE(
       auto sync = std::make_shared<time_sync>();
       sc->add_time_sync(sync);
       events.push_back(add_event(*sync));
-      intervals.push_back(time_interval::create(
-          {}, *events[i], *events[i + 1], time_value{300}, time_value{300},
-          time_value{300}));
+      intervals.push_back(
+          time_interval::create(
+              {}, *events[i], *events[i + 1], ossia::time_value{300},
+              ossia::time_value{300}, ossia::time_value{300}));
       sc->add_time_interval(intervals.back());
     }
     // The message at 350 is after the end of its interval
@@ -402,7 +404,8 @@ TEST_CASE(
     f.root->start();
     f.tick(1);
     f.take();
-    transport ? f.root->transport(time_value{400}) : f.root->offset(time_value{400});
+    transport ? f.root->transport(ossia::time_value{400})
+              : f.root->offset(ossia::time_value{400});
     // The later one of a is in the interval that plays
     CHECK(f.take() == (transport ? sends{} : sends{{'b', 2}}));
     f.tick(10);
@@ -427,30 +430,28 @@ TEST_CASE(
   };
 
   // Stopped and started where it was, on the date of messages.
-  CHECK(
-      in_one_buffer([&] {
-    f.root->tick(time_value{50}, token_request{});
+  CHECK(in_one_buffer([&] {
+    f.root->tick(ossia::time_value{50}, token_request{});
     p->stop();
     p->start();
-    f.root->tick(time_value{50}, token_request{});
+    f.root->tick(ossia::time_value{50}, token_request{});
   }) == sends{{'a', 1}, {'a', 2}, {'e', 3}});
 
   // The same between two buffers: it is a start, that sends what holds.
   p->stop();
   p->start();
   CHECK(in_one_buffer([&] {
-    f.root->tick(time_value{10}, token_request{});
+    f.root->tick(ossia::time_value{10}, token_request{});
   }) == sends{{'a', 2}});
 
   // Two jumps in the buffer, each one followed by some time.
-  CHECK(
-      in_one_buffer([&] {
-    f.root->tick(time_value{5}, token_request{});
-    f.root->offset(time_value{200});
-    f.root->tick(time_value{10}, token_request{});
-    f.root->tick(time_value{10}, token_request{});
-    f.root->offset(time_value{20});
-    f.root->tick(time_value{10}, token_request{});
+  CHECK(in_one_buffer([&] {
+    f.root->tick(ossia::time_value{5}, token_request{});
+    f.root->offset(ossia::time_value{200});
+    f.root->tick(ossia::time_value{10}, token_request{});
+    f.root->tick(ossia::time_value{10}, token_request{});
+    f.root->offset(ossia::time_value{20});
+    f.root->tick(ossia::time_value{10}, token_request{});
   }) == sends{{'a', 2}, {'b', 4}, {'a', 1}});
 }
 
@@ -471,9 +472,11 @@ TEST_CASE(
   const auto state = std::make_shared<execution_state>();
   auto list = std::make_unique<timed_message_list>(
       std::vector<timed_message_list::target>{
-          {.destination = destination{p0}, .kind = State, .inlet = {node, node->in, nullptr}}},
+          {.destination = destination{p0},
+           .kind = State,
+           .inlet = {node, node->in, nullptr}}},
       std::vector<timed_message_list::event>{
-          {time_value{10}, 0, 1}, {time_value{50}, 0, 2}},
+          {ossia::time_value{10}, 0, 1}, {ossia::time_value{50}, 0, 2}},
       state);
   auto messages = std::make_shared<nodes::timed_messages>();
   messages->swap_messages(list);
@@ -481,8 +484,8 @@ TEST_CASE(
 
   const auto play = [&](int64_t from, int64_t to, int start) {
     token_request tk;
-    tk.prev_date = time_value{from};
-    tk.date = time_value{to};
+    tk.prev_date = ossia::time_value{from};
+    tk.date = ossia::time_value{to};
     tk.start_sample = start;
     tk.length_sample = int(to - from);
     p.state_impl(tk);
@@ -512,7 +515,9 @@ TEST_CASE("A part of a vector is merged with the others", "[timed_messages]")
 
   timed_message_list list{
       {{destination{*v, destination_index{1}}, State}},
-      {{time_value{0}, 0, 5.f}, {time_value{10}, 0, 6.f}, {time_value{10}, 3, 9.f}}};
+      {{ossia::time_value{0}, 0, 5.f},
+       {ossia::time_value{10}, 0, 6.f},
+       {ossia::time_value{10}, 3, 9.f}}};
   CHECK(list.size() == 2);
   list.play(0_tv, 5_tv);
   CHECK(v->value() == ossia::value{vec3f{1.f, 5.f, 3.f}});
@@ -532,17 +537,18 @@ TEST_CASE("An impulse is never sent again by a seek", "[timed_messages]")
         std::vector<timed_message_list::target>{
             {destination{*bang}, State}, {destination{*f.a}, State}},
         std::vector<timed_message_list::event>{
-            {time_value{50}, 0, impulse{}},
-            {time_value{50}, 1, 1},
-            {time_value{450}, 0, impulse{}}});
-    CHECK(!list->last_before(0, time_value{1000}));
+            {ossia::time_value{50}, 0, impulse{}},
+            {ossia::time_value{50}, 1, 1},
+            {ossia::time_value{450}, 0, impulse{}}});
+    CHECK(!list->last_before(0, ossia::time_value{1000}));
     auto n = std::make_shared<nodes::timed_messages>();
     n->swap_messages(list);
     f.graph->add_node(n);
     f.root->add_time_process(std::make_shared<timed_messages_process>(n));
     f.root->start();
     const auto seek = [&](int64_t date) {
-      transport ? f.root->transport(time_value{date}) : f.root->offset(time_value{date});
+      transport ? f.root->transport(ossia::time_value{date})
+                : f.root->offset(ossia::time_value{date});
     };
 
     const sends held = transport ? sends{} : sends{{'a', 1}};
@@ -569,10 +575,10 @@ TEST_CASE("Targets that are unmuted start with what they hold", "[timed_messages
             {.destination = destination{*f.a}, .kind = kind, .unmuted = unmuted},
             {.destination = destination{*f.b}, .kind = State}},
         std::vector<timed_message_list::event>{
-            {time_value{10}, 0, 1},
-            {time_value{20}, 1, 2},
-            {time_value{250}, 0, 3},
-            {time_value{800}, 0, 4}});
+            {ossia::time_value{10}, 0, 1},
+            {ossia::time_value{20}, 1, 2},
+            {ossia::time_value{250}, 0, 3},
+            {ossia::time_value{800}, 0, 4}});
   };
   auto process = f.make({});
   auto& node = static_cast<nodes::timed_messages&>(*process->node);
@@ -609,7 +615,7 @@ TEST_CASE("Targets that are unmuted start with what they hold", "[timed_messages
   SECTION("not twice with a seek")
   {
     swap(State, true);
-    f.root->offset(time_value{300});
+    f.root->offset(ossia::time_value{300});
     f.tick(50);
     CHECK(f.take() == sends{{'b', 2}, {'a', 3}});
     f.tick(50);
@@ -618,7 +624,7 @@ TEST_CASE("Targets that are unmuted start with what they hold", "[timed_messages
   SECTION("in a later pass of a loop, what the previous one left")
   {
     process->set_loops(true);
-    process->set_loop_duration(time_value{300});
+    process->set_loop_duration(ossia::time_value{300});
     f.tick(155);
     f.take();
     swap(State, true);

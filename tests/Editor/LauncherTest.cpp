@@ -68,9 +68,9 @@ constexpr int64_t flicks = flicks_per_second<int64_t> / rate;
 constexpr int bs = 64;
 constexpr int bar = 1000;
 
-time_value at(double samples)
+ossia::time_value at(double samples)
 {
-  return time_value{int64_t(samples * flicks)};
+  return ossia::time_value{int64_t(samples * flicks)};
 }
 
 struct hit
@@ -229,7 +229,7 @@ struct fixture
     root = time_interval::create(
         {}, *add_event(*root_start), *add_event(*root_end), at(1e9), at(1e9), at(1e9));
     root->set_time_signature_map(
-        time_signature_map{{time_value{}, time_signature{4, 4}}});
+        time_signature_map{{ossia::time_value{}, time_signature{4, 4}}});
     root->set_quarter_duration(double(at(bar / 4).impl));
     root->set_scene_clock(clock);
     std::vector<scene_clock::entry> entries;
@@ -1327,7 +1327,7 @@ TEST_CASE("launcher: seeks and loops of what holds it", "[launcher]")
 
   SECTION("a loop does not touch the clips")
   {
-    f.root->loop_to(time_value{});
+    f.root->loop_to(ossia::time_value{});
     f.play_to(512);
     CHECK(f.heard()
           == hits{{0, 1.}, {100, 1.}, {200, 1.}, {300, 1.}, {400, 1.}, {500, 1.}});
@@ -2258,7 +2258,7 @@ TEST_CASE("launcher: an expression launches a clip when it becomes true", "[laun
     s.pad.push_value(100);
     auto tok = f.token();
     f.st->begin_tick();
-    f.root->tick(time_value{}, tok);
+    f.root->tick(ossia::time_value{}, tok);
     f.g.state(*f.st);
     f.st->commit();
     const auto paused = int64_t(f.out->samples.size());
@@ -2874,8 +2874,8 @@ struct follower final : time_process
     if(next)
       clock->defer(*next, tok);
   }
-  void offset_impl(time_value) override { }
-  void transport_impl(time_value) override { }
+  void offset_impl(ossia::time_value) override { }
+  void transport_impl(ossia::time_value) override { }
 };
 
 //! A process that has another one, as a Nodal does
@@ -2899,8 +2899,8 @@ struct process_host final : time_process
   }
   void start() override { child->start(); }
   void stop() override { child->stop(); }
-  void offset_impl(time_value) override { }
-  void transport_impl(time_value) override { }
+  void offset_impl(ossia::time_value) override { }
+  void transport_impl(ossia::time_value) override { }
 };
 
 }
@@ -3920,7 +3920,7 @@ TEST_CASE("launcher: a clip that got to its end ends once", "[launcher][state]")
       for(int i = 0; i < 3; i++)
       {
         f.st->begin_tick();
-        f.root->tick(time_value{}, f.token(0));
+        f.root->tick(ossia::time_value{}, f.token(0));
         f.g.state(*f.st);
         f.st->commit();
         f.st->samples_since_start += bs;
@@ -3951,7 +3951,7 @@ TEST_CASE("launcher: each launch and pass has its own fades", "[launcher][buffer
       s = {.length = at(40000), .fade_in = at(64), .fade_out = at(100)};
     if(kind == 2)
     {
-      s.content_start = time_value{};
+      s.content_start = ossia::time_value{};
       s.fade_out = at(8);
     }
     if(kind == 3)
@@ -4601,7 +4601,7 @@ struct launch_and_box : surface
   }
   void end_trigger(double min, double max)
   {
-    const auto until = max > 0 ? at(max) : time_value{Infinite};
+    const auto until = max > 0 ? at(max) : ossia::time_value{Infinite};
     content->set_min_duration(at(min));
     content->set_max_duration(until);
     clip->settings.min_length = at(min);

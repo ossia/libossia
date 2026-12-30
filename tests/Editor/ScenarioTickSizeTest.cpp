@@ -33,17 +33,17 @@ constexpr int64_t unit = 100;
 constexpr int64_t endless = 100000;
 using kind = scenario_execution_event;
 
-time_value samples(int64_t n)
+ossia::time_value samples(int64_t n)
 {
-  return time_value{n * unit};
+  return ossia::time_value{n * unit};
 }
 
 struct probe final : time_process
 {
   std::vector<token_request> tokens;
   void state(const token_request& tk) override { tokens.push_back(tk); }
-  void offset_impl(time_value) override { }
-  void transport_impl(time_value) override { }
+  void offset_impl(ossia::time_value) override { }
+  void transport_impl(ossia::time_value) override { }
 };
 
 //! Does something once what it is in starts
@@ -52,8 +52,8 @@ struct starter final : time_process
   std::function<void()> f;
   void start() override { f(); }
   void state(const token_request&) override { }
-  void offset_impl(time_value) override { }
-  void transport_impl(time_value) override { }
+  void offset_impl(ossia::time_value) override { }
+  void transport_impl(ossia::time_value) override { }
 };
 
 struct clip
@@ -639,7 +639,7 @@ TEST_CASE("the parts of a tick cover it and its grid once", "[scenario][launch]"
   const auto& tokens = s.clips[0].p->tokens;
   CHECK(tokens.size() == 4);
   std::vector<int64_t> grid;
-  time_value date{};
+  ossia::time_value date{};
   int32_t sample = 0;
   double position = 0.;
   for(const auto& t : tokens)

@@ -278,7 +278,8 @@ content play_nested(unsigned seed, const std::vector<int64_t>& cuts, int buffer)
     auto midi = std::make_shared<nodes::midi>(16);
     nodes::midi::note_set set;
     // Inside samples: on the limit of two, the size of the buffer decides
-    const auto inside = [&](int64_t n) { return time_value{n * sample + sample / 2}; };
+    const auto inside
+        = [&](int64_t n) { return ossia::time_value{n * sample + sample / 2}; };
     set.insert({inside(rng() % 100), samples(duration * 2), 40, 100});
     for(int n = 0; n < 6; n++)
       set.insert(

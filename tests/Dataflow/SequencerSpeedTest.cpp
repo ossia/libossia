@@ -21,8 +21,8 @@ struct player
   {
     std::vector<token_request> tokens;
     void state(const token_request& tk) override { tokens.push_back(tk); }
-    void offset_impl(time_value) override { }
-    void transport_impl(time_value) override { }
+    void offset_impl(ossia::time_value) override { }
+    void transport_impl(ossia::time_value) override { }
   };
   std::shared_ptr<time_sync> start = std::make_shared<time_sync>();
   std::shared_ptr<time_sync> end = std::make_shared<time_sync>();
@@ -37,9 +37,9 @@ struct player
           expressions::make_expression_true());
     };
     itv = time_interval::create(
-        {}, *add(*start), *add(*end), time_value{1 << 30}, 0_tv, Infinite);
+        {}, *add(*start), *add(*end), ossia::time_value{1 << 30}, 0_tv, Infinite);
     itv->set_time_signature_map(
-        time_signature_map{{time_value{}, time_signature{4, 4}}});
+        time_signature_map{{ossia::time_value{}, time_signature{4, 4}}});
     itv->set_quarter_duration(4. * sixteenth);
     itv->add_time_process(asked);
     itv->start();
@@ -57,10 +57,10 @@ struct player
     itv->set_speed(speed);
     asked->tokens.clear();
     token_request parent;
-    parent.date = time_value{frames};
+    parent.date = ossia::time_value{frames};
     parent.start_sample = 0;
     parent.length_sample = frames;
-    itv->tick_offset(time_value{frames}, 0_tv, parent, 0, frames);
+    itv->tick_offset(ossia::time_value{frames}, 0_tv, parent, 0, frames);
     REQUIRE(asked->tokens.size() == 1);
     return asked->tokens.front();
   }
@@ -194,7 +194,7 @@ TEST_CASE("speeds: an effect sequencer of sound", "[speed][effects]")
   }
   o.date = r.date;
   player q;
-  q.itv->transport(time_value{p.date()});
+  q.itv->transport(ossia::time_value{p.date()});
   o.grid->transport();
   const auto from = r.heard[0].size();
   for(int n = 0; n < bar; n += size)
@@ -278,8 +278,13 @@ TEST_CASE("speeds: a note rack", "[speed][note_rack]")
     const auto tk = p.play(speed, size);
     const auto now = [&] {
       token_request res{
-          time_value{r.date}, time_value{r.date + size}, time_value{1 << 30}, 0_tv, 1.,
-          time_signature{4, 4}, 120.};
+          ossia::time_value{r.date},
+          ossia::time_value{r.date + size},
+          ossia::time_value{1 << 30},
+          0_tv,
+          1.,
+          time_signature{4, 4},
+          120.};
       return res;
     }();
     r.rack->begin_gates();

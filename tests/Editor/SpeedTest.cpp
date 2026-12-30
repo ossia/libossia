@@ -57,9 +57,9 @@ constexpr int64_t flicks = flicks_per_second<int64_t> / rate;
 constexpr int quarter = 1000;
 constexpr double level = 0.25;
 
-time_value at(double samples)
+ossia::time_value at(double samples)
 {
-  return time_value{int64_t(samples * flicks)};
+  return ossia::time_value{int64_t(samples * flicks)};
 }
 
 struct audio_sink final : nonowning_graph_node
@@ -173,8 +173,8 @@ struct probe final : time_process
            || !ossia::safe_isfinite(tk.musical_start_position)
            || !ossia::safe_isfinite(tk.musical_end_position);
   }
-  void offset_impl(time_value) override { }
-  void transport_impl(time_value) override { }
+  void offset_impl(ossia::time_value) override { }
+  void transport_impl(ossia::time_value) override { }
 };
 
 //! An interval that plays, in one whose speed can change too
@@ -207,7 +207,8 @@ struct world
     return *s.emplace(
         s.get_time_events().begin(), [](auto&&...) {}, expressions::make_expression_true());
   }
-  static std::shared_ptr<time_interval> add_interval(scenario& sc, time_value nominal)
+  static std::shared_ptr<time_interval>
+  add_interval(scenario& sc, ossia::time_value nominal)
   {
     auto end = std::make_shared<time_sync>();
     end->set_expression(expressions::make_expression_false());
@@ -227,7 +228,7 @@ struct world
     st->samplesToModelRatio = flicks_per_second<double> / rate;
     root = add_interval(*top, at(100000));
     root->set_time_signature_map(
-        time_signature_map{{time_value{}, time_signature{4, 4}}});
+        time_signature_map{{ossia::time_value{}, time_signature{4, 4}}});
     root->set_quarter_duration(double(at(quarter).impl));
     box = add_interval(*inner, at(100000));
     root->add_time_process(inner);
@@ -350,7 +351,7 @@ struct world
         add(20000 + 2000 * i, 3000,
             {.length = at(1500),
              .min_length = at(200),
-             .max_length = i % 2 ? time_value{Infinite} : at(1900),
+             .max_length = i % 2 ? ossia::time_value{Infinite} : at(1900),
              .fade_out = at(100 * i)});
         auto& c = clips.back();
         c.ends = std::make_shared<clip_ends>();
@@ -895,19 +896,17 @@ TEST_CASE("speeds: a tick plays a bounded number of passes of a loop", "[speed][
   const int64_t length = GENERATE(700, 1000000);
   const int64_t from = 12345;
   const int64_t to = GENERATE(as<int64_t>{}, 1000000000, 99999999, -999999999);
-  token_request tk{time_value{from}, time_value{to}, 0_tv, 0_tv, 1., {}, 120.};
+  token_request tk{
+      ossia::time_value{from}, ossia::time_value{to}, 0_tv, 0_tv, 1., {}, 120.};
   tk.start_sample = 3;
   tk.length_sample = 512;
   int passes = 0;
   std::optional<token_request> last;
-  tk.loop(
-      0_tv, time_value{length},
-      [&](const token_request& t) {
+  tk.loop(0_tv, ossia::time_value{length}, [&](const token_request& t) {
     passes++;
     CHECK(t.start_sample >= (last ? last->start_sample + last->length_sample : 3));
     last = t;
-  },
-      [](time_value) { });
+  }, [](ossia::time_value) { });
   CHECK(passes <= token_request::max_loop_passes + 2);
   REQUIRE(last);
   CHECK(last->start_sample + last->length_sample == 515);

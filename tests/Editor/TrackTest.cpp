@@ -45,9 +45,9 @@ constexpr int rate = 48000;
 constexpr int64_t flicks = flicks_per_second<int64_t> / rate;
 constexpr int bs = 64;
 
-time_value at(double samples)
+ossia::time_value at(double samples)
 {
-  return time_value{int64_t(samples * flicks)};
+  return ossia::time_value{int64_t(samples * flicks)};
 }
 
 struct audio_sink final : nonowning_graph_node
@@ -107,8 +107,8 @@ struct probe final : time_process
   std::vector<token_request> tokens;
   int offsets{}, transports{};
   void state(const token_request& tk) override { tokens.push_back(tk); }
-  void offset_impl(time_value) override { offsets++; }
-  void transport_impl(time_value) override { transports++; }
+  void offset_impl(ossia::time_value) override { offsets++; }
+  void transport_impl(ossia::time_value) override { transports++; }
 };
 
 struct constant_source final : nonowning_graph_node
@@ -293,8 +293,8 @@ TEST_CASE("track: the clips covering a range", "[track]")
   for(int i = 0; i < 500; i++)
   {
     track_clip c;
-    c.start = time_value{int64_t(rng() % 10000)};
-    c.settings.length = time_value{int64_t(i % 50 == 0 ? 8000 : rng() % 30)};
+    c.start = ossia::time_value{int64_t(rng() % 10000)};
+    c.settings.length = ossia::time_value{int64_t(i % 50 == 0 ? 8000 : rng() % 30)};
     all.push_back(c);
   }
   track_content content;
@@ -310,9 +310,9 @@ TEST_CASE("track: the clips covering a range", "[track]")
       if(c.start.impl < to
          && c.start.impl + std::max<int64_t>(1, c.settings.length.impl) > from)
         expected.push_back(c.start.impl);
-    content.for_each_in(time_value{from}, time_value{to}, [&](const track_clip& c) {
-      found.push_back(c.start.impl);
-    });
+    content.for_each_in(
+        ossia::time_value{from}, ossia::time_value{to},
+        [&](const track_clip& c) { found.push_back(c.start.impl); });
     std::sort(expected.begin(), expected.end());
     REQUIRE(found == expected);
   }
@@ -1445,7 +1445,7 @@ struct clip_and_box : fixture
   void triggers(bool start, std::optional<std::pair<double, double>> end)
   {
     const auto never = [] { return expressions::make_expression_false(); };
-    clips[0].until = time_value{Infinite};
+    clips[0].until = ossia::time_value{Infinite};
     if(start)
     {
       before->set_max_duration(Infinite);
@@ -1454,7 +1454,7 @@ struct clip_and_box : fixture
     }
     if(end)
     {
-      const auto max = end->second > 0 ? at(end->second) : time_value{Infinite};
+      const auto max = end->second > 0 ? at(end->second) : ossia::time_value{Infinite};
       content->set_min_duration(at(end->first));
       content->set_max_duration(max);
       clips[0].settings.min_length = at(end->first);
@@ -1485,7 +1485,7 @@ struct clip_and_box : fixture
   void bars()
   {
     root->set_time_signature_map(
-        time_signature_map{{time_value{}, time_signature{4, 4}}});
+        time_signature_map{{ossia::time_value{}, time_signature{4, 4}}});
     root->set_quarter_duration(double(at(100).impl));
   }
   void loop(double samples)
@@ -1922,7 +1922,7 @@ TEST_CASE("track: turning back after a clip with a trigger does not start it", "
 {
   auto ptr = std::make_unique<fixture>();
   auto& f = *ptr;
-  const auto max = GENERATE(time_value{Infinite}, at(300));
+  const auto max = GENERATE(ossia::time_value{Infinite}, at(300));
   auto& c = f.add(100, {.length = at(200), .max_length = max}, 1000);
   auto p = std::make_shared<probe>();
   c.content()->add_time_process(p);
@@ -1962,11 +1962,11 @@ TEST_CASE("track: a trigger goes on with the fade that has begun", "[track][trig
   auto ends = std::make_shared<clip_ends>();
   ends->end_sync->set_expression(expressions::make_expression_false());
   f.clips[0].ends = ends;
-  f.clips[0].until = time_value{Infinite};
+  f.clips[0].until = ossia::time_value{Infinite};
   if(quantized)
   {
     f.root->set_time_signature_map(
-        time_signature_map{{time_value{}, time_signature{4, 4}}});
+        time_signature_map{{ossia::time_value{}, time_signature{4, 4}}});
     f.root->set_quarter_duration(double(at(110).impl));
     ends->end_sync->set_sync_rate(4.);
   }

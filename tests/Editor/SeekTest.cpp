@@ -100,7 +100,7 @@ struct score
   std::shared_ptr<time_interval>
   make_interval(time_event& from, time_event& to, int64_t duration)
   {
-    const time_value d{duration};
+    const ossia::time_value d{duration};
     auto itv = time_interval::create({}, from, to, d, d, d);
     graph->add_node(itv->node);
     return intervals.emplace_back(itv);
@@ -113,7 +113,7 @@ struct score
       targets.push_back({.destination = destination{*p}});
     std::vector<timed_message_list::event> events;
     for(auto [date, target, value] : entries)
-      events.push_back({time_value{date}, uint32_t(target), value});
+      events.push_back({ossia::time_value{date}, uint32_t(target), value});
     auto list
         = std::make_unique<timed_message_list>(std::move(targets), std::move(events));
     auto n = std::make_shared<nodes::timed_messages>();
@@ -144,16 +144,16 @@ struct score
     parent.start_sample = 0;
     parent.length_sample = 64;
     st.samples_since_start += 64;
-    root->tick(time_value{duration}, parent);
+    root->tick(ossia::time_value{duration}, parent);
     graph->state(st);
     st.commit();
   }
   void seek(int64_t date, bool by_offset)
   {
     if(by_offset)
-      root->offset(time_value{date});
+      root->offset(ossia::time_value{date});
     else
-      root->transport(time_value{date});
+      root->transport(ossia::time_value{date});
   }
   sends take() { return std::exchange(sent, {}); }
 };
@@ -213,9 +213,9 @@ struct random_score : score
     for(auto [date, target, v] : list)
       text << " | " << date << ": " << char('a' + target) << '=' << v;
     auto p = messages(list);
-    p->set_start_offset(time_value{offset});
+    p->set_start_offset(ossia::time_value{offset});
     p->set_loops(loops);
-    p->set_loop_duration(time_value{loop});
+    p->set_loop_duration(ossia::time_value{loop});
     return p;
   }
 
@@ -287,7 +287,7 @@ struct random_score : score
     {
       date += in(0, 5) * 2;
       clip_settings s;
-      s.length = time_value{in(1, 12) * 2};
+      s.length = ossia::time_value{in(1, 12) * 2};
       if(chance(30))
       {
         // Not known to a seek: which one the track plays first
@@ -296,31 +296,32 @@ struct random_score : score
         auto cue = std::make_shared<clip_states>();
         const auto st = state({{in(0, 2), ++value}});
         cue->start.add(st);
-        content->add_state(time_value{date}, true, st);
-        content->add({nullptr, s, time_value{date}, false, cue});
+        content->add_state(ossia::time_value{date}, true, st);
+        content->add({nullptr, s, ossia::time_value{date}, false, cue});
         line() << "cue at " << date << " value " << value;
         continue;
       }
       last_clip = date;
       const int64_t duration = in(2, 12) * 2;
-      s.content_start = time_value{in(0, 1) * in(0, duration / 2 - 1) * 2};
+      s.content_start = ossia::time_value{in(0, 1) * in(0, duration / 2 - 1) * 2};
       s.end = chance(50) ? clip_end_mode::loop : clip_end_mode::stop;
       if(s.end == clip_end_mode::loop && parts)
       {
         const auto some = [&](int64_t from, int64_t to) {
-          return time_value{2 * std::uniform_int_distribution{from, to}(parts_rng)};
+          return ossia::time_value{
+              2 * std::uniform_int_distribution{from, to}(parts_rng)};
         };
         s.loop_start = some(0, duration / 2 - 1);
         s.loop_length = some(1, 6);
       }
-      auto c = clips.emplace_back(std::make_shared<clip>(time_value{duration}));
+      auto c = clips.emplace_back(std::make_shared<clip>(ossia::time_value{duration}));
       graph->add_node(c->node);
       line() << "clip at " << date << " length " << s.length.impl << " content "
              << duration << " from " << s.content_start.impl
              << (s.end == clip_end_mode::loop ? " loops " : "") << s.loop_start.impl
              << "+" << s.loop_length.impl;
       fill(*c->content(), duration, false, 2);
-      content->add({c, s, time_value{date}, false});
+      content->add({c, s, ossia::time_value{date}, false});
       own_starts.push_back(date);
     }
     content->finish();
@@ -328,7 +329,7 @@ struct random_score : score
     if(chance(40))
     {
       t->set_loops(true);
-      t->set_loop_duration(time_value{in(5, 15) * 2});
+      t->set_loop_duration(ossia::time_value{in(5, 15) * 2});
       line() << "track loops " << t->loop_duration().impl;
     }
     for(const int64_t d : own_starts)
@@ -361,7 +362,7 @@ struct random_score : score
       if(chance(50))
       {
         sc->set_loops(true);
-        sc->set_loop_duration(time_value{in(5, 20) * 2});
+        sc->set_loop_duration(ossia::time_value{in(5, 20) * 2});
         line() << "scenario loops " << sc->loop_duration().impl;
       }
       root->add_time_process(sc);
@@ -503,10 +504,10 @@ TEST_CASE("What a clip starts with is newer than what the others hold", "[seek][
       f.graph->add_node(c->node);
       c->content()->add_time_process(f.messages({e}));
       clip_settings s;
-      s.length = time_value{length};
+      s.length = ossia::time_value{length};
       s.end = clip_end_mode::stop;
       auto content = std::make_unique<track_content>();
-      content->add({c, s, time_value{start}, false});
+      content->add({c, s, ossia::time_value{start}, false});
       content->finish();
       t->swap_content(content);
       t->set_loops(loop);
@@ -566,12 +567,12 @@ TEST_CASE("A seek follows the order of what is close in time", "[seek][track]")
       auto content = std::make_unique<track_content>();
       content->add(
           {c,
-           {.content_start = time_value{p.content_start},
-            .length = time_value{p.length},
-            .loop_start = time_value{p.loop_start},
-            .loop_length = time_value{p.loop_length},
+           {.content_start = ossia::time_value{p.content_start},
+            .length = ossia::time_value{p.length},
+            .loop_start = ossia::time_value{p.loop_start},
+            .loop_length = ossia::time_value{p.loop_length},
             .end = p.end},
-           time_value{p.start},
+           ossia::time_value{p.start},
            false});
       content->finish();
       t->swap_content(content);
@@ -1277,7 +1278,7 @@ TEST_CASE("What is at the end of a clip is sent when it ends", "[end][track]")
   auto t = std::make_shared<ossia::track>();
   f.graph->add_node(t->node);
   clip_settings s;
-  s.length = time_value{window};
+  s.length = ossia::time_value{window};
   s.end = mode;
   auto content = std::make_unique<track_content>();
   content->add({c, s, 20_tv, false});
@@ -1321,7 +1322,7 @@ struct at_speeds : score
   }
   std::shared_ptr<clip> clip_of(int64_t duration, double speed, double tempo)
   {
-    auto c = clips.emplace_back(std::make_shared<clip>(time_value{duration}));
+    auto c = clips.emplace_back(std::make_shared<clip>(ossia::time_value{duration}));
     graph->add_node(c->node);
     c->content()->set_speed(speed);
     if(tempo > 0.)
@@ -1380,12 +1381,12 @@ TEST_CASE("A seek counts the speeds of all that a clip is in", "[seek][speed]")
     CAPTURE(date);
     at_speeds linear{parent, nested, local, tempo, s};
     int expected = 0;
-    while(linear.root->get_date() < time_value{date})
+    while(linear.root->get_date() < ossia::time_value{date})
     {
       linear.tick(4);
       expected = linear.last(expected);
     }
-    REQUIRE(linear.root->get_date() == time_value{date});
+    REQUIRE(linear.root->get_date() == ossia::time_value{date});
     linear.tick(16);
     // Without the values, only what plays from there
     const int played = linear.last();
@@ -1469,10 +1470,10 @@ struct same_content : score
           const auto st = state({{value, value + 1}});
           value++;
           cue->start.add(st);
-          content->add_state(time_value{date}, true, st);
+          content->add_state(ossia::time_value{date}, true, st);
           clip_settings s;
           s.length = 5_tv;
-          content->add({nullptr, s, time_value{date}, false, cue});
+          content->add({nullptr, s, ossia::time_value{date}, false, cue});
         }
         process = track_of(std::move(content));
         break;
@@ -1517,9 +1518,9 @@ TEST_CASE("What is before a jump is treated the same whatever set it", "[seek][t
     return s;
   };
   const auto loop = [&](int64_t from, int64_t duration) {
-    p.set_start_offset(time_value{from});
+    p.set_start_offset(ossia::time_value{from});
     p.set_loops(true);
-    p.set_loop_duration(time_value{duration});
+    p.set_loop_duration(ossia::time_value{duration});
   };
 
   SECTION("a start in the middle")
