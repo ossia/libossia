@@ -10,6 +10,7 @@
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/graph/graph.hpp>
 #include <ossia/dataflow/graph/graph_static.hpp>
+#include <ossia/dataflow/graph_edge_helpers.hpp>
 #include <ossia/detail/jthread.hpp>
 #include <ossia/network/base/parameter.hpp>
 
@@ -1233,3 +1234,72 @@ TEST_CASE("Nodes that run together write their values", "[dataflow][parallel]")
   }
 }
 #endif
+
+TEST_CASE(
+    "replaced_ports_are_deleted_after_their_cables",
+    "replaced_ports_are_deleted_after_their_cables")
+{
+  using namespace ossia;
+  // Removing a cable goes through all the ports of its two nodes
+  bool cabled = false;
+  const auto check = [&](const auto& port) { cabled |= !port.cables().empty(); };
+  struct watched_inlet final : value_inlet
+  {
+    std::function<void()> deleted;
+    ~watched_inlet() override { deleted(); }
+  };
+  struct watched_outlet final : value_outlet
+  {
+    std::function<void()> deleted;
+    ~watched_outlet() override { deleted(); }
+  };
+
+  auto g = std::make_shared<graph>();
+  SECTION("inlets")
+  {
+    auto first = new watched_inlet;
+    auto second = new value_inlet;
+    first->deleted = [&] { check(*second); };
+    auto source = std::make_shared<node_mock>(
+        inlets{}, outlets{new value_outlet, new value_outlet});
+    auto sink = std::make_shared<node_mock>(inlets{first, second}, outlets{});
+    g->add_node(source);
+    g->add_node(sink);
+    auto kept = make_strict_edge(*g, 0, 0, source, sink);
+    g->connect(kept);
+    g->connect(make_strict_edge(*g, 1, 1, source, sink));
+
+    auto replacement = new value_inlet;
+    recabler{sink, g, {replacement}, {}}();
+
+    CHECK(!cabled);
+    CHECK(sink->root_inputs().size() == 1);
+    CHECK(kept->in == replacement);
+    CHECK(replacement->cables().size() == 1);
+    CHECK(source->root_outputs()[1]->cables().empty());
+  }
+
+  SECTION("outlets")
+  {
+    auto first = new watched_outlet;
+    auto second = new value_outlet;
+    first->deleted = [&] { check(*second); };
+    auto source = std::make_shared<node_mock>(inlets{}, outlets{first, second});
+    auto sink = std::make_shared<node_mock>(
+        inlets{new value_inlet, new value_inlet}, outlets{});
+    g->add_node(source);
+    g->add_node(sink);
+    auto kept = make_strict_edge(*g, 0, 0, source, sink);
+    g->connect(kept);
+    g->connect(make_strict_edge(*g, 1, 1, source, sink));
+
+    auto replacement = new value_outlet;
+    recabler{source, g, {}, {replacement}}();
+
+    CHECK(!cabled);
+    CHECK(source->root_outputs().size() == 1);
+    CHECK(kept->out == replacement);
+    CHECK(replacement->cables().size() == 1);
+    CHECK(sink->root_inputs()[1]->cables().empty());
+  }
+}
