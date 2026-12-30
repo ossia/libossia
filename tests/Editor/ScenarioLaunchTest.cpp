@@ -198,8 +198,8 @@ TEST_CASE("the images of an interval follow its ramp, and only then", "[scenario
   int64_t date = 0;
   const auto play = [&] {
     token_request t;
-    t.prev_date = time_value{date};
-    t.date = time_value{date += 100};
+    t.prev_date = ossia::time_value{date};
+    t.date = ossia::time_value{date += 100};
     node.requested_tokens = {t};
     node.run(node.requested_tokens[0], {&state});
     node.requested_tokens.clear();
@@ -207,7 +207,7 @@ TEST_CASE("the images of an interval follow its ramp, and only then", "[scenario
   };
 
   CHECK_FALSE(play());
-  node.set_fade(time_value{100}, time_value{500}, 0., 1.);
+  node.set_fade(ossia::time_value{100}, ossia::time_value{500}, 0., 1.);
   CHECK(play());
   CHECK(play());
   CHECK(play());
@@ -216,7 +216,7 @@ TEST_CASE("the images of an interval follow its ramp, and only then", "[scenario
   CHECK(images->opacities == std::vector<float>{0.25f, 0.5f, 0.75f});
 
   images->opacities.clear();
-  node.set_fade(time_value{600}, time_value{800}, 1., 0.);
+  node.set_fade(ossia::time_value{600}, ossia::time_value{800}, 1., 0.);
   CHECK(play());
   CHECK(play());
   CHECK(play());
@@ -271,9 +271,9 @@ TEST_CASE("a seek leaves one running member per exclusive group", "[scenario][la
       f.sc->add_time_interval(a.itv);
       f.root->start();
       if(seek && transport)
-        f.root->transport(time_value{3000});
+        f.root->transport(ossia::time_value{3000});
       else if(seek)
-        f.root->offset(time_value{3000});
+        f.root->offset(ossia::time_value{3000});
       f.tick_to(3900);
       // The order of the scenario, not that of the sync
       CHECK_FALSE(a.itv->running());
@@ -375,7 +375,7 @@ TEST_CASE("a seek keeps the members of the groups that playing keeps", "[scenari
     std::vector<std::shared_ptr<time_interval>> intervals;
     for(const auto& l : links)
     {
-      const time_value d{l.length};
+      const ossia::time_value d{l.length};
       intervals.push_back(time_interval::create(
           {}, *f.add_event(*syncs[l.from]), *f.add_event(*syncs[l.to]), d, d, d));
       intervals.back()->exclusive_group = l.group;
@@ -390,11 +390,11 @@ TEST_CASE("a seek keeps the members of the groups that playing keeps", "[scenari
 
     f.root->start();
     if(how == offset)
-      f.root->offset(time_value{seek_date});
+      f.root->offset(ossia::time_value{seek_date});
     else if(how == transport)
-      f.root->transport(time_value{seek_date});
-    const time_value tick{how > 0 ? how : 300};
-    constexpr time_value end{seek_date + 600};
+      f.root->transport(ossia::time_value{seek_date});
+    const ossia::time_value tick{how > 0 ? how : 300};
+    constexpr ossia::time_value end{seek_date + 600};
     while(f.root->get_date() < end)
       f.root->tick(std::min(tick, end - f.root->get_date()), token_request{});
 
@@ -523,10 +523,10 @@ TEST_CASE("an interval of no length gone through backwards does not play", "[sce
       = [&](const scenario_execution_event& e) { events.push_back(e); };
 
   f.root->set_speed(-1.);
-  f.root->tick(time_value{300}, token_request{});
+  f.root->tick(ossia::time_value{300}, token_request{});
 
   CHECK(a.itv->running());
-  CHECK(a.itv->get_date() == time_value{900});
+  CHECK(a.itv->get_date() == ossia::time_value{900});
   CHECK_FALSE(z.itv->running());
   CHECK_FALSE(b.itv->running());
   REQUIRE(events.size() == 2);
@@ -552,7 +552,7 @@ TEST_CASE("an interval entered backwards is told as started", "[scenario][launch
   events.clear();
 
   f.root->set_speed(-1.);
-  f.root->tick(time_value{300}, token_request{});
+  f.root->tick(ossia::time_value{300}, token_request{});
 
   REQUIRE(a.itv->running());
   REQUIRE_FALSE(b.itv->running());
@@ -560,7 +560,8 @@ TEST_CASE("an interval entered backwards is told as started", "[scenario][launch
   // One transition, 200 into the tick
   const auto told = [&](const auto& c, auto kind) {
     return std::any_of(events.begin(), events.end(), [&](const auto& e) {
-      return e.interval == c.itv.get() && e.kind == kind && e.into == time_value{200};
+      return e.interval == c.itv.get() && e.kind == kind
+             && e.into == ossia::time_value{200};
     });
   };
   CHECK(told(b, scenario_execution_event::stopped));
@@ -577,8 +578,8 @@ TEST_CASE("a fade in goes on up to the fade out which cuts it", "[scenario][laun
   CAPTURE(cut);
   constexpr int64_t from = 500, fade_in = 1000, fade_out = 600;
   f.root->start();
-  f.sc->request_start_interval_at(*a.itv, time_value{from});
-  f.sc->set_request_fade(*a.itv, time_value{fade_in});
+  f.sc->request_start_interval_at(*a.itv, ossia::time_value{from});
+  f.sc->set_request_fade(*a.itv, ossia::time_value{fade_in});
 
   const auto gain = [&](int64_t date) {
     if(date < from)
@@ -597,8 +598,8 @@ TEST_CASE("a fade in goes on up to the fade out which cuts it", "[scenario][laun
   {
     if(date + 300 > cut && date <= cut)
     {
-      f.sc->request_stop_interval_at(*a.itv, time_value{cut});
-      f.sc->set_request_fade(*a.itv, time_value{fade_out});
+      f.sc->request_stop_interval_at(*a.itv, ossia::time_value{cut});
+      f.sc->set_request_fade(*a.itv, ossia::time_value{fade_out});
     }
     f.tick_to(date + 300);
     auto& in = *a.node().audio_in;
@@ -633,7 +634,7 @@ TEST_CASE("a fade out begins after the loop its buffer goes through", "[scenario
   if(fading_in)
   {
     f.sc->request_start_interval_at(*a.itv, 0_tv);
-    f.sc->set_request_fade(*a.itv, time_value{fade_in});
+    f.sc->set_request_fade(*a.itv, ossia::time_value{fade_in});
   }
 
   const auto gain = [&](int64_t date) {
@@ -649,8 +650,8 @@ TEST_CASE("a fade out begins after the loop its buffer goes through", "[scenario
   {
     if(date == 900)
     {
-      f.sc->request_stop_interval_at(*a.itv, time_value{cut});
-      f.sc->set_request_fade(*a.itv, time_value{fade_out});
+      f.sc->request_stop_interval_at(*a.itv, ossia::time_value{cut});
+      f.sc->set_request_fade(*a.itv, ossia::time_value{fade_out});
     }
     f.tick_to(date + 300);
     auto& in = *a.node().audio_in;
@@ -680,9 +681,9 @@ TEST_CASE("the fades of a clip that plays backwards on its own", "[scenario][lau
   auto a = f.add_clip(100000);
   a.itv->set_speed(speed);
   f.root->start();
-  f.sc->request_start_interval_at(*a.itv, 0_tv, time_value{5000});
+  f.sc->request_start_interval_at(*a.itv, 0_tv, ossia::time_value{5000});
   if(fading_in)
-    f.sc->set_request_fade(*a.itv, time_value{fade_in});
+    f.sc->set_request_fade(*a.itv, ossia::time_value{fade_in});
 
   const auto gain = [&](int64_t date) {
     if(date < cut)
@@ -696,8 +697,8 @@ TEST_CASE("the fades of a clip that plays backwards on its own", "[scenario][lau
   {
     if(date == 300)
     {
-      f.sc->request_stop_interval_at(*a.itv, time_value{cut});
-      f.sc->set_request_fade(*a.itv, time_value{fade_out});
+      f.sc->request_stop_interval_at(*a.itv, ossia::time_value{cut});
+      f.sc->set_request_fade(*a.itv, ossia::time_value{fade_out});
     }
     f.tick_to(date + 300);
     auto& in = *a.node().audio_in;
@@ -725,14 +726,14 @@ TEST_CASE("a legato launch follows a clip that plays backwards", "[scenario][lau
   auto b = f.add_clip(100000);
   a.itv->set_speed(-1.);
   f.root->start();
-  f.sc->request_start_interval_at(*a.itv, 0_tv, time_value{5000});
+  f.sc->request_start_interval_at(*a.itv, 0_tv, ossia::time_value{5000});
   f.tick_to(300);
-  REQUIRE(a.itv->get_date() == time_value{4700});
-  f.sc->request_start_interval_at(*b.itv, time_value{500}, 0_tv, a.itv.get());
+  REQUIRE(a.itv->get_date() == ossia::time_value{4700});
+  f.sc->request_start_interval_at(*b.itv, ossia::time_value{500}, 0_tv, a.itv.get());
   f.tick_to(600);
-  CHECK(a.itv->get_date() == time_value{4400});
+  CHECK(a.itv->get_date() == ossia::time_value{4400});
   // From 4500, played for 100
-  CHECK(b.itv->get_date() == time_value{4600});
+  CHECK(b.itv->get_date() == ossia::time_value{4600});
   f.sc->stop();
 }
 
@@ -746,11 +747,11 @@ TEST_CASE("a clip that plays backwards finishes where it is asked to", "[scenari
   auto b = f.add_from(a.itv->get_end_event().get_time_sync(), 100000);
   a.itv->set_speed(speed);
   f.root->start();
-  f.sc->request_start_interval_at(*a.itv, 0_tv, time_value{5000});
+  f.sc->request_start_interval_at(*a.itv, 0_tv, ossia::time_value{5000});
   f.tick_to(300);
   REQUIRE(a.itv->running());
   if(mode == interval_stop_mode::finish)
-    f.sc->request_stop_interval_at(*a.itv, time_value{500}, mode);
+    f.sc->request_stop_interval_at(*a.itv, ossia::time_value{500}, mode);
   else
     f.sc->request_stop_interval(*a.itv, 0., mode);
   f.tick_to(600);
@@ -797,15 +798,15 @@ TEST_CASE("a stop asked of an interval stays when it is entered backwards", "[sc
   f.root->start();
   f.tick_to(1200);
   REQUIRE(b.itv->running());
-  f.sc->request_stop_interval_at(*a.itv, time_value{950});
+  f.sc->request_stop_interval_at(*a.itv, ossia::time_value{950});
 
   f.root->set_speed(-1.);
-  f.root->tick(time_value{300}, token_request{});
+  f.root->tick(ossia::time_value{300}, token_request{});
   REQUIRE(a.itv->running());
   CHECK(f.sc->stop_pending(*a.itv));
 
   f.root->set_speed(1.);
-  f.root->tick(time_value{300}, token_request{});
+  f.root->tick(ossia::time_value{300}, token_request{});
   CHECK_FALSE(a.itv->running());
   CHECK_FALSE(b.itv->running());
   f.sc->stop();
@@ -822,7 +823,7 @@ TEST_CASE("a fade in goes on through the loops of its clip", "[scenario][launch]
   f.sc->add_time_interval(back);
   f.root->start();
   f.sc->request_start_interval_at(*a.itv, 0_tv);
-  f.sc->set_request_fade(*a.itv, time_value{fade_in});
+  f.sc->set_request_fade(*a.itv, ossia::time_value{fade_in});
 
   ossia::execution_state st;
   st.bufferSize = 300;
@@ -831,8 +832,8 @@ TEST_CASE("a fade in goes on through the loops of its clip", "[scenario][launch]
     // Its fade out begins in a later buffer than the loops
     if(date == 1200)
     {
-      f.sc->request_stop_interval_at(*a.itv, time_value{1400});
-      f.sc->set_request_fade(*a.itv, time_value{700});
+      f.sc->request_stop_interval_at(*a.itv, ossia::time_value{1400});
+      f.sc->set_request_fade(*a.itv, ossia::time_value{700});
     }
     f.tick_to(date + 300);
     auto& in = *a.node().audio_in;
@@ -865,9 +866,9 @@ TEST_CASE("a callback takes back what falls later in the same tick", "[scenario]
   f.tick_to(300);
   REQUIRE(b.itv->running());
 
-  f.sc->request_start_interval_at(*a.itv, time_value{350});
-  f.sc->request_stop_interval_at(*b.itv, time_value{400});
-  f.sc->request_start_interval_at(*c.itv, time_value{450});
+  f.sc->request_start_interval_at(*a.itv, ossia::time_value{350});
+  f.sc->request_stop_interval_at(*b.itv, ossia::time_value{400});
+  f.sc->request_start_interval_at(*c.itv, ossia::time_value{450});
   SECTION("a launch and a stop")
   {
     f.sc->on_interval_event = [&](const scenario_execution_event& e) {
@@ -886,7 +887,7 @@ TEST_CASE("a callback takes back what falls later in the same tick", "[scenario]
   {
     f.sc->on_interval_event = [&](const scenario_execution_event& e) {
       if(e.interval == a.itv.get())
-        f.sc->request_stop_interval_at(*c.itv, time_value{1000});
+        f.sc->request_stop_interval_at(*c.itv, ossia::time_value{1000});
     };
     f.tick_to(900);
     CHECK(c.itv->running());
