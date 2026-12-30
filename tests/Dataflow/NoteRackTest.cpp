@@ -1134,7 +1134,7 @@ TEST_CASE("A mix starts with what its pad has when it first plays", "[note_rack]
   for(auto& c : in)
     c.assign(64, 1.);
   token_request tk;
-  tk.date = time_value{64};
+  tk.date = ossia::time_value{64};
   tk.start_sample = 0;
   tk.length_sample = 64;
   mix->run(tk, {&e});

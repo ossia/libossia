@@ -244,9 +244,9 @@ struct chain
   void request(graph_node& n, int from, int to)
   {
     token_request tk;
-    tk.prev_date = time_value{date + from};
-    tk.date = time_value{date + to};
-    tk.parent_duration = time_value{int64_t(1) << 40};
+    tk.prev_date = ossia::time_value{date + from};
+    tk.date = ossia::time_value{date + to};
+    tk.parent_duration = ossia::time_value{int64_t(1) << 40};
     tk.start_sample = from;
     tk.length_sample = to - from;
     n.request(tk);
@@ -944,8 +944,8 @@ TEST_CASE("A bypassed scenario passes its input and silences its content", "[byp
     for(int k = 0; k < count; k++)
     {
       token_request tk;
-      tk.prev_date = time_value{date};
-      tk.date = time_value{date + 64};
+      tk.prev_date = ossia::time_value{date};
+      tk.date = ossia::time_value{date + 64};
       tk.parent_duration = 1000000_tv;
       tk.start_sample = 0;
       tk.length_sample = 64;

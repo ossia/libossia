@@ -851,32 +851,32 @@ TEST_CASE("A fade in cut by a fade out in the same buffer", "[dataflow][restart]
 TEST_CASE("Where a token does not continue the one before", "[dataflow][restart][token]")
 {
   token_request tk{};
-  tk.prev_date = time_value{250};
-  tk.date = time_value{480};
+  tk.prev_date = ossia::time_value{250};
+  tk.date = ossia::time_value{480};
   tk.start_sample = 0;
   tk.length_sample = 230;
   const auto looped = [](const token_request& t) {
     std::vector<std::pair<int64_t, bool>> res;
     t.loop(
-        time_value{10}, time_value{100},
+        ossia::time_value{10}, ossia::time_value{100},
         [&](const token_request& p) { res.emplace_back(p.prev_date.impl, p.discontinuity); },
-        [](time_value) {});
+        [](ossia::time_value) {});
     return res;
   };
   using pieces = std::vector<std::pair<int64_t, bool>>;
   CHECK(looped(tk) == pieces{{60, false}, {10, true}, {10, true}});
   // The wrap falls between two buffers.
-  tk.prev_date = time_value{300};
-  tk.date = time_value{350};
+  tk.prev_date = ossia::time_value{300};
+  tk.date = ossia::time_value{350};
   CHECK(looped(tk) == pieces{{10, true}});
-  tk.prev_date = time_value{330};
+  tk.prev_date = ossia::time_value{330};
   tk.discontinuity = true;
   CHECK(looped(tk) == pieces{{40, true}});
 
   // The start of the run was before the content: it starts at 0.
   token_request before{};
-  before.prev_date = time_value{-50};
-  before.date = time_value{50};
+  before.prev_date = ossia::time_value{-50};
+  before.date = ossia::time_value{50};
   token_request clipped{};
   REQUIRE(before.clip_before_zero(clipped));
   CHECK(clipped.prev_date.impl == 0);
@@ -884,8 +884,8 @@ TEST_CASE("Where a token does not continue the one before", "[dataflow][restart]
 
   // A part cut off a token goes on from the part before it.
   before.discontinuity = true;
-  before.set_start_time(time_value{-50});
+  before.set_start_time(ossia::time_value{-50});
   CHECK(before.discontinuity);
-  before.set_start_time(time_value{10});
+  before.set_start_time(ossia::time_value{10});
   CHECK_FALSE(before.discontinuity);
 }

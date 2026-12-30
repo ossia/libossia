@@ -63,8 +63,8 @@ struct launcher final : time_process
   void stop() override { stops++; }
   bool follows_scenes() const noexcept override { return after_scenes; }
   void state(const token_request& tk) override { on_state(tk); }
-  void offset_impl(time_value) override { }
-  void transport_impl(time_value) override { }
+  void offset_impl(ossia::time_value) override { }
+  void transport_impl(ossia::time_value) override { }
 };
 
 std::shared_ptr<time_event> add_event(time_sync& sync)
@@ -100,7 +100,7 @@ struct fixture
     auto ree = add_event(*root_end);
     root = time_interval::create({}, *rse, *ree, 1000000_tv, 1000000_tv, 1000000_tv);
     root->set_time_signature_map(
-        time_signature_map{{time_value{}, time_signature{4, 4}}});
+        time_signature_map{{ossia::time_value{}, time_signature{4, 4}}});
     root->set_quarter_duration(1000.);
     root->add_time_process(sc);
     root->set_scene_clock(clock);
@@ -157,8 +157,8 @@ struct fixture
     sc->add_time_sync(end);
     auto ev = add_event(*end);
     auto itv = time_interval::create(
-        {}, start, *ev, time_value{duration}, time_value{duration},
-        time_value{duration});
+        {}, start, *ev, ossia::time_value{duration}, ossia::time_value{duration},
+        ossia::time_value{duration});
     sc->add_time_interval(itv);
     if(e)
       *e = ev;
@@ -192,7 +192,7 @@ struct fixture
     parent.length_sample = frames;
     parent.speed = 1.;
     parent.tempo = 120.;
-    root->tick(time_value{length}, parent);
+    root->tick(ossia::time_value{length}, parent);
     for(auto& f : followers)
     {
       if(f->node->requested_tokens.empty() || f->node->muted())
@@ -866,10 +866,10 @@ TEST_CASE("Messages reach controls and scenes at their sample", "[scene_clock][m
 {
   messages_fixture f;
   auto p = f.add(
-      *f.root, {{time_value{100}, 0, 1.f},
-                {time_value{500}, 1, 2},
-                {time_value{1280 + 640}, 0, 2.f},
-                {time_value{1280 + 640}, 2, impulse{}}});
+      *f.root, {{ossia::time_value{100}, 0, 1.f},
+                {ossia::time_value{500}, 1, 2},
+                {ossia::time_value{1280 + 640}, 0, 2.f},
+                {ossia::time_value{1280 + 640}, 2, impulse{}}});
 
   SECTION("forwards")
   {
@@ -915,7 +915,7 @@ TEST_CASE("Messages reach controls and scenes at their sample", "[scene_clock][m
   SECTION("after a seek, once")
   {
     const bool by_offset = GENERATE(true, false);
-    const auto seek = [&](time_value t) {
+    const auto seek = [&](ossia::time_value t) {
       by_offset ? f.root->offset(t) : f.root->transport(t);
     };
     f.root->start();
@@ -938,7 +938,7 @@ TEST_CASE("Messages of an interval that has ended, after a seek", "[scene_clock]
   auto i1 = f.add_interval(f.start_event(), 2000, &e1);
   f.add_interval(*e1, 3000, &e2);
   f.add_interval(*e2, 50000, &e3);
-  f.add(*i1, {{time_value{100}, 0, 1.f}, {time_value{500}, 1, 2}});
+  f.add(*i1, {{ossia::time_value{100}, 0, 1.f}, {ossia::time_value{500}, 1, 2}});
   f.add_state(*e2)->scenes.push_back({f.clock, f.launch(1)});
 
   bool transport = false;
@@ -947,7 +947,7 @@ TEST_CASE("Messages of an interval that has ended, after a seek", "[scene_clock]
   {
     transport = true;
   }
-  const auto seek = [&](time_value t) {
+  const auto seek = [&](ossia::time_value t) {
     transport ? f.root->transport(t) : f.root->offset(t);
   };
   f.root->start();
@@ -989,7 +989,7 @@ TEST_CASE(
   }
   else
   {
-    f.add(*sender, {{time_value{500}, 1, 2}});
+    f.add(*sender, {{ossia::time_value{500}, 1, 2}});
   }
 
   const bool transport = GENERATE(false, true);
@@ -1006,7 +1006,7 @@ TEST_CASE("A seek asks nothing of what it does not play", "[scene_clock][message
   std::shared_ptr<time_event> end;
   f.add_interval(f.start_event(), 30000, &end);
   auto later = f.add_interval(*end, 50000);
-  f.add(*later, {{time_value{100}, 1, 2}})->set_start_offset(1000_tv);
+  f.add(*later, {{ossia::time_value{100}, 1, 2}})->set_start_offset(1000_tv);
   f.root->start();
   f.tick();
   f.root->transport(20000_tv);
@@ -1021,10 +1021,10 @@ TEST_CASE(
   SECTION("in the loop")
   {
     auto p = f.add(
-        *f.root, {{time_value{100}, 2, impulse{}},
-                  {time_value{2900}, 1, 1},
-                  {time_value{3000}, 0, 2.f},
-                  {time_value{3100}, 2, impulse{}}});
+        *f.root, {{ossia::time_value{100}, 2, impulse{}},
+                  {ossia::time_value{2900}, 1, 1},
+                  {ossia::time_value{3000}, 0, 2.f},
+                  {ossia::time_value{3100}, 2, impulse{}}});
     p->set_loops(true);
     p->set_loop_duration(4000_tv);
     f.root->start();
@@ -1055,7 +1055,8 @@ TEST_CASE(
     std::shared_ptr<time_event> e1, e2;
     auto i1 = f.add_interval(f.start_event(), 5000, &e1);
     f.add_interval(*e1, 50000, &e2);
-    auto p = f.add(*i1, {{time_value{2900}, 1, 2}, {time_value{3000}, 0, 1.f}});
+    auto p = f.add(
+        *i1, {{ossia::time_value{2900}, 1, 2}, {ossia::time_value{3000}, 0, 1.f}});
     p->set_loops(true);
     p->set_loop_duration(4000_tv);
     f.root->start();
@@ -1109,7 +1110,7 @@ TEST_CASE("What is not a control nor a scene is reached at its sample too",
     targets[0].inlet = {f.control, &f.control->in, f.parameter};
     targets[1].other = to;
     std::vector<timed_message_list::event> events{
-        {time_value{500}, 0, 1.f}, {time_value{500}, 1, true}};
+        {ossia::time_value{500}, 0, 1.f}, {ossia::time_value{500}, 1, true}};
     auto messages = std::make_unique<timed_message_list>(
         std::move(targets), std::move(events), f.st);
     CHECK(messages->has_direct());
@@ -1133,8 +1134,10 @@ TEST_CASE("What is not a control nor a scene is reached at its sample too",
     targets[0].inlet = {f.control, &f.control->in, f.parameter};
     targets[1].other = to;
     std::vector<timed_message_list::event> events{
-        {time_value{500}, 0, 1.f}, {time_value{500}, 1, true},
-        {time_value{3000}, 0, 2.f}, {time_value{3000}, 1, false}};
+        {ossia::time_value{500}, 0, 1.f},
+        {ossia::time_value{500}, 1, true},
+        {ossia::time_value{3000}, 0, 2.f},
+        {ossia::time_value{3000}, 1, false}};
     auto messages = std::make_unique<timed_message_list>(
         std::move(targets), std::move(events), f.st);
     auto n = std::make_shared<nodes::timed_messages>();
@@ -1162,8 +1165,8 @@ namespace
 int64_t play_alone(scene_clock& clock, execution_state& st, int from, int size)
 {
   token_request tok;
-  tok.prev_date = time_value{st.samples_since_start + from};
-  tok.date = tok.prev_date + time_value{size};
+  tok.prev_date = ossia::time_value{st.samples_since_start + from};
+  tok.date = tok.prev_date + ossia::time_value{size};
   tok.start_sample = from;
   tok.length_sample = size;
   tok.signature = {4, 4};
@@ -1462,7 +1465,7 @@ struct markers_fixture : messages_fixture
   {
     std::vector<scene_marker> v;
     for(auto [date, scene] : at)
-      v.emplace_back(time_value{date}, scene);
+      v.emplace_back(ossia::time_value{date}, scene);
     clock->swap_markers(v);
   }
 
@@ -1537,7 +1540,7 @@ TEST_CASE("Markers after the nominal duration of an interval start their scenes"
   std::shared_ptr<time_event> end;
   const auto itv = f.add_interval(f.start_event(), 4 * flicks, &end);
   itv->set_min_duration(2560_tv);
-  itv->set_max_duration(infinite ? Infinite : time_value{8 * flicks});
+  itv->set_max_duration(infinite ? Infinite : ossia::time_value{8 * flicks});
   end->get_time_sync().set_expression(expressions::make_expression_false());
   f.root->set_scene_clock({});
   itv->set_scene_clock(f.clock);
@@ -1569,7 +1572,7 @@ TEST_CASE("Markers after the nominal duration of an interval start their scenes"
   {
     f.run(1);
     f.seen.clear();
-    itv->transport(time_value{5 * flicks});
+    itv->transport(ossia::time_value{5 * flicks});
     f.run(2);
     CHECK(f.seen == changes{{1, 0, 2, by_marker}, {2, 20, 3, by_marker}});
   }
@@ -1577,10 +1580,10 @@ TEST_CASE("Markers after the nominal duration of an interval start their scenes"
   {
     f.run(1);
     f.seen.clear();
-    f.sc->request_start_interval(*itv, 0., time_value{5 * flicks});
+    f.sc->request_start_interval(*itv, 0., ossia::time_value{5 * flicks});
     f.run(1);
     CHECK(itv->running());
-    CHECK(itv->get_date() == time_value{6 * flicks});
+    CHECK(itv->get_date() == ossia::time_value{6 * flicks});
     CHECK(f.clock->current() == 2);
     f.run(1);
     CHECK(f.clock->current() == 3);
@@ -1789,7 +1792,7 @@ TEST_CASE("At the sample of a marker, what is asked wins", "[scene_clock][marker
   }
   SECTION("by a message")
   {
-    f.add(*f.root, {{time_value{date}, 1, 2}});
+    f.add(*f.root, {{ossia::time_value{date}, 1, 2}});
   }
   INFO(date);
   f.mark({{date, 1}});
@@ -1914,11 +1917,11 @@ TEST_CASE("A seek leaves the scene of the last marker, once", "[scene_clock][mar
   CAPTURE(kind);
   const auto seek = [&](int64_t t) {
     if(kind == 0)
-      f.root->offset(time_value{t});
+      f.root->offset(ossia::time_value{t});
     else if(kind == 1)
-      f.root->transport(time_value{t});
+      f.root->transport(ossia::time_value{t});
     else
-      f.root->loop_to(time_value{t});
+      f.root->loop_to(ossia::time_value{t});
     f.seen.clear();
     a.got.clear();
   };
@@ -2353,7 +2356,7 @@ TEST_CASE("Markers start on the same samples at every buffer size",
     clock.swap_scenes(scenes);
     std::vector<scene_marker> markers;
     for(int64_t t = 300; t < end; t += 700 + random() % 1500)
-      markers.emplace_back(time_value{t}, 1 + int(random() % 3));
+      markers.emplace_back(ossia::time_value{t}, 1 + int(random() % 3));
     clock.swap_markers(markers);
     std::vector<std::pair<int64_t, int>> changes;
     for(; st->samples_since_start < end; st->samples_since_start += frames)

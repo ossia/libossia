@@ -30,7 +30,7 @@ struct holder
     const auto event = [](time_sync& s) {
       return *s.emplace(s.get_time_events().begin(), {}, {});
     };
-    const auto add = [&](time_sync& from, time_value length) {
+    const auto add = [&](time_sync& from, ossia::time_value length) {
       auto to = std::make_shared<time_sync>();
       scenario->add_time_sync(to);
       auto itv

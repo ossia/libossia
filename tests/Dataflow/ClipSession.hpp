@@ -33,9 +33,9 @@ inline constexpr int rate = 48000;
 inline constexpr int64_t sample = flicks_per_second<int64_t> / rate;
 inline constexpr int frames = 512;
 
-constexpr time_value samples(int64_t n)
+constexpr ossia::time_value samples(int64_t n)
 {
-  return time_value{n * sample};
+  return ossia::time_value{n * sample};
 }
 
 //! Aperiodic, never zero: two places of the file cannot be mistaken.
@@ -240,7 +240,7 @@ struct session
     root = time_interval::create(
         {}, *add_event(*root_start), *add_event(*root_end), length, length, length);
     root->set_time_signature_map(
-        time_signature_map{{time_value{}, time_signature{4, 4}}});
+        time_signature_map{{ossia::time_value{}, time_signature{4, 4}}});
     root->set_quarter_duration(samples(rate / 2).impl);
     root->add_time_process(sc);
     add_node(root->node);
@@ -372,7 +372,7 @@ struct session
   {
     e.bufferSize = n;
     e.begin_tick();
-    root->tick_offset(samples(n), time_value{}, token_request{}, 0, n);
+    root->tick_offset(samples(n), ossia::time_value{}, token_request{}, 0, n);
     token_request tk{};
     tk.date = samples(n);
     tk.start_sample = 0;

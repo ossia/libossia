@@ -1324,12 +1324,12 @@ TEST_CASE("effect lanes: a run that starts in a buffer starts on its sample", "[
   const auto whole = r.token();
   auto play = [&](int64_t from, int64_t to, bool restarts) {
     token_request tk = whole;
-    tk.offset = time_value{from};
+    tk.offset = ossia::time_value{from};
     tk.start_sample = int32_t(from);
     tk.length_sample = int32_t(to - from);
     // The dates of a run are from where it starts.
-    tk.prev_date = restarts ? 0_tv : time_value{t + from};
-    tk.date = tk.prev_date + time_value{to - from};
+    tk.prev_date = restarts ? 0_tv : ossia::time_value{t + from};
+    tk.date = tk.prev_date + ossia::time_value{to - from};
     const double q = 4 * sixteenth;
     tk.musical_start_position = (t + from) / q;
     tk.musical_end_position = (t + to) / q;
@@ -1412,7 +1412,7 @@ TEST_CASE("effect lanes: a node writes through the gate of its last request", "[
   step_gate outer, inner;
   lambda_node<value_inlet, value_outlet> n;
   token_request tk;
-  tk.date = time_value{buffer};
+  tk.date = ossia::time_value{buffer};
 
   n.request(tk);
   CHECK(n.address_gate == nullptr);
