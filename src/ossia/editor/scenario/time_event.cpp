@@ -9,6 +9,8 @@
 #include <ossia/editor/scenario/time_process.hpp>
 #include <ossia/editor/scenario/time_sync.hpp>
 
+#include <iterator>
+
 namespace ossia
 {
 time_event::time_event(
@@ -107,9 +109,16 @@ time_event& time_event::set_offset_behavior(offset_behavior b)
   return *this;
 }
 
-void time_event::set_status(status status)
+void time_event::change_status(status status) noexcept
 {
   m_status = status;
+  for(const auto& itv : m_next_time_intervals)
+    itv->m_start_status.reset();
+}
+
+void time_event::set_status(status status)
+{
+  change_status(status);
   if(m_callback)
     (m_callback)(m_status);
 }
@@ -117,6 +126,32 @@ void time_event::set_status(status status)
 void time_event::reset()
 {
   set_status(status::NONE);
+}
+
+time_event::storage::storage(std::size_t p, std::size_t intervals)
+{
+  processes.reserve(p);
+  previous_time_intervals.reserve(intervals);
+  next_time_intervals.reserve(intervals);
+}
+
+void time_event::exchange_storage(storage& other) noexcept
+{
+  const auto exchange = [](auto& own, auto& larger) {
+    if(larger.capacity() <= own.capacity())
+      return;
+    // Moves only: swapping the inline storage of small vectors can allocate
+    auto previous = std::move(own);
+    larger.assign(
+        std::make_move_iterator(previous.begin()),
+        std::make_move_iterator(previous.end()));
+    previous.clear();
+    own = std::move(larger);
+    larger = std::move(previous);
+  };
+  exchange(m_processes, other.processes);
+  exchange(m_previous_time_intervals, other.previous_time_intervals);
+  exchange(m_next_time_intervals, other.next_time_intervals);
 }
 
 void time_event::cleanup()

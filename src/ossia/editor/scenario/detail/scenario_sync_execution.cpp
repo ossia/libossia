@@ -48,7 +48,7 @@ sync_status scenario::trigger_quantified_time_sync(
   {
     for(const auto& cst : ev->previous_time_intervals())
     {
-      if(cst->get_start_event().get_status() == ossia::time_event::status::HAPPENED)
+      if(cst->get_start_status() == ossia::time_event::status::HAPPENED)
       {
         auto cst_it = m_itv_end_map.find(cst.get());
 

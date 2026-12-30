@@ -11,6 +11,7 @@
 #include <boost/config.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <csignal>
 
@@ -457,6 +458,12 @@ double time_interval::tempo(
   return parent_request.tempo;
 }
 
+uint64_t time_interval::next_creation_index() noexcept
+{
+  static std::atomic<uint64_t> counter{};
+  return counter.fetch_add(1, std::memory_order_relaxed);
+}
+
 std::shared_ptr<time_interval> time_interval::create(
     time_interval::exec_callback callback, time_event& startEvent, time_event& endEvent,
     ossia::time_value nominal, ossia::time_value min, ossia::time_value max)
@@ -479,8 +486,9 @@ time_interval::time_interval(
     ,
 #endif
     m_callback(std::move(callback))
-    , m_start(startEvent)
-    , m_end(endEvent)
+    , m_creation_index{next_creation_index()}
+    , m_start(&startEvent)
+    , m_end(&endEvent)
     , m_nominal(nominal)
     , m_min(min)
     , m_max(max)
@@ -728,12 +736,51 @@ time_interval& time_interval::set_max_duration(ossia::time_value durationMax)
 
 time_event& time_interval::get_start_event() const
 {
-  return m_start;
+  return *m_start;
 }
 
 time_event& time_interval::get_end_event() const
 {
-  return m_end;
+  return *m_end;
+}
+
+template <typename Intervals>
+static void move_interval(const time_interval& itv, Intervals& from, Intervals& to)
+{
+  const auto it = ossia::find_if(from, [&](const auto& p) { return p.get() == &itv; });
+  if(it != from.end())
+  {
+    // An interval which comes back is where it was
+    const auto pos = ossia::find_if(
+        to, [&](const auto& p) { return p->creation_index() > itv.creation_index(); });
+    to.insert(pos, std::move(*it));
+    from.erase(it);
+  }
+}
+
+time_event::status time_interval::get_start_status() const noexcept
+{
+  return m_start_status.value_or(m_start->get_status());
+}
+
+void time_interval::set_start_event(time_event& ev)
+{
+  if(&ev == m_start)
+    return;
+  const auto status = get_start_status();
+  move_interval(*this, m_start->next_time_intervals(), ev.next_time_intervals());
+  m_start = &ev;
+  m_start_status.reset();
+  if(status != ev.get_status())
+    m_start_status = status;
+}
+
+void time_interval::set_end_event(time_event& ev)
+{
+  if(&ev == m_end)
+    return;
+  move_interval(*this, m_end->previous_time_intervals(), ev.previous_time_intervals());
+  m_end = &ev;
 }
 
 void time_interval::add_time_process(std::shared_ptr<time_process> timeProcess)

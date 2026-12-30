@@ -108,8 +108,7 @@ int is_timesync_ready(
         if(timeInterval->graphal)
           continue;
 
-        const auto& ev = timeInterval->get_start_event();
-        const auto start_ev_status = ev.get_status();
+        const auto start_ev_status = timeInterval->get_start_status();
 
         // previous TimeIntervals with a DISPOSED start event are ignored
         if(is_disposed(start_ev_status))
