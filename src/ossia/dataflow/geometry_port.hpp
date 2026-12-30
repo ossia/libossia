@@ -943,6 +943,23 @@ struct camera_component
   int64_t dirty_index{};
   gpu_slot_ref raw_slot;
   uint64_t stable_id{};
+
+  //! Perspective lens shift, as a fraction of the image size. Positive values
+  //! move the view right and up: the picture moves left and down.
+  float shift[2]{0.0f, 0.0f};
+
+  //! Off-axis frustum as view-space tangents at unit distance: left, right, bottom, top.
+  //! Replaces yfov, aspect and shift for a perspective camera when frustum_set.
+  float frustum[4]{-1.0f, 1.0f, -1.0f, 1.0f};
+
+  //! Column-major OpenGL projection (-Z forward, NDC z: near -1, far +1).
+  //! Replaces the projection computed from the other parameters when
+  //! projection_matrix_set. projection, znear and zfar are still given to
+  //! the shaders: set them to match.
+  float projection_matrix[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+
+  bool frustum_set{false};
+  bool projection_matrix_set{false};
 };
 using camera_component_ptr = std::shared_ptr<const camera_component>;
 
