@@ -13,7 +13,8 @@ namespace ossia::oscquery
 {
 
 void osc_writer::to_message(
-    std::string& buffer, std::string_view address, const value& v, const unit_t& u)
+    std::string& buffer, std::string_view address, const value& v, const unit_t& u,
+    bool tag_impulse)
 {
   buffer.resize(std::max<std::size_t>(buffer.capacity(), 1024));
 
@@ -25,15 +26,13 @@ void osc_writer::to_message(
       p << oscpack::BeginMessageN(address);
       if(!u)
       {
-        v.apply(oscquery::osc_outbound_visitor{p});
+        v.apply(oscquery::osc_outbound_visitor{p, tag_impulse});
       }
       else
       {
-        ossia::apply_nonnull(
-            [&](const auto& dataspace) {
-          ossia::apply(oscquery::osc_outbound_visitor{p}, v.v, dataspace);
-            },
-            u.v);
+        ossia::apply_nonnull([&](const auto& dataspace) {
+          ossia::apply(oscquery::osc_outbound_visitor{p, tag_impulse}, v.v, dataspace);
+        }, u.v);
       }
       p << oscpack::EndMessage();
       buffer.resize(p.Size());
@@ -46,31 +45,29 @@ void osc_writer::to_message(
   }
 }
 
-std::string
-osc_writer::to_message(std::string_view address, const value& v, const unit_t& u)
+std::string osc_writer::to_message(
+    std::string_view address, const value& v, const unit_t& u, bool tag_impulse)
 {
   std::string buffer;
-  to_message(buffer, address, v, u);
+  to_message(buffer, address, v, u, tag_impulse);
   return buffer;
 }
 
 void osc_writer::write_value(
     std::string_view address, const value& v, const unit_t& u,
-    oscpack::UdpTransmitSocket& socket)
+    oscpack::UdpTransmitSocket& socket, bool tag_impulse)
 {
   auto send_msg = [&](oscpack::OutboundPacketStream& p) {
     p << oscpack::BeginMessageN(address);
     if(!u)
     {
-      v.apply(oscquery::osc_outbound_visitor{p});
+      v.apply(oscquery::osc_outbound_visitor{p, tag_impulse});
     }
     else
     {
-      ossia::apply_nonnull(
-          [&](const auto& dataspace) {
-        ossia::apply(oscquery::osc_outbound_visitor{p}, v.v, dataspace);
-          },
-          u.v);
+      ossia::apply_nonnull([&](const auto& dataspace) {
+        ossia::apply(oscquery::osc_outbound_visitor{p, tag_impulse}, v.v, dataspace);
+      }, u.v);
     }
     p << oscpack::EndMessage();
     socket.Send(p.Data(), p.Size());
@@ -104,7 +101,8 @@ void osc_writer::write_value(
 }
 
 static std::size_t write_message_to(
-    std::span<char> out, std::string_view address, const value& v, const unit_t& u)
+    std::span<char> out, std::string_view address, const value& v, const unit_t& u,
+    bool tag_impulse)
 {
   if(out.empty())
     return 0;
@@ -114,15 +112,13 @@ static std::size_t write_message_to(
     p << oscpack::BeginMessageN(address);
     if(!u)
     {
-      v.apply(oscquery::osc_outbound_visitor{p});
+      v.apply(oscquery::osc_outbound_visitor{p, tag_impulse});
     }
     else
     {
-      ossia::apply_nonnull(
-          [&](const auto& dataspace) {
-        ossia::apply(oscquery::osc_outbound_visitor{p}, v.v, dataspace);
-          },
-          u.v);
+      ossia::apply_nonnull([&](const auto& dataspace) {
+        ossia::apply(oscquery::osc_outbound_visitor{p, tag_impulse}, v.v, dataspace);
+      }, u.v);
     }
     p << oscpack::EndMessage();
     return p.Size();
@@ -134,50 +130,55 @@ static std::size_t write_message_to(
 }
 
 std::size_t osc_writer::write_message(
-    std::span<char> out, const net::parameter_base& p, const value& v)
+    std::span<char> out, const net::parameter_base& p, const value& v, bool tag_impulse)
 {
-  return write_message_to(out, p.get_node().osc_address(), v, p.get_unit());
+  return write_message_to(out, p.get_node().osc_address(), v, p.get_unit(), tag_impulse);
 }
 
 std::size_t osc_writer::write_message(
-    std::span<char> out, const net::full_parameter_data& p, const value& v)
+    std::span<char> out, const net::full_parameter_data& p, const value& v,
+    bool tag_impulse)
 {
-  return write_message_to(out, p.address, v, p.unit);
+  return write_message_to(out, p.address, v, p.unit, tag_impulse);
 }
 
-std::string osc_writer::to_message(const net::parameter_base& p, const value& v)
+std::string
+osc_writer::to_message(const net::parameter_base& p, const value& v, bool tag_impulse)
 {
-  return to_message(p.get_node().osc_address(), v, p.get_unit());
+  return to_message(p.get_node().osc_address(), v, p.get_unit(), tag_impulse);
 }
 
-std::string osc_writer::to_message(const net::full_parameter_data& p, const value& v)
+std::string osc_writer::to_message(
+    const net::full_parameter_data& p, const value& v, bool tag_impulse)
 {
-  return to_message(p.address, v, p.unit);
-}
-
-void osc_writer::to_message(
-    std::string& buffer, const net::parameter_base& p, const value& v)
-{
-  to_message(buffer, p.get_node().osc_address(), v, p.get_unit());
+  return to_message(p.address, v, p.unit, tag_impulse);
 }
 
 void osc_writer::to_message(
-    std::string& buffer, const net::full_parameter_data& p, const value& v)
+    std::string& buffer, const net::parameter_base& p, const value& v, bool tag_impulse)
 {
-  to_message(buffer, p.address, v, p.unit);
+  to_message(buffer, p.get_node().osc_address(), v, p.get_unit(), tag_impulse);
+}
+
+void osc_writer::to_message(
+    std::string& buffer, const net::full_parameter_data& p, const value& v,
+    bool tag_impulse)
+{
+  to_message(buffer, p.address, v, p.unit, tag_impulse);
 }
 
 void osc_writer::send_message(
-    const net::parameter_base& p, const value& v, oscpack::UdpTransmitSocket& socket)
+    const net::parameter_base& p, const value& v, oscpack::UdpTransmitSocket& socket,
+    bool tag_impulse)
 {
-  write_value(p.get_node().osc_address(), v, p.get_unit(), socket);
+  write_value(p.get_node().osc_address(), v, p.get_unit(), socket, tag_impulse);
 }
 
 void osc_writer::send_message(
     const net::full_parameter_data& p, const value& v,
-    oscpack::UdpTransmitSocket& socket)
+    oscpack::UdpTransmitSocket& socket, bool tag_impulse)
 {
-  write_value(p.address, v, p.unit, socket);
+  write_value(p.address, v, p.unit, socket, tag_impulse);
 }
 
 }

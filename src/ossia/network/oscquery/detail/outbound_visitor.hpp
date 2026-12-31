@@ -12,15 +12,19 @@ namespace ossia::oscquery
 struct osc_outbound_visitor
 {
 public:
-  explicit osc_outbound_visitor(oscpack::OutboundPacketStream& stream)
+  explicit osc_outbound_visitor(
+      oscpack::OutboundPacketStream& stream, bool tag_impulse = false)
       : p{stream}
+      , m_tag_impulse{tag_impulse}
   {
   }
 
   oscpack::OutboundPacketStream& p;
+  // An impulse alone has no type tag, except from a server: it sends the I of
+  // the TYPE it serves, as in a bundle
   void operator()(impulse) const
   {
-    if(m_depth > 0)
+    if(m_tag_impulse || m_depth > 0)
       p << oscpack::Infinitum();
   }
 
@@ -119,6 +123,7 @@ public:
   void operator()() const { }
 
 private:
+  bool m_tag_impulse{};
   mutable int m_depth = 0;
 };
 }
