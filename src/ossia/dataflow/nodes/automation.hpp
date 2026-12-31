@@ -36,7 +36,9 @@ namespace ossia::nodes
  *
  * \see \ref behavior \ref curve \ref curve_segment
  */
-class OSSIA_TEST_EXPORT automation final : public ossia::nonowning_graph_node
+// Like curve, this header-only node needs visible RTTI across shared objects,
+// but there is no implementation to import from a Windows DLL.
+class OSSIA_TEST_TEMPLATE_EXPORT automation final : public ossia::nonowning_graph_node
 {
 public:
   automation() { m_outlets.push_back(&value_out); }
