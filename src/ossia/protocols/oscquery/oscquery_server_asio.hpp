@@ -2,6 +2,7 @@
 #include <ossia/detail/hash_map.hpp>
 #include <ossia/detail/lockfree_queue.hpp>
 #include <ossia/detail/mutex.hpp>
+#include <ossia/network/oscquery/detail/relayed_bundle.hpp>
 #include <ossia/network/base/listening.hpp>
 #include <ossia/network/base/protocol.hpp>
 #include <ossia/network/context_functions.hpp>
@@ -189,6 +190,15 @@ protected:
 
   // See set_apply_access
   std::atomic_bool m_applyAccess{};
+
+  // The values of a bundle that a client wrote, for the others: they wait
+  // until it is applied, see detail/relayed_bundle.hpp
+  friend class ossia::oscquery::detail::applied_bundle<oscquery_server_protocol_base>;
+  void bundle_applied(const void* packet) noexcept;
+  // With the clients locked, before anything else is sent to them
+  void send_relayed();
+  void write_to(oscquery_client& client, std::string_view data, bool critical);
+  ossia::oscquery::detail::relayed_bundle m_relayed;
 };
 
 class OSSIA_EXPORT oscquery_server_protocol : public oscquery_server_protocol_base

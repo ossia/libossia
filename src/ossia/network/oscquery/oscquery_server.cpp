@@ -63,13 +63,26 @@ is_same(const oscquery_client& clt, const ossia::net::message_origin_identifier&
   return (uintptr_t)clt.connection.lock().get() == id.identifier;
 }
 
+// The OSC messages of the UDP port and of the WebSocket. A bundle is told as
+// such: what it writes reaches the other clients in one.
+struct oscquery_server_protocol::osc_message_handler
+{
+  oscquery_server_protocol& self;
+  void operator()(const oscpack::ReceivedMessage& m, const oscpack::IpEndpointName& ip) const
+  {
+    self.on_OSCMessage(m, ip);
+  }
+  detail::applied_bundle<oscquery_server_protocol> bundle() const
+  {
+    return detail::applied_bundle<oscquery_server_protocol>{self};
+  }
+};
+
 oscquery_server_protocol::oscquery_server_protocol(uint16_t osc_port, uint16_t ws_port)
     : protocol_base{flags{SupportsMultiplex}}
     , m_oscServer{std::make_unique<osc::receiver>(
           osc_port,
-          [this](const oscpack::ReceivedMessage& m, const oscpack::IpEndpointName& ip) {
-  this->on_OSCMessage(m, ip);
-          })}
+          osc_message_handler{*this})}
 , m_websocketServer{std::make_unique<ossia::net::websocket_server_beast>(ossia::net::create_network_context())}
 , m_oscPort{(uint16_t)m_oscServer->port()}
 , m_wsPort{ws_port}
@@ -172,6 +185,7 @@ bool oscquery_server_protocol::push_impl(const T& addr, const ossia::value& v)
     if(!critical)
     {
       lock_t lock(m_clientsMutex);
+      send_relayed();
       for(auto& client_p : m_clients)
       {
         auto& client = *client_p;
@@ -205,6 +219,7 @@ bool oscquery_server_protocol::push_impl(const T& addr, const ossia::value& v)
     else
     {
       lock_t lock(m_clientsMutex);
+      send_relayed();
       for(auto& client_p : m_clients)
       {
         auto& client = *client_p;
@@ -300,11 +315,27 @@ bool oscquery_server_protocol::echo_incoming_message(
 {
   bool not_this_protocol = &id.protocol != this;
   // we know that the value is valid
-  // Push to all clients except ours
   auto critical = addr.get_critical();
+
+  // One value of a bundle that this server is applying: it leaves with the others
+  if(const auto* packet = detail::packet_under_way();
+     packet && !not_this_protocol)
+  {
+    auto message = osc_writer::to_message(addr, val);
+    lock_t lock(m_clientsMutex);
+    if(!m_relayed.holds(packet))
+      send_relayed();
+    if(m_logger.outbound_logger)
+      m_logger.outbound_logger->info("Out: {} {}", addr.get_node().osc_address(), val);
+    m_relayed.add(packet, id.identifier, std::move(message), critical);
+    return true;
+  }
+
+  // Push to all clients except ours
   if(!critical)
   {
     lock_t lock(m_clientsMutex);
+    send_relayed();
     // No need to echo if we just have one client, the most common case
     for(auto& client_p : m_clients)
     {
@@ -341,6 +372,7 @@ bool oscquery_server_protocol::echo_incoming_message(
   else
   {
     lock_t lock(m_clientsMutex);
+    send_relayed();
     for(auto& client_p : m_clients)
     {
       auto& client = *client_p;
@@ -360,6 +392,54 @@ bool oscquery_server_protocol::echo_incoming_message(
   }
 
   return true;
+}
+
+void oscquery_server_protocol::write_to(
+    oscquery_client& client, std::string_view data, bool critical)
+{
+  if(!critical && client.streams())
+  {
+    client.sender->socket().Send(data.data(), data.size());
+    return;
+  }
+  if(!critical && client.starts_stream() && client.pending.push(data.data(), data.size()))
+    return;
+
+  // What waits for the stream must not come after it
+  json_query_answerer::pending_to_websocket(*this, client);
+  if(!critical)
+    client.ws_since_ping = true;
+  m_websocketServer->send_binary_message(client.connection, data);
+}
+
+void oscquery_server_protocol::send_relayed()
+{
+  if(m_relayed.empty())
+    return;
+  m_relayed.send(
+      m_clients,
+      [](const oscquery_client& client, uintptr_t author) {
+    return (uintptr_t)client.connection.lock().get() == author;
+      },
+      [this](oscquery_client& client, std::string_view data, bool critical) {
+    write_to(client, data, critical);
+      });
+}
+
+void oscquery_server_protocol::bundle_applied(const void* packet) noexcept
+try
+{
+  lock_t lock(m_clientsMutex);
+  if(m_relayed.holds(packet))
+    send_relayed();
+}
+catch(const std::exception& e)
+{
+  logger().error("oscquery_server_protocol::bundle_applied: {}", e.what());
+}
+catch(...)
+{
+  logger().error("oscquery_server_protocol::bundle_applied: error.");
 }
 
 bool oscquery_server_protocol::observe(net::parameter_base& address, bool enable)
@@ -653,6 +733,7 @@ try
   const auto mess = json_writer::path_added(n);
 
   lock_t lock(m_clientsMutex);
+  send_relayed();
   for(auto& client : m_clients)
   {
     m_websocketServer->send_message(client->connection, mess);
@@ -673,6 +754,7 @@ try
   const auto mess = json_writer::path_removed(n.osc_address());
 
   lock_t lock(m_clientsMutex);
+  send_relayed();
   for(auto& client : m_clients)
   {
     m_websocketServer->send_message(client->connection, mess);
@@ -698,6 +780,7 @@ try
 {
   const auto mess = json_writer::attributes_changed(n, attr);
   lock_t lock(m_clientsMutex);
+  send_relayed();
   for(auto& client : m_clients)
   {
     m_websocketServer->send_message(client->connection, mess);
@@ -728,6 +811,7 @@ try
   {
     // Remote listening
     lock_t lock(m_clientsMutex);
+    send_relayed();
     for(auto& client_p : m_clients)
     {
       auto& client = *client_p;
@@ -743,6 +827,7 @@ try
   }
   const auto mess = json_writer::path_renamed(old_addr, n.osc_address());
   lock_t lock(m_clientsMutex);
+  send_relayed();
   for(auto& client : m_clients)
   {
     m_websocketServer->send_message(client->connection, mess);
@@ -839,11 +924,8 @@ ossia::net::server_reply oscquery_server_protocol::on_WSrequest(
 ossia::net::server_reply oscquery_server_protocol::on_BinaryWSrequest(
     const oscquery_server_protocol::connection_handler& hdl, const std::string& message)
 {
-  auto handler
-      = [this](const oscpack::ReceivedMessage& m, const oscpack::IpEndpointName& ip) {
-    this->on_OSCMessage(m, ip);
-  };
-  osc::listener<decltype(handler)> h{handler};
+  osc_message_handler handler{*this};
+  osc::listener<osc_message_handler> h{handler};
   auto clt = find_client(hdl);
   if(clt)
   {

@@ -144,39 +144,32 @@ void oscquery_server_protocol_base::request(net::parameter_base&)
   // Do nothing
 }
 
+void oscquery_server_protocol_base::write_to(
+    oscquery_client& client, std::string_view data, bool critical)
+{
+  if(!critical && client.streams())
+  {
+    client.osc_socket->write(data.data(), data.size());
+    return;
+  }
+  if(!critical && client.starts_stream() && client.pending.push(data.data(), data.size()))
+    return;
+
+  // What waits for the stream must not come after it
+  oscquery::json_query_answerer::pending_to_websocket(*this, client);
+  if(!critical)
+    client.ws_since_ping = true;
+  m_websocketServer->send_binary_message(client.connection, data);
+}
+
 bool oscquery_server_protocol_base::write_impl(std::string_view data, bool critical)
 {
-  // Push to all clients
-  if(!critical)
-  {
-    lock_t lock(m_clientsMutex);
-    for(auto& client_p : m_clients)
-    {
-      auto& client = *client_p;
-      if(client.streams())
-      {
-        client.osc_socket->write(data.data(), data.size());
-      }
-      else if(!client.starts_stream() || !client.pending.push(data.data(), data.size()))
-      {
-        oscquery::json_query_answerer::pending_to_websocket(*this, client);
-        client.ws_since_ping = true;
-        m_websocketServer->send_binary_message(client.connection, data);
-      }
-    }
-  }
-  else
-  {
-    // A critical bundle can carry non-critical values too: while a stream
-    // starts, they must not be overtaken over UDP
-    lock_t lock(m_clientsMutex);
-    for(auto& client_p : m_clients)
-    {
-      auto& client = *client_p;
-      oscquery::json_query_answerer::pending_to_websocket(*this, client);
-      m_websocketServer->send_binary_message(client.connection, data);
-    }
-  }
+  // Push to all clients. A critical bundle can carry non-critical values too:
+  // while a stream starts, they must not be overtaken over UDP
+  lock_t lock(m_clientsMutex);
+  send_relayed();
+  for(auto& client_p : m_clients)
+    write_to(*client_p, data, critical);
 
   return true;
 }
@@ -211,6 +204,7 @@ bool oscquery_server_protocol_base::push_impl(const T& addr, const ossia::value&
     if(!critical)
     {
       lock_t lock(m_clientsMutex);
+      send_relayed();
       for(auto& client_p : m_clients)
       {
         auto& client = *client_p;
@@ -251,6 +245,7 @@ bool oscquery_server_protocol_base::push_impl(const T& addr, const ossia::value&
     else
     {
       lock_t lock(m_clientsMutex);
+      send_relayed();
       for(auto& client_p : m_clients)
       {
         auto& client = *client_p;
@@ -325,9 +320,28 @@ bool oscquery_server_protocol_base::echo_incoming_message(
 
   bool not_this_protocol = &id.protocol != this;
   // we know that the value is valid
-  // Push to all clients except ours
   auto critical = addr.get_critical();
 
+  // One value of a bundle that this server is applying: it leaves with the others
+  if(const auto* packet = ossia::oscquery::detail::packet_under_way();
+     packet && !not_this_protocol)
+  {
+    auto buffer = buffer_pool::instance().acquire();
+    osc_value_write_visitor<net::parameter_base, osc_extended_policy> vis{
+        addr, ossia::net::osc_address(addr), buffer};
+    val.apply(vis);
+    std::string message{buffer.data(), buffer.size()};
+    buffer_pool::instance().release(std::move(buffer));
+    lock_t lock(m_clientsMutex);
+    if(!m_relayed.holds(packet))
+      send_relayed();
+    if(m_logger.outbound_logger)
+      m_logger.outbound_logger->info("Out: {} {}", addr.get_node().osc_address(), val);
+    m_relayed.add(packet, id.identifier, std::move(message), critical);
+    return true;
+  }
+
+  // Push to all clients except ours
   auto& pool = buffer_pool::instance();
   std::optional<buffer_pool::buffer> ws_message;
   auto ws_send = [&](oscquery_client& client) {
@@ -344,6 +358,7 @@ bool oscquery_server_protocol_base::echo_incoming_message(
   if(!critical)
   {
     lock_t lock(m_clientsMutex);
+    send_relayed();
     // No need to echo if we just have one client, the most common case
     for(auto& client_p : m_clients)
     {
@@ -388,6 +403,7 @@ bool oscquery_server_protocol_base::echo_incoming_message(
   else
   {
     lock_t lock(m_clientsMutex);
+    send_relayed();
 
     for(auto& client_p : m_clients)
     {
@@ -408,6 +424,36 @@ bool oscquery_server_protocol_base::echo_incoming_message(
   if(ws_message)
     pool.release(std::move(*ws_message));
   return true;
+}
+
+void oscquery_server_protocol_base::send_relayed()
+{
+  if(m_relayed.empty())
+    return;
+  m_relayed.send(
+      m_clients,
+      [](const oscquery_client& client, uintptr_t author) {
+    return (uintptr_t)client.connection.lock().get() == author;
+      },
+      [this](oscquery_client& client, std::string_view data, bool critical) {
+    write_to(client, data, critical);
+      });
+}
+
+void oscquery_server_protocol_base::bundle_applied(const void* packet) noexcept
+try
+{
+  lock_t lock(m_clientsMutex);
+  if(m_relayed.holds(packet))
+    send_relayed();
+}
+catch(const std::exception& e)
+{
+  logger().error("oscquery_server_protocol::bundle_applied: {}", e.what());
+}
+catch(...)
+{
+  logger().error("oscquery_server_protocol::bundle_applied: error.");
 }
 
 bool oscquery_server_protocol_base::observe(net::parameter_base& address, bool enable)
@@ -615,7 +661,17 @@ void oscquery_server_protocol_base::process_raw_osc_data(
     const char* data, std::size_t sz)
 {
   auto on_message = [this](auto&& msg) { this->on_osc_message(msg); };
-  ossia::net::osc_packet_processor<decltype(on_message)>{on_message}(data, sz);
+  const ossia::net::osc_packet_processor<decltype(on_message)> process{on_message};
+  if(sz > 0 && data[0] == '#')
+  {
+    // A bundle: what it writes reaches the other clients in one
+    ossia::oscquery::detail::applied_bundle<oscquery_server_protocol_base> bundle{*this};
+    process(data, sz);
+  }
+  else
+  {
+    process(data, sz);
+  }
 }
 
 void oscquery_server_protocol_base::on_osc_message(const oscpack::ReceivedMessage& m)
@@ -687,6 +743,7 @@ try
   const auto mess = ossia::oscquery::json_writer::path_added(n);
 
   lock_t lock(m_clientsMutex);
+  send_relayed();
   for(auto& client : m_clients)
   {
     m_websocketServer->send_message(client->connection, mess);
@@ -707,6 +764,7 @@ try
   const auto mess = ossia::oscquery::json_writer::path_removed(n.osc_address());
 
   lock_t lock(m_clientsMutex);
+  send_relayed();
   for(auto& client : m_clients)
   {
     m_websocketServer->send_message(client->connection, mess);
@@ -733,6 +791,7 @@ try
 {
   const auto mess = ossia::oscquery::json_writer::attributes_changed(n, attr);
   lock_t lock(m_clientsMutex);
+  send_relayed();
   for(auto& client : m_clients)
   {
     m_websocketServer->send_message(client->connection, mess);
@@ -763,6 +822,7 @@ try
   {
     // Remote listening
     lock_t lock(m_clientsMutex);
+    send_relayed();
     for(auto& client_p : m_clients)
     {
       auto& client = *client_p;
@@ -779,6 +839,7 @@ try
   const auto mess
       = ossia::oscquery::json_writer::path_renamed(old_addr, n.osc_address());
   lock_t lock(m_clientsMutex);
+  send_relayed();
   for(auto& client : m_clients)
   {
     m_websocketServer->send_message(client->connection, mess);
