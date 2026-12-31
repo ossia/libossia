@@ -53,6 +53,11 @@ ossia_add_test(AddressTest  "${CMAKE_CURRENT_SOURCE_DIR}/Network/AddressTest.cpp
 ossia_add_test(PathTest     "${CMAKE_CURRENT_SOURCE_DIR}/Network/PathTest.cpp")
 ossia_add_test(FilterTest   "${CMAKE_CURRENT_SOURCE_DIR}/Network/FilterTest.cpp")
 ossia_add_test(FuzzyTest    "${CMAKE_CURRENT_SOURCE_DIR}/Network/FuzzyTest.cpp")
+
+# Max-independent part of ossia.router (ossia-max): the addresses it takes
+ossia_add_test(RouterAddressTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/RouterAddressTest.cpp")
+target_include_directories(ossia_RouterAddressTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src/ossia-max/src")
+
 ossia_add_test(WSLoggerTest "${CMAKE_CURRENT_SOURCE_DIR}/Network/WSLogger.cpp")
 
 if(NOT OSSIA_CI)

@@ -4,7 +4,8 @@
 #undef error
 #undef post
 
-#include <regex>
+#include <ossia-max/src/router_address.hpp>
+
 #include <string>
 #include <vector>
 
@@ -38,13 +39,7 @@ struct router
 
   static void assist(router* x, void* b, long m, long a, char* s);
 
-  struct pattern {
-      std::string pattern;
-      std::regex regex;
-      bool simple{};
-  };
-
-  std::vector<pattern> m_patterns{};
+  std::vector<router_address> m_patterns{};
   std::vector<void*> m_outlets{};
   std::vector<void*> m_inlets{};
 };
