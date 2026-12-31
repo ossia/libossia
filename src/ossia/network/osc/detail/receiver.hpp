@@ -166,7 +166,19 @@ public:
     {
       oscpack::ReceivedPacket p(data, size);
       if(p.IsBundle())
-        this->ProcessBundle(oscpack::ReceivedBundle(p), remoteEndpoint);
+      {
+        // A handler that wants to know when a bundle begins and ends gives
+        // what lives in between
+        if constexpr(requires { m_messageHandler.bundle(); })
+        {
+          [[maybe_unused]] const auto bundle = m_messageHandler.bundle();
+          this->ProcessBundle(oscpack::ReceivedBundle(p), remoteEndpoint);
+        }
+        else
+        {
+          this->ProcessBundle(oscpack::ReceivedBundle(p), remoteEndpoint);
+        }
+      }
       else
         this->ProcessMessage(oscpack::ReceivedMessage(p), remoteEndpoint);
     }
