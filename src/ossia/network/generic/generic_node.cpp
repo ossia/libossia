@@ -85,14 +85,25 @@ generic_node::~generic_node()
 {
   m_children.clear();
 
-  about_to_be_deleted(*this);
+  leave_tree();
+}
 
-  remove_parameter();
+bool generic_node::leave_tree()
+{
+  if(!m_left)
+  {
+    m_left = true;
+    about_to_be_deleted(*this);
+    // Its observers forget it here, on this thread: another one may free it
+    about_to_be_deleted.removeAll();
+    remove_parameter();
+  }
+  return true;
 }
 
 ossia::net::parameter_base* generic_node::get_parameter() const
 {
-  return m_parameter.get();
+  return m_currentParameter.load(std::memory_order_acquire);
 }
 
 void generic_node::set_parameter(std::unique_ptr<ossia::net::parameter_base> addr)
@@ -101,6 +112,7 @@ void generic_node::set_parameter(std::unique_ptr<ossia::net::parameter_base> add
   if(addr)
   {
     m_parameter = std::move(addr);
+    m_currentParameter.store(m_parameter.get(), std::memory_order_release);
     m_device.on_parameter_created(*m_parameter);
   }
 }
@@ -112,6 +124,7 @@ ossia::net::parameter_base* generic_node::create_parameter(ossia::val_type type)
     // setup new parameter
     m_parameter = std::make_unique<ossia::net::generic_parameter>(*this);
     m_parameter->set_value_type(type);
+    m_currentParameter.store(m_parameter.get(), std::memory_order_release);
 
     // notify observers
     m_device.on_parameter_created(*m_parameter);
@@ -130,11 +143,15 @@ bool generic_node::remove_parameter()
   if(m_parameter)
   {
     // notify observers
+    m_currentParameter.store(nullptr, std::memory_order_release);
     auto addr = std::move(m_parameter);
     m_device.on_parameter_removing(*addr);
     m_device.get_protocol().observe(*addr, false);
 
-    addr.reset();
+    addr->left_tree();
+    // A network thread may still use it, and run its callbacks: they go with
+    // it. Clearing them here would wait for the one that runs.
+    m_device.free_when_unread(std::move(addr));
 
     return true;
   }

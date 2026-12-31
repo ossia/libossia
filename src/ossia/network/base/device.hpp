@@ -7,12 +7,14 @@
 #include <nano_signal_slot.hpp>
 
 #include <atomic>
+#include <memory>
 
 namespace ossia
 {
 namespace net
 {
 struct parameter_data;
+class parameter_base;
 class protocol_base;
 
 /**
@@ -118,11 +120,60 @@ public:
   //! Argument is the node to rename and the new name
   Nano::Signal<void(std::string, std::string)> on_rename_node_requested;
 
+  //! A node or a parameter taken out of the tree, and announced as such: it is
+  //! freed at once, or, when tree_reading objects exist, by the last of them
+  //! that may have found it. Never waits for them.
+  void free_when_unread(std::unique_ptr<node_base> node);
+  void free_when_unread(std::unique_ptr<parameter_base> param);
+
 protected:
   std::unique_ptr<ossia::net::protocol_base> m_protocol;
   device_capabilities m_capabilities{};
   // Read by the network threads, set by the host
   std::atomic_bool m_echo{false};
+
+private:
+  friend class tree_reading;
+  struct removed_items;
+  // After m_protocol: what is left is freed before the protocol
+  std::unique_ptr<removed_items> m_removed;
+};
+
+/**
+ * @brief Keeps what is found in the tree of a device alive while it is used
+ *
+ * find_node and get_parameter give bare pointers, and another thread may
+ * remove the node right after. A thread that handles a message of the network
+ * makes one of these before it looks for a node, and keeps it as long as it
+ * uses what it found:
+ *
+ * \code
+ * ossia::net::tree_reading reading{device};
+ * if(auto node = ossia::net::find_node(device.get_root_node(), "/foo"))
+ *   if(auto param = node->get_parameter())
+ *     param->set_value(1.f); // the node may have left the tree, not the memory
+ * \endcode
+ *
+ * It locks nothing: nodes are removed meanwhile, their observers told at once
+ * by the thread that removes them. Only the memory is freed later, the callbacks
+ * of a parameter with it: one may still run, for a message that came before the
+ * removal, when the removal returns. remove_callback waits for its end. It can
+ * be nested. The device must outlive it.
+ */
+class OSSIA_EXPORT tree_reading
+{
+public:
+  explicit tree_reading(device_base& dev);
+  ~tree_reading();
+
+  tree_reading(const tree_reading&) = delete;
+  tree_reading(tree_reading&&) = delete;
+  tree_reading& operator=(const tree_reading&) = delete;
+  tree_reading& operator=(tree_reading&&) = delete;
+
+private:
+  device_base& m_device;
+  uint64_t m_number{};
 };
 
 template <typename T>

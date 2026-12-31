@@ -30,6 +30,17 @@ node_base::~node_base() = default;
 
 void node_base::set_parameter(std::unique_ptr<parameter_base>) { }
 
+bool node_base::leave_tree()
+{
+  return false;
+}
+
+void node_base::free_removed(device_base& dev, std::unique_ptr<node_base> node)
+{
+  if(node->leave_tree())
+    dev.free_when_unread(std::move(node));
+}
+
 const extended_attributes& node_base::get_extended_attributes() const
 {
   return m_extended;
@@ -238,7 +249,7 @@ bool node_base::remove_child(const std::string& name)
     cld->clear_children();
     dev.on_node_removing(*cld);
     removing_child(*cld);
-
+    free_removed(dev, std::move(cld));
     return true;
   }
   else
@@ -270,7 +281,7 @@ bool node_base::remove_child(const node_base& n)
     cld->clear_children();
     dev.on_node_removing(*cld);
     removing_child(*cld);
-    cld.reset();
+    free_removed(dev, std::move(cld));
     return true;
   }
   else
@@ -298,7 +309,7 @@ void node_base::clear_children()
     child->remove_parameter();
     dev.on_node_removing(*child);
     removing_child(*child);
-    child.reset();
+    free_removed(dev, std::move(child));
   }
 }
 

@@ -207,6 +207,12 @@ protected:
   //! Should return nullptr if no child is to be added.
   virtual std::unique_ptr<node_base> make_child(const std::string& name) = 0;
 
+  //! Called on a node taken out of the tree, before it is freed. A node that
+  //! tells its observers here, and not in its destructor, returns true: it may
+  //! then be freed later, by another thread (see tree_reading). Otherwise it
+  //! is freed at once.
+  virtual bool leave_tree();
+
   //! Reimplement for a specific removal action.
   virtual void removing_child(node_base& node_base) = 0;
 
@@ -214,6 +220,9 @@ protected:
   children_t m_children TS_GUARDED_BY(m_mutex);
   extended_attributes m_extended{0};
   std::string m_oscAddressCache;
+
+private:
+  static void free_removed(device_base& dev, std::unique_ptr<node_base> node);
 };
 }
 }

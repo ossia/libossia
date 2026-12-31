@@ -3,6 +3,7 @@
 #include <ossia/network/base/node.hpp>
 #include <ossia/network/common/parameter_properties.hpp>
 
+#include <atomic>
 #include <functional>
 namespace ossia::net
 {
@@ -49,9 +50,15 @@ public:
   bool remove_parameter() final override;
 
 protected:
-  std::unique_ptr<ossia::net::parameter_base> m_parameter;
+  bool leave_tree() final override;
 
 private:
+  std::unique_ptr<ossia::net::parameter_base> m_parameter;
+  // m_parameter for the other threads: a network thread asks for it while the
+  // host creates or removes it
+  std::atomic<ossia::net::parameter_base*> m_currentParameter{};
+  bool m_left{};
+
   std::unique_ptr<node_base> make_child(const std::string& name) final override;
 
   void removing_child(node_base&) final override { }

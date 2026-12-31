@@ -489,8 +489,7 @@ public:
       ossia::net::node_base& parent)
       : generic_node{name, dev, parent}
   {
-    m_parameter = std::make_unique<phidget_control_parameter<Desc>>(hdl, *this);
-    m_device.on_parameter_created(*m_parameter);
+    set_parameter(std::make_unique<phidget_control_parameter<Desc>>(hdl, *this));
   }
 };
 
@@ -501,8 +500,7 @@ public:
       PhidgetHandle hdl, ossia::net::device_base& dev, ossia::net::node_base& parent)
       : generic_node{"open", dev, parent}
   {
-    m_parameter = std::make_unique<phidget_open_parameter>(hdl, *this);
-    m_device.on_parameter_created(*m_parameter);
+    set_parameter(std::make_unique<phidget_open_parameter>(hdl, *this));
   }
 };
 
@@ -513,8 +511,7 @@ public:
       PhidgetHandle hdl, ossia::net::device_base& dev, ossia::net::node_base& parent)
       : generic_node{"channel", dev, parent}
   {
-    m_parameter = std::make_unique<phidget_channel_parameter>(hdl, *this);
-    m_device.on_parameter_created(*m_parameter);
+    set_parameter(std::make_unique<phidget_channel_parameter>(hdl, *this));
   }
 };
 
