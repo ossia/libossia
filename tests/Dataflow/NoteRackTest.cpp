@@ -1513,7 +1513,7 @@ TEST_CASE("A flood of events keeps the state of the pad", "[note_rack][events]")
 
 TEST_CASE("note rack: the same at every buffer size", "[note_rack][buffers]")
 {
-  constexpr int64_t end = 24000;
+  static constexpr int64_t end = 24000;
   const int size = GENERATE(1, 17, 37, 64, 480, 2048, 4096);
   const int seed = GENERATE(range(0, 12));
   INFO("buffers of " << size << ", seed " << seed);
@@ -1552,8 +1552,8 @@ TEST_CASE("note rack: the same at every buffer size", "[note_rack][buffers]")
     std::ranges::stable_sort(r.to_play, {}, [](auto& m) { return m.timestamp; });
     r.run_to(end);
 
-    const auto sorted = [&](auto heard) {
-      std::erase_if(heard, [&](auto& e) { return e.first >= end; });
+    const auto sorted = [](auto heard) {
+      std::erase_if(heard, [](auto& e) { return e.first >= end; });
       std::ranges::stable_sort(heard);
       return heard;
     };
