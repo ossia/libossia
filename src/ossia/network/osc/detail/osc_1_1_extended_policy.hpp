@@ -206,4 +206,31 @@ struct osc_extended_policy
   using dynamic_policy = osc_extended_outbound_dynamic_policy;
 };
 
+// What an OSCQuery server sends: an impulse alone has the type tag it has in a
+// bundle, and in the TYPE the server serves, I
+struct osc_server_outbound_static_policy : osc_extended_outbound_static_policy
+{
+  using osc_extended_outbound_static_policy::operator();
+  std::size_t operator()(char* buffer, ossia::impulse) const noexcept
+  {
+    buffer[0] = ',';
+    buffer[1] = oscpack::INFINITUM_TYPE_TAG;
+    buffer[2] = '\0';
+    buffer[3] = '\0';
+
+    return 4;
+  }
+
+  std::size_t
+  operator()(char* buffer, ossia::impulse v, const ossia::extended_type&) const noexcept
+  {
+    return (*this)(buffer, v);
+  }
+};
+
+struct osc_server_policy
+{
+  using static_policy = osc_server_outbound_static_policy;
+  using dynamic_policy = osc_extended_outbound_dynamic_policy;
+};
 }

@@ -186,7 +186,7 @@ bool oscquery_server_protocol_base::push_impl(const T& addr, const ossia::value&
 {
   using namespace ossia::net;
   using namespace ossia::oscquery;
-  using proto = oscquery_protocol_common<osc_extended_policy>;
+  using proto = oscquery_protocol_common<osc_server_policy>;
 
   auto val = bound_value(addr, v);
   if(val.valid())
@@ -198,7 +198,7 @@ bool oscquery_server_protocol_base::push_impl(const T& addr, const ossia::value&
       if(!ws_message)
       {
         ws_message = pool.acquire();
-        osc_value_write_visitor<T, osc_extended_policy> vis{
+        osc_value_write_visitor<T, osc_server_policy> vis{
             addr, ossia::net::osc_address(addr), *ws_message};
         val.apply(vis);
       }
@@ -235,7 +235,7 @@ bool oscquery_server_protocol_base::push_impl(const T& addr, const ossia::value&
           bool queued = client.starts_stream();
           if(queued)
           {
-            osc_value_send_visitor<T, osc_extended_policy, stream_queue_writer> vis{
+            osc_value_send_visitor<T, osc_server_policy, stream_queue_writer> vis{
                 addr, ossia::net::osc_address(addr), {client.pending, queued}};
             val.apply(vis);
           }
@@ -321,7 +321,7 @@ bool oscquery_server_protocol_base::echo_incoming_message(
   using namespace ossia::net;
 
   using send_visitor = osc_value_send_visitor<
-      net::parameter_base, osc_extended_policy, socket_writer<udp_send_socket>>;
+      net::parameter_base, osc_server_policy, socket_writer<udp_send_socket>>;
 
   bool not_this_protocol = &id.protocol != this;
   // we know that the value is valid
@@ -334,7 +334,7 @@ bool oscquery_server_protocol_base::echo_incoming_message(
     if(!ws_message)
     {
       ws_message = pool.acquire();
-      osc_value_write_visitor<net::parameter_base, osc_extended_policy> vis{
+      osc_value_write_visitor<net::parameter_base, osc_server_policy> vis{
           addr, ossia::net::osc_address(addr), *ws_message};
       val.apply(vis);
     }
@@ -371,7 +371,7 @@ bool oscquery_server_protocol_base::echo_incoming_message(
           if(queued)
           {
             osc_value_send_visitor<
-                net::parameter_base, osc_extended_policy, oscquery::stream_queue_writer>
+                net::parameter_base, osc_server_policy, oscquery::stream_queue_writer>
                 vis{addr, ossia::net::osc_address(addr), {client.pending, queued}};
             val.apply(vis);
           }

@@ -153,7 +153,7 @@ bool queue_for_stream(
 {
   if(!client.starts_stream())
     return false;
-  const auto n = osc_writer::write_message(client.pending.next_slot(), addr, val);
+  const auto n = osc_writer::write_message(client.pending.next_slot(), addr, val, true);
   if(n == 0)
     return false;
   return client.pending.commit(n);
@@ -182,7 +182,8 @@ bool oscquery_server_protocol::push_impl(const T& addr, const ossia::value& v)
             m_logger.outbound_logger->info(
                 "Out: {} {}", ossia::net::osc_address(addr), val);
           }
-          ossia::oscquery::osc_writer::send_message(addr, val, client.sender->socket());
+          ossia::oscquery::osc_writer::send_message(
+              addr, val, client.sender->socket(), true);
         }
         else
         {
@@ -196,7 +197,7 @@ bool oscquery_server_protocol::push_impl(const T& addr, const ossia::value& v)
             json_query_answerer::pending_to_websocket(*this, client);
             client.ws_since_ping = true;
             if(ws_message.empty())
-              ws_message = osc_writer::to_message(addr, val);
+              ws_message = osc_writer::to_message(addr, val, true);
             m_websocketServer->send_binary_message(client.connection, ws_message);
           }
         }
@@ -216,7 +217,7 @@ bool oscquery_server_protocol::push_impl(const T& addr, const ossia::value& v)
         // A value of the same parameter that waits must not come after it
         json_query_answerer::pending_to_websocket(*this, client);
         if(ws_message.empty())
-          ws_message = osc_writer::to_message(addr, val);
+          ws_message = osc_writer::to_message(addr, val, true);
         m_websocketServer->send_binary_message(client.connection, ws_message);
       }
     }
@@ -318,7 +319,8 @@ bool oscquery_server_protocol::echo_incoming_message(
             m_logger.outbound_logger->info(
                 "Out: {} {}", addr.get_node().osc_address(), val);
           }
-          ossia::oscquery::osc_writer::send_message(addr, val, client.sender->socket());
+          ossia::oscquery::osc_writer::send_message(
+              addr, val, client.sender->socket(), true);
         }
         else
         {
@@ -332,7 +334,7 @@ bool oscquery_server_protocol::echo_incoming_message(
             json_query_answerer::pending_to_websocket(*this, client);
             client.ws_since_ping = true;
             m_websocketServer->send_binary_message(
-                client.connection, osc_writer::to_message(addr, val));
+                client.connection, osc_writer::to_message(addr, val, true));
           }
         }
       }
@@ -354,7 +356,7 @@ bool oscquery_server_protocol::echo_incoming_message(
         }
         json_query_answerer::pending_to_websocket(*this, client);
         m_websocketServer->send_binary_message(
-            client.connection, osc_writer::to_message(addr, val));
+            client.connection, osc_writer::to_message(addr, val, true));
       }
     }
   }
