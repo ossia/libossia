@@ -27,7 +27,8 @@ std::vector<minuit_connection_data> list_minuit_devices()
   std::vector<minuit_connection_data> cons;
 
 #if defined(OSSIA_DNSSD)
-  auto browser = new servus::Servus("_minuit._tcp");
+  servus::Servus servus_browser{"_minuit._tcp"};
+  auto* browser = &servus_browser;
   browser->beginBrowsing(servus::Interface::IF_ALL);
   for(int i = 0; i < 500; i++)
   {
@@ -53,7 +54,8 @@ std::vector<oscquery_connection_data> list_oscquery_devices()
   std::vector<oscquery_connection_data> cons;
 
 #if defined(OSSIA_DNSSD)
-  auto browser = new servus::Servus("_oscjson._tcp");
+  servus::Servus servus_browser{"_oscjson._tcp"};
+  auto* browser = &servus_browser;
   browser->beginBrowsing(servus::Interface::IF_ALL);
   for(int i = 0; i < 500; i++)
   {

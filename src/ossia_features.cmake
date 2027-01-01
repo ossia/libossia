@@ -83,10 +83,13 @@ if(OSSIA_PROTOCOL_MINUIT)
   set(OSSIA_PROTOCOLS ${OSSIA_PROTOCOLS} Minuit)
 endif()
 
+if(OSSIA_PROTOCOL_OSC OR OSSIA_PROTOCOL_OSCQUERY OR OSSIA_C OR OSSIA_QML)
+  target_sources(ossia PRIVATE ${OSSIA_WEBSOCKET_SRCS})
+endif()
+
 if(OSSIA_PROTOCOL_OSCQUERY)
   target_sources(ossia PRIVATE ${OSSIA_OSCQUERY_SRCS} ${OSSIA_OSCQUERY_HEADERS})
   target_link_libraries(ossia PUBLIC $<BUILD_INTERFACE:oscpack::oscpack>)
-  target_link_libraries(ossia PRIVATE $<BUILD_INTERFACE:websocketpp::websocketpp>)
   set(OSSIA_PROTOCOLS ${OSSIA_PROTOCOLS} OSCQuery)
 endif()
 
@@ -260,8 +263,6 @@ if(OSSIA_DATAFLOW)
   target_link_libraries(ossia
     PUBLIC
       $<BUILD_INTERFACE:libremidi::libremidi>
-    PRIVATE
-      $<BUILD_INTERFACE:websocketpp::websocketpp>
   )
 
   # JACK support

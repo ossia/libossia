@@ -47,7 +47,7 @@ struct line_framing_decoder
    * shrinks it back to size on completion, before our handler gets a chance to
    * run and notice that the socket is gone. Owning the buffer through a
    * shared_ptr that the handler keeps a copy of is what makes that final shrink
-   * land on live memory; the lifetime token alone cannot help here, as by the
+   * land on live memory; the receive guard alone cannot help here, as by the
    * time it is checked the damage is done.
    *
    * The buffer also persists across receives: async_read_until reports where
@@ -57,7 +57,7 @@ struct line_framing_decoder
    */
   std::shared_ptr<buffer_type> m_data{std::make_shared<buffer_type>()};
   uint8_t m_delimiter_len = 0;
-  lifetime_token m_lifetime;
+  receive_guard m_receiving;
 
   explicit line_framing_decoder(Socket& socket)
       : socket{socket}
@@ -80,22 +80,25 @@ struct line_framing_decoder
     // read, which async_read_until scans before asking the socket for more.
     boost::asio::async_read_until(
         socket, boost::asio::dynamic_buffer(*m_data), (const char*)delimiter,
-        [this, alive = m_lifetime.watch(), buf = m_data,
+        [this, receiving = m_receiving.watch(), buf = m_data,
          f = std::move(f)](boost::system::error_code ec, std::size_t sz) mutable {
-      // The socket may be gone since this read was armed; see lifetime_token.
+      // Nothing of a decoder that is gone or stopped is touched; see receive_guard.
       // `buf` is held only to keep the read buffer alive that long.
-      if(alive.expired())
+      auto lock = receive_guard::hold(receiving);
+      if(!lock)
         return;
 
       // Errors are the stream's business: validate_stream is what turns an EOF
       // into a close notification.
-      read_data(std::move(f), ec, sz);
+      read_data(std::move(f), *receiving, ec, sz);
     });
   }
 
   //! `sz` is the end of the first line, delimiter included.
   template <typename F>
-  void read_data(F&& f, boost::system::error_code ec, std::size_t sz)
+  void read_data(
+      F&& f, const receive_guard::state& receiving, boost::system::error_code ec,
+      std::size_t sz)
   {
     if(!f.validate_stream(ec))
       return;
@@ -105,15 +108,16 @@ struct line_framing_decoder
     if(ec.failed())
       return;
 
-    if(sz > 0)
-      dispatch_lines(f, sz);
+    // The callback may stop or destroy its decoder
+    if(sz > 0 && !dispatch_lines(f, receiving, sz))
+      return;
 
     this->receive(std::move(f));
   }
 
   //! Dispatch every complete line of the read in order, keep the last partial.
   template <typename F>
-  void dispatch_lines(const F& f, std::size_t sz)
+  bool dispatch_lines(const F& f, const receive_guard::state& receiving, std::size_t sz)
   {
     auto& data = *m_data;
     std::size_t consumed = 0;
@@ -131,6 +135,8 @@ struct line_framing_decoder
         catch(...)
         {
         }
+        if(!receiving.on)
+          return false;
       }
       consumed = end;
 
@@ -145,6 +151,7 @@ struct line_framing_decoder
     }
 
     data.erase(data.begin(), data.begin() + consumed);
+    return true;
   }
 };
 

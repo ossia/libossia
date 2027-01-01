@@ -57,8 +57,6 @@
 #define OSSIA_INLINE inline
 #endif
 
-#define _WEBSOCKETPP_CPP11_STRICT_ 1
-
 #if defined(__SANITIZE_ADDRESS__)
 #define OSSIA_ASAN 1
 #elif defined(__has_feature)
@@ -67,8 +65,16 @@
 #endif
 #endif
 
+#if defined(__SANITIZE_THREAD__)
+#define OSSIA_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define OSSIA_TSAN 1
+#endif
+#endif
+
 ///  RapidJSON
-#if !defined(OSSIA_ASAN)
+#if !defined(OSSIA_ASAN) && !defined(OSSIA_TSAN)
 #if defined(__AVX__)
 #define RAPIDJSON_SSE42 1
 #elif defined(__SSE2__)
@@ -147,6 +153,18 @@
 #define OSSIA_TEST_EXPORT OSSIA_EXPORT
 #else
 #define OSSIA_TEST_EXPORT
+#endif
+
+// OSSIA_TEST_EXPORT for a class template whose members are defined in the
+// header. On ELF and Mach-O, it gives the type info and vtables of its
+// instantiations default visibility, so that they are the same across shared
+// objects. On Windows each module instantiates it on its own, and the users of
+// a DLL would import it: a dllimport class template cannot define its members
+// out of the class (MSVC C2491).
+#if defined(_WIN32) || defined(__CYGWIN__)
+#define OSSIA_TEST_TEMPLATE_EXPORT
+#else
+#define OSSIA_TEST_TEMPLATE_EXPORT OSSIA_TEST_EXPORT
 #endif
 
 #if defined(__clang__) && defined(__has_attribute)

@@ -163,11 +163,7 @@ public:
         }
         else
         {
-          websocketpp::connection<websocketpp::config::asio>& sockets
-              = *proto.m_websocketServer->impl().get_con_from_hdl(hdl);
-          auto& socket = sockets.get_socket();
-
-          std::string local_client_ip = socket.local_endpoint().address().to_string();
+          std::string local_client_ip = proto.m_websocketServer->get_local_ip(hdl);
 
           auto transports = [&]() -> std::vector<ossia::net::osc_server_configuration> {
             if constexpr(requires { proto.get_osc_port(); })
@@ -183,9 +179,21 @@ public:
             }
           };
 
+          // The legacy server receives OSC on IPv4 only: asked over the IPv6
+          // loopback, it says where its OSC is received
+          std::string_view osc_ip;
+          if constexpr(requires { proto.get_osc_port(); })
+          {
+            if(local_client_ip == "::1")
+              osc_ip = "127.0.0.1";
+          }
+
+          int ws_port = proto.m_websocketServer->local_port();
+          if(ws_port == 0)
+            ws_port = proto.get_ws_port();
           return oscquery::json_writer::query_host_info(
-              proto.get_device().get_name(), transports(), local_client_ip,
-              proto.get_ws_port());
+              proto.get_device().get_name(), transports(), local_client_ip, ws_port,
+              osc_ip);
         }
       }
       return {};

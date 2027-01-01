@@ -7,7 +7,12 @@
 #include <ossia/dataflow/texture_port.hpp>
 #include <ossia/dataflow/value_port.hpp>
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/pod_vector.hpp>
 #include <ossia/network/common/path.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <utility>
 
 namespace ossia
 {
@@ -151,6 +156,12 @@ public:
   friend struct midi_outlet;
 };
 
+class audio_parameter;
+namespace telemetry
+{
+struct meter_tap;
+}
+
 struct OSSIA_EXPORT audio_inlet : public ossia::inlet
 {
   audio_inlet() noexcept = default;
@@ -180,6 +191,11 @@ struct OSSIA_EXPORT audio_inlet : public ossia::inlet
   }
 
   ossia::audio_port data;
+
+  //! Those of the buses it reads that a node which runs after it writes to, in
+  //! a loop: they give it what that one wrote before. Set when the graph is
+  //! sorted.
+  ossia::small_vector<const ossia::audio_parameter*, 2> feedback_buses;
 };
 
 struct OSSIA_EXPORT midi_inlet : public ossia::inlet
@@ -245,19 +261,6 @@ struct OSSIA_EXPORT value_inlet : public ossia::inlet
 };
 
 struct audio_outlet;
-
-OSSIA_EXPORT
-void process_audio_out_mono(ossia::audio_outlet& audio_out);
-
-OSSIA_EXPORT
-void process_audio_out_general(ossia::audio_outlet& audio_out);
-
-OSSIA_EXPORT
-void process_audio_out_mono(ossia::audio_port& i, ossia::audio_outlet& audio_out);
-
-OSSIA_EXPORT
-void process_audio_out_general(ossia::audio_port& i, ossia::audio_outlet& audio_out);
-
 struct OSSIA_EXPORT audio_outlet : public ossia::outlet
 {
   audio_outlet() noexcept { init(); }
@@ -294,14 +297,38 @@ struct OSSIA_EXPORT audio_outlet : public ossia::outlet
 
   void post_process() override;
 
+  //! Before the node runs, in the tick `index` of the execution.
+  void begin_tick(uint64_t index) noexcept
+  {
+    if(index - m_last_tick > 1)
+      m_applied_channels = 0;
+    m_last_tick = index;
+  }
+
+  //! Linear gain, and per-channel weights: channels past the end of pan
+  //! have a weight of 1. A mono signal ignores pan. A change ramps over one
+  //! buffer.
   double gain{1.};
-  pan_weight pan{1., 1.};
+  [[nodiscard]] const ossia::double_vector& pan() const noexcept { return m_pan; }
+  //! Does not allocate: `weights` gets storage that is to be freed off the audio
+  //! thread.
+  void swap_pan(ossia::double_vector& weights) noexcept
+  {
+    if(!m_pan_changed)
+      std::swap(m_applied_pan, m_pan);
+    m_pan_changed = true;
+    std::swap(m_pan, weights);
+  }
+  void set_pan(ossia::double_vector weights) noexcept { swap_pan(weights); }
 
   ossia::value_inlet gain_inlet;
   ossia::value_inlet pan_inlet;
 
   ossia::audio_port data;
-  bool has_gain{};
+
+  //! When set, post_process feeds it what the outlet carries after gain and
+  //! pan. Swap it in and out from the audio thread only.
+  std::shared_ptr<ossia::telemetry::meter_tap> meter;
 
 private:
   void init() noexcept
@@ -309,7 +336,42 @@ private:
     this->child_inlets.resize(2);
     this->child_inlets[0] = &gain_inlet;
     this->child_inlets[1] = &pan_inlet;
+    m_gain_messages.reserve(64);
   }
+
+  struct gain_message
+  {
+    int64_t at{};
+    uint32_t order{};
+    float gain{};
+  };
+  // Those of the tick, by time.
+  std::vector<gain_message> m_gain_messages;
+  ossia::double_vector m_pan;
+  // What post_process last applied, when the weights changed since.
+  ossia::double_vector m_applied_pan;
+  double m_applied_gain{1.};
+  uint64_t m_last_tick{};
+  // How many channels the outlet carried in the previous tick: there is a gain
+  // to ramp from for those only.
+  std::size_t m_applied_channels{};
+  bool m_pan_changed{};
+
+public:
+  //! How a signal narrower than upmix_channels is widened, before gain and
+  //! pan apply.
+  enum class upmix_mode : uint8_t
+  {
+    none,
+    repeat, //!< channel c takes input channel c modulo the input width
+    pad,    //!< silent channels are added
+  };
+  upmix_mode upmix{upmix_mode::none};
+  uint16_t upmix_channels{};
+
+  //! Those of the buses it writes to that a node which runs before it reads, in
+  //! a loop. Set when the graph is sorted.
+  ossia::small_vector<const ossia::audio_parameter*, 2> feedback_buses;
 };
 
 #if BOOST_VERSION >= 107200

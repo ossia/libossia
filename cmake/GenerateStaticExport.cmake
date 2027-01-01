@@ -41,7 +41,13 @@ macro(_DO_SET_MACRO_VALUES TARGET_LIBRARY)
       set(DEFINE_EXPORT "__declspec(dllexport)")
       set(DEFINE_EXPORT_EXTERN_TEMPLATE "__declspec(dllexport)")
       set(DEFINE_EXPORT_INSTANTIATE_TEMPLATE "__declspec(dllexport)")
-      if("${_GEH_DLLIMPORT}")
+      # The consumers of a DLL must import its symbols: with the MSVC ABI a
+      # data symbol (a static data member, a staticMetaObject)
+      # declared without dllimport does not resolve against the import
+      # library. A static library exported from the executable
+      # (ALWAYS_EXPORT) is linked into the same image as its users, which
+      # must then not import it unless asked to (DLLIMPORT).
+      if("${_GEH_DLLIMPORT}" OR "${type}" STREQUAL "SHARED_LIBRARY" OR "${type}" STREQUAL "MODULE_LIBRARY")
         set(DEFINE_IMPORT "__declspec(dllimport)")
       else()
         set(DEFINE_IMPORT "")

@@ -138,6 +138,8 @@ public:
     audio_engine::stop();
     shutdown();
     m_activated = false;
+    // shutdown() joined the thread: no tick sees the stop after this
+    stop_received = true;
   }
 
   ~alsa_engine() override { stop(); }
@@ -360,13 +362,14 @@ private:
   {
     ossia::set_thread_name("ossia audio 0");
     ossia::set_thread_pinned(thread_type::Audio, 0);
+    ossia::warm_up_thread_allocator();
   }
 
   void process(float** float_input, float** float_output, uint64_t nframes)
   {
     tick_start();
 
-    if(stop_processing)
+    if(tick_skipped())
     {
       tick_clear();
       return;

@@ -6,6 +6,7 @@
 
 #include <cinttypes>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace ossia::net
@@ -36,6 +37,68 @@ struct lifetime_token
 
 private:
   std::shared_ptr<void> m_token{std::make_shared<char>()};
+};
+
+/**
+ * Lets a reader stop handing data on, from any thread.
+ *
+ * The completion handlers of the reads a reader arms take its state with
+ * watch(), and hold() it before touching the reader: they get the lock only
+ * while the reader receives. stop() and the destruction of the guard take the
+ * same lock, so they wait for data being handed on, on another thread, and
+ * none is handed on after them; a handler that runs after the reader is gone
+ * touches nothing of it. Recursive: what the data is handed to may stop its
+ * own reader: the reader then hands nothing more on, and is not read again.
+ * Not to be stopped or destroyed with a lock that what the data is handed to
+ * takes.
+ *
+ * Held by value in the reader, as its last member so that it is destroyed
+ * first; non-copyable.
+ */
+class receive_guard
+{
+public:
+  struct state
+  {
+    std::recursive_mutex mutex;
+    bool on{true};
+  };
+  using lock_type = std::unique_lock<std::recursive_mutex>;
+
+  receive_guard() = default;
+  receive_guard(const receive_guard&) = delete;
+  receive_guard(receive_guard&&) = delete;
+  receive_guard& operator=(const receive_guard&) = delete;
+  receive_guard& operator=(receive_guard&&) = delete;
+  ~receive_guard() { stop(); }
+
+  [[nodiscard]] std::shared_ptr<state> watch() const noexcept { return m_state; }
+
+  //! Owns the lock while the reader receives, nothing once it stopped
+  [[nodiscard]] static lock_type hold(const std::shared_ptr<state>& s)
+  {
+    lock_type lock{s->mutex};
+    if(!s->on)
+      lock.unlock();
+    return lock;
+  }
+
+  void stop()
+  {
+    std::lock_guard lock{m_state->mutex};
+    m_state->on = false;
+  }
+
+  //! Runs f while no data is handed on
+  template <typename F>
+  void with_lock(F&& f)
+  {
+    std::lock_guard lock{m_state->mutex};
+    f();
+  }
+
+private:
+  std::shared_ptr<state> m_state{std::make_shared<state>()};
 };
 
 template <typename T>
@@ -76,21 +139,18 @@ struct stream_processor
     this->on_message(std::forward<Args>(args)...);
   }
 
+  //! Any error ends the reads: armed again, a read on a socket that is closed
+  //! or not connected fails at once, for ever
   bool validate_stream(boost::system::error_code ec) const
   {
-    if(ec == boost::asio::error::operation_aborted)
-    {
-      self.on_fail();
-      return false;
-    }
+    if(!ec)
+      return true;
 
     if(ec == boost::asio::error::eof)
-    {
       self.on_close();
-      return false;
-    }
-
-    return true;
+    else
+      self.on_fail();
+    return false;
   }
 };
 }

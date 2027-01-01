@@ -5,6 +5,8 @@
 #include <ossia/detail/mutex.hpp>
 #include <ossia/network/base/protocol.hpp>
 
+#include <memory>
+#include <mutex>
 #include <vector>
 
 namespace ossia::net
@@ -58,8 +60,28 @@ private:
       m_protocols TS_GUARDED_BY(m_protocols_mutex);
   std::vector<std::unique_ptr<ossia::net::protocol_base>>
       m_protocols_to_register TS_GUARDED_BY(m_protocols_mutex);
+  using protocol_list = std::vector<std::unique_ptr<ossia::net::protocol_base>>;
+  void append(protocol_list& list, protocol_list& added);
+  void retire(protocol_list& removed);
+  void end_exposing();
+  struct exposing_scope
+  {
+    multiplex_protocol& self;
+    ~exposing_scope() { self.end_exposing(); }
+  };
+
+  // push() takes m_protocols_mutex on the thread of the execution: nothing
+  // allocates or waits under it. The lists change under m_lifecycle_mutex,
+  // which is not held while a protocol is set up, stops or is destroyed: that
+  // may wait for its handlers, which may call back here.
   ossia::audio_spin_mutex m_protocols_mutex;
+  std::mutex m_lifecycle_mutex;
   ossia::net::device_base* m_device{};
+  int m_stopping{};
+  uint64_t m_clears{};
+  std::vector<const ossia::net::protocol_base*> m_removed_while_stopping;
+  int m_exposing{};
+  protocol_list m_retired;
 };
 
 using local_protocol = multiplex_protocol;

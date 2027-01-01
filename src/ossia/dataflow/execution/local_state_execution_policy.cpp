@@ -33,20 +33,14 @@ local_state_execution_policy::~local_state_execution_policy() { }
 void local_state_execution_policy::commit_common()
 {
 #if defined(OSSIA_PROTOCOL_AUDIO)
-  // FIXME to solve the deeper issue with virtual audio cables,
-  // execution should be :
-  // 1. read the addresses from all ports that need that into respective processes
-  // 2. clear the local state
-  // 3. start execution the tick
-  // otherwise there's no way to have mixing of data in virtual ports as we cannot clear
-  // at the beginning of the tick (won't be able to read from previous tick) or at the
-  // end of the tick (the data that was just written will get deleted).
-
   // FIXME this does not look necessary?
   // Why not just push to the audio address
   for(auto& elt : m_audioState)
   {
-    assert(elt.first);
+    // An entry stays once its parameter was written to, and the parameter may
+    // be gone since: only the ones written during this tick are touched.
+    if(elt.second.get().empty())
+      continue;
     elt.first->push_value(elt.second);
 
     for(auto& vec : elt.second.get())
@@ -102,7 +96,7 @@ static bool resolve_type(
 static void map_value_to_param(
     const ossia::net::parameter_base& param, const ossia::timed_value& v,
     const ossia::value_port& val, int idx,
-    value_vector<std::pair<typed_value, int>>& out, ossia_audio_lock_t& lck)
+    value_vector<std::pair<typed_value, int>>& out)
 {
   auto& tgt_domain = param.get_domain();
 
@@ -113,15 +107,11 @@ static void map_value_to_param(
   const bool map_domain
       = val.index.empty() && !governed && bool(tgt_domain) && bool(val.domain);
 
-  lck.lock();
   auto& ret = out.emplace_back(
                      std::piecewise_construct,
                      std::forward_as_tuple(v, val.index, type),
                      std::forward_as_tuple(idx))
                   .first;
-
-  // FIXME won't work in the merge case for same timestamps, both can write at the same time
-  lck.unlock();
 
   if(map_domain)
   {
@@ -201,11 +191,12 @@ def_case:
 void local_state_execution_policy::insert(
     ossia::net::parameter_base& param, const value_port& val)
 {
+  // Until the end: another node may write to the same address, or a new address
+  // may move the messages of all the others.
   OSSIA_EXEC_STATE_LOCK_WRITE(*this);
   int idx = m_msgIndex;
   auto& st = m_valueState[&param];
   st.reserve(st.size() + val.get_data().size());
-  ossia_write_lock.unlock();
 
   // here reserve is a pessimization if we push only a few values...
   // just letting log2 growth do its job is much better.
@@ -223,7 +214,7 @@ void local_state_execution_policy::insert(
         }
         else
         {
-          map_value_to_param(param, v, val, idx++, st, ossia_write_lock);
+          map_value_to_param(param, v, val, idx++, st);
         }
       }
       break;
@@ -231,7 +222,7 @@ void local_state_execution_policy::insert(
     case ossia::data_mix_method::mix_append: {
       for(const auto& v : val.get_data())
       {
-        map_value_to_param(param, v, val, idx++, st, ossia_write_lock);
+        map_value_to_param(param, v, val, idx++, st);
       }
       break;
     }
@@ -240,7 +231,6 @@ void local_state_execution_policy::insert(
       break;
     }
   }
-  idx = m_msgIndex;
   m_msgIndex += val.get_data().size();
 }
 
@@ -249,7 +239,20 @@ void local_state_execution_policy::insert(
 {
 #if defined(OSSIA_PROTOCOL_AUDIO)
   OSSIA_EXEC_STATE_LOCK_WRITE(*this);
-  mix(v.get(), m_audioState[&param].get());
+  auto [it, inserted] = m_audioState.try_emplace(&param);
+  // It has the channels of what is written, not the default ones.
+  if(inserted)
+    it->second.set_channels(0);
+  mix(v.get(), it->second.get());
+#endif
+}
+
+void local_state_execution_policy::insert_feedback(
+    ossia::audio_parameter& param, const audio_port& v)
+{
+#if defined(OSSIA_PROTOCOL_AUDIO)
+  OSSIA_EXEC_STATE_LOCK_WRITE(*this);
+  param.push_feedback(v);
 #endif
 }
 
@@ -357,6 +360,22 @@ void local_state_execution_policy::clear_local_state()
 
 bool local_state_execution_policy::find_and_copy(net::parameter_base& addr, inlet& in)
 {
+#if defined(OSSIA_PROTOCOL_AUDIO)
+  if(in.which() == audio_port::which)
+  {
+    auto& audio = static_cast<ossia::audio_inlet&>(in);
+    auto param = dynamic_cast<ossia::audio_parameter*>(&addr);
+    if(!param)
+      return false;
+    OSSIA_EXEC_STATE_LOCK_READ(*this);
+    auto it = m_audioState.find(param);
+    if(it == m_audioState.end() || it->second.empty())
+      return false;
+    param->read_tick(
+        audio.data.get(), &it->second, ossia::contains(audio.feedback_buses, param));
+    return true;
+  }
+#endif
   return in.visit(local_pull_visitor{*this, &addr});
 }
 }

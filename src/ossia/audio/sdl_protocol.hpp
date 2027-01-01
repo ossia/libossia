@@ -80,6 +80,8 @@ public:
       SDL_CloseAudioDevice(m_deviceId);
       m_activated = false;
     }
+    // SDL_CloseAudioDevice() waits for the device's thread: no callback after it
+    stop_received = true;
     // Not SDL_Quit(): other parts of ossia (joystick, gamecontroller, sensors,
     // haptics) may be using SDL at the same time.
     if(m_initialized)
@@ -100,6 +102,13 @@ private:
       return 0;
     }();
 
+    // SDL runs nothing of ours on its thread before this callback.
+    if(ossia::warm_up_thread_allocator()) [[unlikely]]
+    {
+      memset(data, 0, bytes);
+      return;
+    }
+
     auto& self = *static_cast<sdl_protocol*>(userData);
     self.tick_start();
     if(!self.m_start)
@@ -119,7 +128,7 @@ private:
     // count we are given is the only thing we can trust.
     const int frames = bytes / int(sizeof(float) * out_chan);
 
-    if(self.stop_processing || frames <= 0)
+    if(self.tick_skipped() || frames <= 0)
     {
       self.tick_clear();
       memset(data, 0, bytes);

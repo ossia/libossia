@@ -166,8 +166,11 @@ public:
     {
       if(auto ec = Pa_AbortStream(stream); ec != paNoError)
         ossia::logger().warn("PortAudio: stopping the stream: {}", Pa_GetErrorText(ec));
+      // Closed: no callback after this
       if(auto ec = Pa_CloseStream(stream); ec != paNoError)
         ossia::logger().warn("PortAudio: closing the stream: {}", Pa_GetErrorText(ec));
+      else
+        stop_received = true;
     }
   }
 
@@ -295,6 +298,9 @@ private:
 
     auto& self = *static_cast<portaudio_engine*>(userData);
     self.m_callbacks.fetch_add(1, std::memory_order_relaxed);
+    // PortAudio runs nothing of ours on its thread before this callback.
+    if(ossia::warm_up_thread_allocator()) [[unlikely]]
+      return clearBuffers(((float**)output), nframes, self.effective_outputs);
     // The flags of one host period reach every callback that period is split
     // into; they share its time stamp.
     if(statusFlags
@@ -308,7 +314,7 @@ private:
     self.tick_start();
     auto clt = self.m_stream.load();
 
-    if(self.stop_processing || !clt)
+    if(self.tick_skipped() || !clt)
     {
       self.tick_clear();
       return clearBuffers(((float**)output), nframes, self.effective_outputs);

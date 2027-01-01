@@ -279,14 +279,22 @@ public:
   bool exclusive(bool excl) const noexcept;
 
 private:
+  void update_roots();
   void stop_all_intervals();
   //! After a seek: stops what no longer plays, and tells what now does.
   void stop_no_longer_running(const interval_set& before, const interval_set& after);
+  //! Stops an interval on a seek: in the scenarios it holds as well, only
+  //! what plays is stopped.
+  void stop_on_seek(time_interval& itv);
   void prepare_offset();
+  //! In exclusive groups: whether a later start of the group stopped `itv`
+  //! before the date of a seek, as playing up to there would have.
+  [[nodiscard]] bool replaced_in_group(const time_interval& itv) const noexcept;
   void make_rigid(time_interval& itv, time_value min, time_value max);
   void restore_durations();
   ossia::time_value m_last_date{ossia::Infinite};
   bool m_looping{};
+  bool m_seeking{};
   bool m_running{};
 
   //! Durations overridden by an offset, restored on the next offset or stop.
@@ -321,6 +329,9 @@ private:
   // much: a loop comes back to its sync with less each time, one that takes
   // no time does not and waits for the next tick.
   ossia::flat_map<time_sync*, time_value> m_ready_cascaded; // used as cache
+  // What the syncs of a cascade had left to hand on, used as cache
+  std::vector<std::pair<time_sync*, overtick>> m_consumed_overticks;
+  std::vector<std::pair<time_sync*, time_value>> m_handed_ticks;
   ossia::flat_map<time_interval*, time_value> m_itv_end_map;
   sync_set m_retry_syncs; // used as cache
   sync_set m_endNodes;    // used as cache
@@ -328,10 +339,12 @@ private:
   // Backward playback support
   overtick_map m_backward_overticks;
   sync_set m_startNodes;
+  sync_set m_startNodesToProcess; // used as cache
   // scenario_graph m_sg;    // used as cache
 
   sync_set m_component_visit_cache;
   std::vector<ossia::time_sync*> m_component_visit_stack;
+  sync_set m_other_syncs; // used as cache
 
   bool m_exclusive{};
   scenario_execution_mode m_mode{scenario_execution_mode::parallel};
@@ -343,6 +356,12 @@ private:
   void record(
       time_interval& itv, scenario_execution_event::kind_t kind,
       ossia::time_value into = {});
+  //! The two things that it does: the requests which this fulfils or cancels,
+  //! and telling who watches.
+  void update_requests(
+      time_interval& itv, scenario_execution_event::kind_t kind, ossia::time_value into);
+  void tell(
+      time_interval& itv, scenario_execution_event::kind_t kind, ossia::time_value into);
 
   //! Intervals asked to finish at a date: their durations until they end.
   ossia::flat_map<time_interval*, std::pair<time_value, time_value>> m_finishing;
@@ -373,6 +392,21 @@ private:
   };
 
   ossia::small_vector<quantized_interval, 2> m_itv_to_start;
+  //! In exclusive groups, a launch at a grid point takes the place of those
+  //! its group already has waiting for one. Launches at a date or after
+  //! another interval are a schedule: they stay.
+  void replace_group_starts(const time_interval& itv);
+  //! The launches that fall in the current tick, and where.
+  std::vector<std::pair<quantized_interval, ossia::time_value>> m_due_starts;
+  struct late_start
+  {
+    time_interval* interval{};
+    ossia::time_value into{};
+  };
+  //! Intervals launched inside the current tick.
+  std::vector<late_start> m_late_starts;
+  std::vector<time_interval*> m_running_in;    // used as cache
+  std::vector<time_interval*> m_group_members; // used as cache
   //! Requests waiting on an interval that ended in this tick, and where.
   ossia::small_vector<std::pair<quantized_interval, ossia::time_value>, 2> m_follows;
   ossia::small_vector<quantized_interval, 2> m_itv_to_stop;

@@ -24,30 +24,8 @@ public:
   {
     // OPTIMIZEME : we copy the ins & outs of the token more
     // than necessary
-    {
-      ossia::audio_port& i = *audio_in;
-      ossia::audio_port& o = *audio_out;
-      if(!audio_out.has_gain)
-      {
-        o = i;
-      }
-      else
-      {
-        switch(i.channels())
-        {
-          case 0:
-            return;
-
-          case 1:
-            process_audio_out_mono(i, audio_out);
-            break;
-
-          default:
-            process_audio_out_general(i, audio_out);
-            break;
-        }
-      }
-    }
+    // Gain and pan are applied by audio_outlet::post_process, after run().
+    *audio_out = *audio_in;
     // {
     //   auto i = midi_in.target<ossia::midi_port>();
     //   auto o = midi_out.target<ossia::midi_port>();
@@ -135,9 +113,10 @@ public:
 
   void run(const token_request& t, exec_state_facade f) noexcept override
   {
-    forward_node::run(t, f);
+    // On the input: each token of a tick copies the whole of it.
     if(m_fade.active)
       apply_fade(t, f);
+    forward_node::run(t, f);
     if(m_inlets.size() >= 4)
     {
       {
@@ -216,7 +195,7 @@ private:
     const auto [p0, p1] = advance_fade(t);
     if(n <= 0)
       return;
-    for(auto& chan : audio_out->get())
+    for(auto& chan : audio_in->get())
     {
       const int64_t end = std::min<int64_t>(start + n, int64_t(chan.size()));
       for(int64_t i = start; i < end; i++)

@@ -1,7 +1,7 @@
 #pragma once
 // A raw HTTP client and a raw WebSocket client for the OSCQuery server tests:
 // what goes on the wire, without the mirror in between.
-#include <ossia/network/sockets/websocket_client.hpp>
+#include <ossia/network/sockets/websocket_client_beast.hpp>
 
 #include <boost/asio/connect.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -58,10 +58,12 @@ inline http_reply http_get(int port, const std::string& target)
 struct raw_ws_client
 {
   explicit raw_ws_client(int port)
-      : client{[this](auto&&, auto, const std::string& msg) {
+      : client{ossia::net::ws_client_message_handler{
+          [this](const ossia::net::ws_connection_handle&, ossia::net::ws_opcode,
+                 std::string& msg) {
         std::lock_guard l{mutex};
         received.push_back(msg);
-      }}
+      }}}
   {
     thread = std::thread{[this, port] {
       client.connect_and_run("ws://127.0.0.1:" + std::to_string(port));
@@ -98,7 +100,7 @@ struct raw_ws_client
 
   std::mutex mutex;
   std::vector<std::string> received;
-  ossia::net::websocket_client client;
+  ossia::net::websocket_client_beast client;
   std::thread thread;
 };
 }

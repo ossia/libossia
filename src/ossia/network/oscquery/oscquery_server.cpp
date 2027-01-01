@@ -3,6 +3,7 @@
 #include "oscquery_server.hpp"
 
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/network/context_functions.hpp>
 #include <ossia/detail/mutex.hpp>
 #include <ossia/detail/string_map.hpp>
 #include <ossia/detail/thread.hpp>
@@ -22,7 +23,7 @@
 #include <ossia/network/oscquery/detail/osc_writer.hpp>
 #include <ossia/network/oscquery/detail/outbound_visitor.hpp>
 #include <ossia/network/oscquery/detail/query_parser.hpp>
-#include <ossia/network/sockets/websocket_server.hpp>
+#include <ossia/network/sockets/websocket_server_beast.hpp>
 
 #include <boost/asio/ip/address.hpp>
 namespace ossia
@@ -69,21 +70,27 @@ oscquery_server_protocol::oscquery_server_protocol(uint16_t osc_port, uint16_t w
           [this](const oscpack::ReceivedMessage& m, const oscpack::IpEndpointName& ip) {
   this->on_OSCMessage(m, ip);
           })}
-, m_websocketServer{std::make_unique<ossia::net::websocket_server>()}
+, m_websocketServer{std::make_unique<ossia::net::websocket_server_beast>(ossia::net::create_network_context())}
 , m_oscPort{(uint16_t)m_oscServer->port()}
 , m_wsPort{ws_port}
 {
   m_clients.reserve(2);
   m_websocketServer->set_open_handler(
-      [&](connection_handler hdl) { on_connectionOpen(hdl); });
+      [&](ossia::net::ws_connection_handle hdl) { on_connectionOpen(hdl); });
   m_websocketServer->set_close_handler(
-      [&](connection_handler hdl) { on_connectionClosed(hdl); });
+      [&](ossia::net::ws_connection_handle hdl) { on_connectionClosed(hdl); });
+  m_websocketServer->set_pong_handler(
+      [this](
+          const ossia::net::ws_connection_handle& hdl, std::string_view payload,
+          bool answered) {
+    ossia::oscquery::json_query_answerer::on_pong(*this, hdl, payload, answered);
+  });
   m_websocketServer->set_message_handler(
-      [&](const connection_handler& hdl, websocketpp::frame::opcode::value op,
+      [&](const ossia::net::ws_connection_handle& hdl, ossia::net::ws_opcode op,
           const std::string& str) {
     switch(op)
     {
-      case websocketpp::frame::opcode::value::TEXT: {
+      case ossia::net::ws_opcode::text: {
         auto res = on_WSrequest(hdl, str);
 
         if(!res.data.empty() && res.type != ossia::net::server_reply::data_type::binary
@@ -92,7 +99,7 @@ oscquery_server_protocol::oscquery_server_protocol(uint16_t osc_port, uint16_t w
 
         return res;
       }
-      case websocketpp::frame::opcode::value::BINARY: {
+      case ossia::net::ws_opcode::binary: {
         return on_BinaryWSrequest(hdl, str);
       }
       default:
@@ -136,6 +143,23 @@ void oscquery_server_protocol::request(net::parameter_base&)
   // Do nothing
 }
 
+namespace
+{
+//! With the clients locked: the value waits for the stream of a client that
+//! starts it, if it can
+template <typename Addr>
+bool queue_for_stream(
+    oscquery_client& client, const Addr& addr, const ossia::value& val) noexcept
+{
+  if(!client.starts_stream())
+    return false;
+  const auto n = osc_writer::write_message(client.pending.next_slot(), addr, val);
+  if(n == 0)
+    return false;
+  return client.pending.commit(n);
+}
+}
+
 template <typename T>
 bool oscquery_server_protocol::push_impl(const T& addr, const ossia::value& v)
 {
@@ -144,13 +168,14 @@ bool oscquery_server_protocol::push_impl(const T& addr, const ossia::value& v)
   {
     // Push to all clients
     auto critical = addr.get_critical();
+    std::string ws_message;
     if(!critical)
     {
       lock_t lock(m_clientsMutex);
       for(auto& client_p : m_clients)
       {
         auto& client = *client_p;
-        if(client.sender)
+        if(client.streams())
         {
           if(m_logger.outbound_logger)
           {
@@ -166,8 +191,14 @@ bool oscquery_server_protocol::push_impl(const T& addr, const ossia::value& v)
             m_logger.outbound_logger->info(
                 "Out: {} {}", ossia::net::osc_address(addr), val);
           }
-          m_websocketServer->send_binary_message(
-              client.connection, osc_writer::to_message(addr, val));
+          if(!queue_for_stream(client, addr, val))
+          {
+            json_query_answerer::pending_to_websocket(*this, client);
+            client.ws_since_ping = true;
+            if(ws_message.empty())
+              ws_message = osc_writer::to_message(addr, val);
+            m_websocketServer->send_binary_message(client.connection, ws_message);
+          }
         }
       }
     }
@@ -182,8 +213,11 @@ bool oscquery_server_protocol::push_impl(const T& addr, const ossia::value& v)
           m_logger.outbound_logger->info(
               "Out: {} {}", ossia::net::osc_address(addr), val);
         }
-        m_websocketServer->send_binary_message(
-            client.connection, osc_writer::to_message(addr, val));
+        // A value of the same parameter that waits must not come after it
+        json_query_answerer::pending_to_websocket(*this, client);
+        if(ws_message.empty())
+          ws_message = osc_writer::to_message(addr, val);
+        m_websocketServer->send_binary_message(client.connection, ws_message);
       }
     }
 
@@ -277,7 +311,7 @@ bool oscquery_server_protocol::echo_incoming_message(
       auto& client = *client_p;
       if(not_this_protocol || !is_same(client, id))
       {
-        if(client.sender)
+        if(client.streams())
         {
           if(m_logger.outbound_logger)
           {
@@ -293,8 +327,13 @@ bool oscquery_server_protocol::echo_incoming_message(
             m_logger.outbound_logger->info(
                 "Out: {} {}", addr.get_node().osc_address(), val);
           }
-          m_websocketServer->send_binary_message(
-              client.connection, osc_writer::to_message(addr, val));
+          if(!queue_for_stream(client, addr, val))
+          {
+            json_query_answerer::pending_to_websocket(*this, client);
+            client.ws_since_ping = true;
+            m_websocketServer->send_binary_message(
+                client.connection, osc_writer::to_message(addr, val));
+          }
         }
       }
     }
@@ -313,7 +352,7 @@ bool oscquery_server_protocol::echo_incoming_message(
           m_logger.outbound_logger->info(
               "Out: {} {}", addr.get_node().osc_address(), val);
         }
-
+        json_query_answerer::pending_to_websocket(*this, client);
         m_websocketServer->send_binary_message(
             client.connection, osc_writer::to_message(addr, val));
       }
@@ -392,8 +431,6 @@ void oscquery_server_protocol::set_device(net::device_base& dev)
       this);
   dev.on_node_renamed.connect<&oscquery_server_protocol::on_nodeRenamed>(this);
 
-  update_zeroconf();
-
   ossia::net::visit_parameters(
       dev.get_root_node(), [&](ossia::net::node_base& n, ossia::net::parameter_base& p) {
         if(p.callback_count() > 0)
@@ -401,26 +438,32 @@ void oscquery_server_protocol::set_device(net::device_base& dev)
       });
 
   // A server given another device listens, and runs, already
-  if(m_wsListens)
-    return;
-  m_wsListens = true;
-  m_websocketServer->listen(m_wsPort);
-  m_serverThread = ossia::thread{[&] {
-    ossia::set_thread_name("ossia oscq srv");
-    try
-    {
-      m_websocketServer->run();
-    }
-    catch(const std::exception& e)
-    {
-      ossia::logger().error("Error in websocket processing: {}", e.what());
-    }
-    catch(...)
-    {
-      ossia::logger().error("Error in websocket processing");
-    }
-  }};
-  m_oscServer->run();
+  if(!m_wsListens)
+  {
+    m_websocketServer->listen(m_wsPort);
+    m_wsListens = true;
+    if(auto port = m_websocketServer->local_port())
+      m_wsPort = port;
+
+    m_serverThread = ossia::thread{[&] {
+      ossia::set_thread_name("ossia oscq srv");
+      try
+      {
+        m_websocketServer->run();
+      }
+      catch(const std::exception& e)
+      {
+        ossia::logger().error("Error in websocket processing: {}", e.what());
+      }
+      catch(...)
+      {
+        ossia::logger().error("Error in websocket processing");
+      }
+    }};
+    m_oscServer->run();
+  }
+
+  update_zeroconf();
 }
 
 void oscquery_server_protocol::stop()
@@ -436,30 +479,19 @@ void oscquery_server_protocol::stop()
 
   try
   {
-    lock_t lock(m_clientsMutex);
-    // close client-connections before stopping
-    auto it = m_clients.begin();
-    while(it != m_clients.end())
-    {
-      auto con = m_websocketServer->impl().get_con_from_hdl((*it)->connection);
-      con->close(websocketpp::close::status::going_away, "Server shutdown");
-      it = m_clients.erase(it);
-    }
-  }
-  catch(...)
-  {
-    logger().error("Error when freeing connections");
-  }
-
-  try
-  {
+    // Closes every connection; no callback of ours runs afterwards
     m_websocketServer->stop();
   }
-
   catch(...)
   {
     logger().error("Error when stopping WS server");
   }
+
+  {
+    lock_t lock(m_clientsMutex);
+    m_clients.clear();
+  }
+
   if(m_serverThread.joinable())
     m_serverThread.join();
 }
@@ -580,10 +612,7 @@ catch(...)
 void oscquery_server_protocol::on_connectionOpen(const connection_handler& hdl)
 try
 {
-  auto con = m_websocketServer->impl().get_con_from_hdl(hdl);
-
-  boost::asio::ip::tcp::socket& sock = con->get_raw_socket();
-  auto ip = sock.remote_endpoint().address().to_string();
+  auto ip = m_websocketServer->get_remote_ip(hdl);
   if(ip.substr(0, 7) == "::ffff:")
     ip = ip.substr(7);
 
@@ -593,7 +622,7 @@ try
     m_clients.back()->client_ip = std::move(ip);
   }
 
-  onClientConnected(con->get_remote_endpoint());
+  onClientConnected(m_websocketServer->get_remote_endpoint(hdl));
 }
 catch(const std::exception& e)
 {
@@ -615,8 +644,7 @@ void oscquery_server_protocol::on_connectionClosed(const connection_handler& hdl
     }
   }
 
-  auto con = m_websocketServer->impl().get_con_from_hdl(hdl);
-  onClientDisconnected(con->get_remote_endpoint());
+  onClientDisconnected(m_websocketServer->get_remote_endpoint(hdl));
 }
 
 void oscquery_server_protocol::on_nodeCreated(const net::node_base& n)

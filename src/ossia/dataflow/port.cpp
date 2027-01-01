@@ -5,9 +5,13 @@
 #include <ossia/dataflow/dataflow.hpp>
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/port.hpp>
+#include <ossia/dataflow/telemetry.hpp>
+#include <ossia/math/safe_math.hpp>
 #include <ossia/network/value/destination.hpp>
 #include <ossia/protocols/midi/midi_parameter.hpp>
 #include <ossia/protocols/midi/midi_protocol.hpp>
+
+#include <algorithm>
 
 namespace ossia
 {
@@ -220,6 +224,29 @@ struct outlet_inserter
 
 void outlet::write(execution_state& e)
 {
+#if defined(OSSIA_PROTOCOL_AUDIO)
+  if(which() == audio_port::which)
+  {
+    // The nodes may run at the same time: what they send to an audio address
+    // always goes through the execution state, that mixes it.
+    const auto& self = static_cast<const audio_outlet&>(*this);
+    if(self.data.empty() || !(scope & port::scope_t::both))
+      return;
+    apply_to_destination(
+        address, e.exec_devices(),
+        [&](ossia::net::parameter_base* addr, bool) {
+      if(auto p = dynamic_cast<ossia::audio_parameter*>(addr))
+      {
+        if(ossia::contains(self.feedback_buses, p))
+          e.insert_feedback(*p, self.data);
+        e.insert(*p, self.data);
+      }
+        },
+        do_nothing_for_nodes{});
+    return;
+  }
+#endif
+
   apply_to_destination(
       address, e.exec_devices(),
       [&](ossia::net::parameter_base* addr, bool unique) {
@@ -270,26 +297,152 @@ texture_outlet::~texture_outlet() = default;
 geometry_inlet::~geometry_inlet() = default;
 geometry_outlet::~geometry_outlet() = default;
 
+namespace
+{
+//! Scales the samples in [start; end) by a gain that goes from `from` to `to`.
+void scale(double* samples, std::size_t start, std::size_t end, double from, double to)
+{
+  if(from == to)
+  {
+    if(to == 1.)
+      return;
+    for(std::size_t i = start; i < end; i++)
+      samples[i] *= to;
+  }
+  else
+  {
+    const double step = (to - from) / double(end - start);
+    for(std::size_t i = start; i < end; i++)
+      samples[i] *= from + step * double(i - start + 1);
+  }
+}
+}
+
 void audio_outlet::post_process()
 {
-  // TODO do that better in a sample accurate way
-  if(auto& gain_msg = std::as_const(gain_inlet).data.get_data(); !gain_msg.empty())
-    gain = ossia::convert<float>(gain_msg.back().value);
+  if(!ossia::safe_isfinite(gain))
+    gain = m_applied_gain;
 
-  // TODO pan
-  switch(data.channels())
+  auto& messages = m_gain_messages;
+  messages.clear();
+  for(const auto& msg : gain_inlet.data.get_data())
+    if(const auto g = ossia::convert<float>(msg.value); ossia::safe_isfinite(g))
+      messages.push_back(
+          {std::max<int64_t>(msg.timestamp, 0), uint32_t(messages.size()), g});
+  // Several cables may bring them, each in its own order.
+  if(!std::ranges::is_sorted(messages, {}, &gain_message::at))
+    std::ranges::sort(messages, {}, [](const gain_message& m) {
+      return std::pair{m.at, m.order};
+    });
+
+  std::size_t frames = 0;
+  for(const auto& chan : data)
+    frames = std::max(frames, chan.size());
+
+  if(upmix != upmix_mode::none)
   {
-    case 0:
-      return;
-
-    case 1:
-      process_audio_out_mono(*this);
-      break;
-
-    default:
-      process_audio_out_general(*this);
-      break;
+    const std::size_t in = data.channels();
+    const std::size_t out = upmix_channels;
+    if(in > 0 && in < out)
+    {
+      data.set_channels(out);
+      for(std::size_t c = in; c < out; c++)
+      {
+        auto& chan = data.channel(c);
+        if(upmix == upmix_mode::repeat)
+          chan.assign(data.channel(c % in).begin(), data.channel(c % in).end());
+        else
+          chan.clear();
+        chan.resize(frames);
+      }
+    }
   }
+
+  // TODO pan inlet
+  const std::size_t C = data.channels();
+  if(frames == 0)
+  {
+    if(!messages.empty())
+      gain = messages.back().gain;
+    m_applied_gain = gain;
+    m_applied_channels = 0;
+    m_pan_changed = false;
+    if(meter)
+      meter->pending.accumulate(data.get());
+    return;
+  }
+
+  const auto weight = [](const ossia::double_vector& pan, std::size_t c, std::size_t C) {
+    return (C != 1 && ossia::valid_index(c, pan)) ? pan[c] : 1.;
+  };
+  const auto& previous_pan = m_pan_changed ? m_applied_pan : m_pan;
+  const std::size_t previous_channels = std::exchange(m_applied_channels, C);
+  m_pan_changed = false;
+
+  // The pan changes over the whole buffer, the gain from the frame of each
+  // message to the next. The channels that were not there have nothing to ramp
+  // from at the start.
+  const auto apply
+      = [&](std::size_t start, std::size_t end, double from_gain, double to_gain) {
+    for(std::size_t c = 0; c < C; c++)
+    {
+      auto& chan = data.channel(c);
+      const std::size_t N = chan.size();
+      const std::size_t last = std::min(end, N);
+      if(start >= last)
+        continue;
+
+      const double to_pan = weight(m_pan, c, C);
+      double from_pan = to_pan;
+      if(c < previous_channels)
+      {
+        from_pan = weight(previous_pan, c, previous_channels);
+        if(!ossia::safe_isfinite(from_pan))
+          from_pan = to_pan;
+      }
+      else if(start == 0)
+      {
+        scale(chan.data(), start, last, to_gain * to_pan, to_gain * to_pan);
+        continue;
+      }
+      const auto pan_at = [&](std::size_t i) {
+        return from_pan == to_pan ? to_pan
+                                  : from_pan + (to_pan - from_pan) * double(i) / double(N);
+      };
+      scale(
+          chan.data(), start, last, from_gain * pan_at(start), to_gain * pan_at(last));
+    }
+  };
+
+  double from = previous_channels > 0 ? m_applied_gain : gain;
+  std::size_t start = 0;
+  double next = gain;
+  bool after_end = false;
+  for(const auto& msg : messages)
+  {
+    const auto at = std::size_t(msg.at);
+    if(at >= frames)
+    {
+      // Nothing was played from there on: what comes next gets it.
+      next = msg.gain;
+      after_end = true;
+      continue;
+    }
+    if(at > start)
+    {
+      apply(start, at, from, gain);
+      from = gain;
+      start = at;
+    }
+    gain = msg.gain;
+  }
+  apply(start, frames, from, gain);
+  m_applied_gain = gain;
+  if(after_end)
+    gain = next;
+
+  if(meter)
+    meter->pending.accumulate(data.get());
 }
 
 midi_inlet::~midi_inlet() = default;
@@ -322,101 +475,6 @@ void midi_outlet::post_process()
   msgs.insert(msgs.begin() + split, offs.messages.begin(), offs.messages.end());
   const std::size_t rest = split + offs.messages.size();
   held.track(msgs.data() + rest, msgs.data() + msgs.size());
-}
-
-void process_audio_out_mono(ossia::audio_port& i, ossia::audio_outlet& audio_out)
-{
-  ossia::audio_port& o = *audio_out;
-  const double g = audio_out.gain;
-
-  ensure_vector_sizes(i.get(), audio_out.data.get());
-
-  const auto N = i.channel(0).size();
-  const auto i_ptr = i.channel(0).data();
-  const auto o_ptr = o.channel(0).data();
-
-  for(std::size_t sample = 0; sample < N; sample++)
-  {
-    o_ptr[sample] = i_ptr[sample] * g;
-  }
-}
-
-void process_audio_out_general(ossia::audio_port& i, ossia::audio_outlet& audio_out)
-{
-  const auto C = i.channels();
-  ossia::audio_port& o = *audio_out;
-  const double g = audio_out.gain;
-
-  while(audio_out.pan.size() < C)
-    audio_out.pan.push_back(1.);
-
-  ensure_vector_sizes(i.get(), audio_out.data.get());
-
-  for(auto chan = 0U; chan < C; chan++)
-  {
-    auto N = i.channel(chan).size();
-
-    auto i_ptr = i.channel(chan).data();
-    auto o_ptr = o.channel(chan).data();
-
-    const auto vol = audio_out.pan[chan] * g;
-    if(vol == 1.)
-    {
-      for(std::size_t sample = 0; sample < N; sample++)
-      {
-        o_ptr[sample] = i_ptr[sample];
-      }
-    }
-    else
-    {
-      for(std::size_t sample = 0; sample < N; sample++)
-      {
-        o_ptr[sample] = i_ptr[sample] * vol;
-      }
-    }
-  }
-}
-
-void process_audio_out_mono(ossia::audio_outlet& audio_out)
-{
-  ossia::audio_port& o = *audio_out;
-
-  const double g = audio_out.gain;
-  if(g == 1.)
-    return;
-
-  const auto N = o.channel(0).size();
-  const auto o_ptr = o.channel(0).data();
-
-  for(std::size_t sample = 0; sample < N; sample++)
-  {
-    o_ptr[sample] *= g;
-  }
-}
-
-void process_audio_out_general(ossia::audio_outlet& audio_out)
-{
-  ossia::audio_port& o = *audio_out;
-  const auto C = o.channels();
-  const double g = audio_out.gain;
-
-  while(audio_out.pan.size() < C)
-    audio_out.pan.push_back(1.);
-
-  for(auto chan = 0U; chan < C; chan++)
-  {
-    auto N = o.channel(chan).size();
-
-    auto o_ptr = o.channel(chan).data();
-
-    const auto vol = audio_out.pan[chan] * g;
-    if(vol == 1.)
-      continue;
-    for(std::size_t sample = 0; sample < N; sample++)
-    {
-      o_ptr[sample] *= vol;
-    }
-  }
 }
 
 }

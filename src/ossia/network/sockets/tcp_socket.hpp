@@ -6,12 +6,15 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/ip/udp.hpp>
+#include <boost/asio/ip/v6_only.hpp>
 #include <boost/asio/local/datagram_protocol.hpp>
 #include <boost/asio/placeholders.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/write.hpp>
 
 #include <nano_signal_slot.hpp>
+
+#include <cstdint>
 
 namespace ossia::net
 {
@@ -66,15 +69,21 @@ public:
 
   tcp_server(const inbound_socket_configuration& conf, boost::asio::io_context& ctx)
       : m_context{ctx}
-#if defined(__EMSCRIPTEN__)
-      // A browser has no way to bind a port.
       , m_acceptor{boost::asio::make_strand(ctx)}
-#else
-      , m_acceptor{
-            boost::asio::make_strand(ctx),
-            proto::endpoint{boost::asio::ip::make_address(conf.bind), conf.port}}
-#endif
   {
+#if !defined(__EMSCRIPTEN__)
+    auto addr = boost::asio::ip::make_address(conf.bind);
+    proto::endpoint ep{addr, conf.port};
+    m_acceptor.open(ep.protocol());
+    m_acceptor.set_option(boost::asio::socket_base::reuse_address(true));
+    if(addr.is_v6())
+    {
+      boost::system::error_code ec;
+      m_acceptor.set_option(boost::asio::ip::v6_only(false), ec);
+    }
+    m_acceptor.bind(ep);
+    m_acceptor.listen();
+#endif
   }
 
   tcp_server(
@@ -103,6 +112,15 @@ public:
   void connect()
   {
     boost::system::error_code ec;
+    m_connected = false;
+    if(m_socket.is_open())
+      m_socket.close(ec);
+    m_socket.open(m_endpoint.protocol(), ec);
+    if(ec)
+    {
+      on_fail();
+      return;
+    }
     m_socket.set_option(boost::asio::ip::tcp::no_delay{true}, ec);
     m_socket.set_option(boost::asio::socket_base::reuse_address{true}, ec);
 
@@ -111,18 +129,21 @@ public:
                         const boost::system::error_code& ec, auto&&...) {
       // The client may have been destroyed while the connect was in flight;
       // see lifetime_token.
-      if(alive.expired())
+      if(alive.expired() || ec == boost::asio::error::operation_aborted)
         return;
 
       if(m_socket.is_open() && !ec)
       {
         m_connected = true;
+        m_connection++;
         on_open();
       }
       else
       {
         m_connected = false;
         puts(ec.message().c_str());
+        boost::system::error_code close_ec;
+        m_socket.close(close_ec);
         on_fail();
       }
     });
@@ -144,6 +165,7 @@ public:
       {
       }
       m_socket.close();
+      m_connected = false;
       on_close();
     });
   }
@@ -162,9 +184,11 @@ public:
   proto::endpoint m_endpoint;
   proto::socket m_socket;
   bool m_connected{false};
+  //! Counts the connections opened, on the executor of the socket
+  std::uint64_t m_connection{};
 
   // Guards the handlers of connect() and close(); the pending reads of a framed
-  // client are guarded by the decoder's own token. See lifetime_token.
+  // client are guarded by the decoder's receive_guard. See lifetime_token.
   lifetime_token m_lifetime;
 };
 }

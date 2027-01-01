@@ -1,3 +1,4 @@
+#include <ossia/dataflow/nodes/faust/faust_node.hpp>
 #include <ossia/dataflow/nodes/faust/faust_utils.hpp>
 
 #include <include_catch.hpp>
@@ -88,4 +89,33 @@ TEST_CASE("Faust float output initializes new inactive frames to silence", "[fau
     const double expected = i >= 3 && i < 5 ? samples[i - 3] : 0.;
     REQUIRE(output.channel(0)[i] == expected);
   }
+}
+
+TEST_CASE("Faust publishes its controls then its displays, from zero", "[faust]")
+{
+  ossia::nodes::faust_ui_values ui;
+  CHECK(ui.consume() == nullptr);
+
+  FAUSTFLOAT a = 1, b = 2, meter = 3;
+  ossia::nodes::faust_port_array controls{{nullptr, &a}, {nullptr, &b}};
+  ossia::nodes::faust_port_array displays{{nullptr, &meter}};
+  ui.init(controls, displays);
+  CHECK(ui.consume() == nullptr);
+  CHECK(ui.buffer->read_buffer() == ossia::float_vector{0.f, 0.f, 0.f});
+
+  ui.publish(controls, displays);
+  auto* values = ui.consume();
+  REQUIRE(values);
+  CHECK(*values == ossia::float_vector{1.f, 2.f, 3.f});
+  CHECK(ui.consume() == nullptr);
+
+  // A new DSP with more controls
+  FAUSTFLOAT d = 4;
+  controls.push_back({nullptr, &d});
+  ui.init(controls, displays);
+  CHECK(ui.buffer->read_buffer() == ossia::float_vector(4, 0.f));
+  ui.publish(controls, displays);
+  values = ui.consume();
+  REQUIRE(values);
+  CHECK(*values == ossia::float_vector{1.f, 2.f, 4.f, 3.f});
 }

@@ -16,10 +16,12 @@
 #include <ossia/network/oscquery/detail/osc_writer.hpp>
 #include <ossia/network/oscquery/detail/outbound_visitor.hpp>
 #include <ossia/network/oscquery/detail/value_to_json.hpp>
-#include <ossia/network/sockets/websocket_client.hpp>
+#include <ossia/network/resolve.hpp>
+#include <ossia/network/sockets/websocket_client_beast.hpp>
 
 #include <boost/algorithm/string.hpp>
 #include <boost/algorithm/string/erase.hpp>
+#include <boost/asio/ip/address.hpp>
 namespace ossia::oscquery
 {
 struct http_answer
@@ -82,20 +84,15 @@ oscquery_mirror_protocol::oscquery_mirror_protocol(
     , m_http{std::make_unique<http_client_context>()}
     , m_id{*this, {}}
 {
-  auto port_idx = m_queryHost.find_last_of(':');
-  if(port_idx != std::string::npos)
-    m_queryPort = m_queryHost.substr(port_idx + 1);
-  else
-    m_queryPort = "80";
+  if(boost::istarts_with(m_queryHost, "https://")
+     || boost::istarts_with(m_queryHost, "wss://"))
+    throw ossia::connection_error{
+        "oscquery_mirror_protocol: " + m_queryHost
+        + " needs TLS, which this client does not implement"};
 
-  // for http, host should be only the name, e.g. example.com instead of
-  // http://example.com:1234
-  if(port_idx != std::string::npos)
-    m_httpHost.erase(m_httpHost.begin() + port_idx, m_httpHost.end());
-  if(boost::starts_with(m_httpHost, "http://"))
-    m_httpHost.erase(m_httpHost.begin(), m_httpHost.begin() + 7);
-  else if(boost::starts_with(m_httpHost, "ws://"))
-    m_httpHost.erase(m_httpHost.begin(), m_httpHost.begin() + 5);
+  const auto [host_name, port] = ossia::url_to_host_and_port(m_queryHost);
+  m_httpHost = host_name;
+  m_queryPort = port;
 }
 
 void oscquery_mirror_protocol::stop()
@@ -107,7 +104,8 @@ void oscquery_mirror_protocol::cleanup_connections()
 {
   try
   {
-    m_oscServer->stop();
+    if(m_oscServer)
+      m_oscServer->stop();
   }
   catch(...)
   {
@@ -186,6 +184,14 @@ void oscquery_mirror_protocol::ws_send_binary_message(const std::string& str)
 {
   if(m_hasWS)
     m_websocketClient->send_binary_message(str);
+}
+
+template <typename Addr>
+void oscquery_mirror_protocol::ws_send_osc_message(const Addr& addr, const value& val)
+{
+  thread_local std::string buffer;
+  osc_writer::to_message(buffer, addr, val);
+  ws_send_binary_message(buffer);
 }
 
 bool oscquery_mirror_protocol::query_connected()
@@ -270,13 +276,16 @@ bool oscquery_mirror_protocol::push(
     // Push to server
     auto critical = addr.get_critical();
     const auto& osc_addr = addr.get_node().osc_address();
-    if((!critical || !m_hasWS) && m_oscSender)
+    auto* osc = m_oscSender.load();
+    bool sent = false;
+    if((!critical || !m_hasWS) && osc)
     {
       if(m_logger.outbound_logger)
       {
         m_logger.outbound_logger->info("Out: {} {}", osc_addr, val);
       }
-      ossia::oscquery::osc_writer::send_message(addr, val, m_oscSender->socket());
+      ossia::oscquery::osc_writer::send_message(addr, val, osc->socket());
+      sent = true;
     }
     else if(m_hasWS)
     {
@@ -284,12 +293,13 @@ bool oscquery_mirror_protocol::push(
       {
         m_logger.outbound_logger->info("Out: {} {}", osc_addr, val);
       }
-      ws_send_binary_message(osc_writer::to_message(addr, val));
+      ws_send_osc_message(addr, val);
+      sent = true;
     }
 
-    if(m_logger.outbound_listened_logger)
+    if(sent && m_logger.outbound_listened_logger)
       m_logger.outbound_listened_logger->info("Out: {0}", osc_addr, val);
-    return true;
+    return sent;
   }
   return false;
 }
@@ -305,13 +315,14 @@ bool oscquery_mirror_protocol::echo_incoming_message(
     return true;
 
   auto critical = addr.get_critical();
-  if((!critical || !m_hasWS) && m_oscSender)
+  auto* osc = m_oscSender.load();
+  if((!critical || !m_hasWS) && osc)
   {
     if(m_logger.outbound_logger)
     {
       m_logger.outbound_logger->info("Out: {} {}", addr.get_node().osc_address(), val);
     }
-    ossia::oscquery::osc_writer::send_message(addr, val, m_oscSender->socket());
+    ossia::oscquery::osc_writer::send_message(addr, val, osc->socket());
     return true;
   }
   else if(m_hasWS)
@@ -320,7 +331,7 @@ bool oscquery_mirror_protocol::echo_incoming_message(
     {
       m_logger.outbound_logger->info("Out: {} {}", addr.get_node().osc_address(), val);
     }
-    ws_send_binary_message(osc_writer::to_message(addr, val));
+    ws_send_osc_message(addr, val);
     return true;
   }
   return false;
@@ -339,13 +350,15 @@ bool oscquery_mirror_protocol::push_raw(const net::full_parameter_data& addr)
   {
     // Push to server
     auto critical = addr.get_critical();
-    if((!critical || !m_hasWS) && m_oscSender)
+    auto* osc = m_oscSender.load();
+    if((!critical || !m_hasWS) && osc)
     {
       if(m_logger.outbound_logger)
       {
         m_logger.outbound_logger->info("Out: {} {}", addr.address, val);
       }
-      ossia::oscquery::osc_writer::send_message(addr, val, m_oscSender->socket());
+      ossia::oscquery::osc_writer::send_message(addr, val, osc->socket());
+      return true;
     }
     else if(m_hasWS)
     {
@@ -353,9 +366,10 @@ bool oscquery_mirror_protocol::push_raw(const net::full_parameter_data& addr)
       {
         m_logger.outbound_logger->info("Out: {} {}", addr.address, val);
       }
-      ws_send_binary_message(osc_writer::to_message(addr, val));
+      ws_send_osc_message(addr, val);
+      return true;
     }
-    return true;
+    return false;
   }
   return false;
 }
@@ -547,7 +561,7 @@ void oscquery_mirror_protocol::request_rename_node(
 
 host_info oscquery_mirror_protocol::get_host_info() const noexcept
 {
-  std::lock_guard lock{m_host_info_mutex};
+  ossia::lock_t lock{m_host_info_mutex};
   return m_host_info;
 }
 
@@ -564,22 +578,24 @@ void oscquery_mirror_protocol::init()
     this->on_OSCMessage(m, ip);
       });
 
-  m_websocketClient = std::make_unique<ossia::net::websocket_client>(
-      [this](
-          connection_handler hdl, websocketpp::frame::opcode::value op,
+  auto ws = std::make_unique<ossia::net::websocket_client_beast>(
+      ossia::net::ws_client_message_handler{[this](
+          const ossia::net::ws_connection_handle& hdl, ossia::net::ws_opcode op,
           std::string& msg) {
     switch(op)
     {
-      case websocketpp::frame::opcode::value::TEXT:
+      case ossia::net::ws_opcode::text:
         this->on_WSMessage(hdl, msg);
         break;
-      case websocketpp::frame::opcode::value::BINARY:
+      case ossia::net::ws_opcode::binary:
         this->on_BinaryWSMessage(hdl, msg);
         break;
       default:
         break;
     }
-  });
+  }});
+  ws->set_prefer_ipv4(true);
+  m_websocketClient = std::move(ws);
   m_id.identifier = (uintptr_t)m_websocketClient.get();
 
   m_websocketClient->on_close.connect<&oscquery_mirror_protocol::on_ws_disconnected>(
@@ -676,18 +692,19 @@ void oscquery_mirror_protocol::on_OSCMessage(
 #endif
 }
 
-std::string to_ip(std::string uri)
+std::string to_ip(std::string_view uri)
 {
-  uri = boost::algorithm::ierase_first_copy(uri, "http://");
-  uri = boost::algorithm::ierase_first_copy(uri, "https://");
-  uri = boost::algorithm::ierase_first_copy(uri, "ws://");
-  uri = boost::algorithm::ierase_first_copy(uri, "wss://");
-
-  auto pos = uri.find_last_of(':');
-  if(pos != std::string::npos)
-    uri.erase(pos, uri.size());
-
-  return uri;
+  std::string host{ossia::url_to_host_and_port(uri).host};
+  boost::system::error_code ec;
+  if(auto addr = boost::asio::ip::make_address(host, ec); !ec && addr.is_v6())
+  {
+    if(addr.to_v6().is_loopback())
+      return "127.0.0.1";
+    if(addr.to_v6().is_v4_mapped())
+      return boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped, addr.to_v6())
+          .to_string();
+  }
+  return host;
 }
 
 bool oscquery_mirror_protocol::on_WSMessage(
@@ -724,22 +741,45 @@ bool oscquery_mirror_protocol::on_WSMessage(
           if(!info.osc_port)
             info.osc_port = std::stoi(m_queryPort);
           {
-            std::lock_guard lock{m_host_info_mutex};
+            ossia::lock_t lock{m_host_info_mutex};
             m_host_info = info;
           }
           // From here on, the local copy: get_host_info() reads m_host_info
           // on other threads
-          if(info.osc_transport == host_info::UDP)
+          const auto osc_ip = to_ip(*info.osc_ip);
+          boost::system::error_code v6_ec;
+          const bool v6 = boost::asio::ip::make_address(osc_ip, v6_ec).is_v6() && !v6_ec;
+          if(info.osc_transport == host_info::UDP && v6)
           {
-            m_oscSender = std::make_unique<osc::sender<oscquery::osc_outbound_visitor>>(
-                m_logger, to_ip(*info.osc_ip), *info.osc_port);
+            m_oscSender.store(nullptr);
+            logger().warn(
+                "OSCQuery mirror: {} is IPv6, which its UDP sender does not support: "
+                "it sends no UDP",
+                osc_ip);
+          }
+          else if(info.osc_transport == host_info::UDP)
+          {
+            const uint16_t port = *info.osc_port;
+            auto known = std::ranges::find_if(m_oscSenders, [&](const auto& s) {
+              return s.ip == osc_ip && s.port == port;
+            });
+            if(known == m_oscSenders.end())
+            {
+              m_oscSenders.push_back(
+                  {osc_ip, port,
+                   std::make_unique<osc::sender<oscquery::osc_outbound_visitor>>(
+                       m_logger, osc_ip, port)});
+              known = std::prev(m_oscSenders.end());
+            }
+            auto* sender = known->sender.get();
+            m_oscSender.store(sender);
 
             // Send to the server the local receiver port
             if(auto it = info.extensions.find("OSC_STREAMING");
                it != info.extensions.end() && it->second)
             {
               ws_send_message(json_writer::start_osc_streaming(
-                  m_oscServer->port(), m_oscSender->localPort()));
+                  m_oscServer->port(), sender->localPort()));
             }
           }
           else

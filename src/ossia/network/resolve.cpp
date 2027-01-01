@@ -8,8 +8,7 @@
 namespace ossia
 {
 
-static std::optional<resolved_url>
-process_resolve_results(resolved_url ret, auto results)
+static bool is_local_v4(boost::asio::ip::address_v4 addr)
 {
   struct range
   {
@@ -29,6 +28,30 @@ process_resolve_results(resolved_url ret, auto results)
              .max = boost::asio::ip::make_address_v4("192.168.255.255").to_uint(),
          }};
 
+  auto ip = addr.to_uint();
+  return (ip >= local_range[0].min && ip <= local_range[0].max)
+         || (ip >= local_range[1].min && ip <= local_range[1].max)
+         || (ip >= local_range[2].min && ip <= local_range[2].max);
+}
+
+static bool is_local_v6(boost::asio::ip::address_v6 addr)
+{
+  auto bytes = addr.to_bytes();
+  return (bytes[0] & 0xfe) == 0xfc;
+}
+
+static bool is_local_address(const boost::asio::ip::address& addr)
+{
+  if(addr.is_v4())
+    return is_local_v4(addr.to_v4());
+  if(addr.is_v6())
+    return is_local_v6(addr.to_v6());
+  return false;
+}
+
+static std::optional<resolved_url>
+process_resolve_results(resolved_url ret, auto results)
+{
   // 1. Give priority to localhost
   for(auto& result : results)
   {
@@ -36,9 +59,6 @@ process_resolve_results(resolved_url ret, auto results)
     {
       ossia::logger().info(
           "-> Resolved {} as a loopback ip", result.endpoint().address().to_string());
-      // ret.host = "127.0.0.1";
-      // Some software using shitty Java network APIs actually hardcode the
-      // IP they want to be talked to so we just use the found ip then, and hope for the best:
       ret.host = result.endpoint().address().to_string();
       return ret;
     }
@@ -47,17 +67,12 @@ process_resolve_results(resolved_url ret, auto results)
   // 2. Give priority to local addresses
   for(auto& result : results)
   {
-    if(const auto& addr = result.endpoint().address(); addr.is_v4())
+    const auto& addr = result.endpoint().address();
+    if(is_local_address(addr))
     {
-      auto ip = addr.to_v4().to_uint();
-      if((ip >= local_range[0].min && ip <= local_range[0].max)
-         || (ip >= local_range[1].min && ip <= local_range[1].max)
-         || (ip >= local_range[2].min && ip <= local_range[2].max))
-      {
-        ret.host = addr.to_string();
-        ossia::logger().info("-> Resolved {} as a local network address", ret.host);
-        return ret;
-      }
+      ret.host = addr.to_string();
+      ossia::logger().info("-> Resolved {} as a local network address", ret.host);
+      return ret;
     }
   }
 
@@ -71,6 +86,13 @@ process_resolve_results(resolved_url ret, auto results)
       return ret;
     }
   }
+  for(auto& result : results)
+  {
+    const auto& addr = result.endpoint().address();
+    ret.host = addr.to_string();
+    ossia::logger().info("-> Resolved {} as an internet address (v6)", ret.host);
+    return ret;
+  }
 
   ossia::logger().info("-> Failed to resolve", ret.host);
   return std::nullopt;
@@ -80,23 +102,49 @@ splitted_host_and_port url_to_host_and_port(std::string_view url)
 {
   splitted_host_and_port ret;
 
-  ret.host = url;
-  if(ret.host.starts_with("http://"))
-    ret.host = ret.host.substr(7);
-  else if(ret.host.starts_with("ws://"))
-    ret.host = ret.host.substr(5);
+  std::string_view rest = url;
+  if(auto scheme = rest.find("://"); scheme != std::string_view::npos)
+    rest = rest.substr(scheme + 3);
+  rest = rest.substr(0, rest.find('/'));
 
-  auto port_idx = ret.host.find_last_of(':');
-  if(port_idx != std::string::npos)
+  ret.port = "80";
+  if(rest.starts_with('['))
   {
-    ret.port = ret.host.substr(port_idx + 1);
-    ret.host = ret.host.substr(0, port_idx);
+    const auto close = rest.find(']');
+    if(close == std::string_view::npos)
+    {
+      ret.host = rest;
+      return ret;
+    }
+    ret.host = rest.substr(1, close - 1);
+    rest = rest.substr(close + 1);
+    if(rest.starts_with(':') && rest.size() > 1)
+      ret.port = rest.substr(1);
+    return ret;
+  }
+
+  const auto port_idx = rest.find(':');
+  if(port_idx != std::string_view::npos
+     && rest.find(':', port_idx + 1) == std::string_view::npos)
+  {
+    ret.host = rest.substr(0, port_idx);
+    ret.port = rest.substr(port_idx + 1);
   }
   else
   {
-    ret.port = "80";
+    ret.host = rest;
   }
 
+  return ret;
+}
+
+static std::string ip_literal(std::string_view host)
+{
+  if(host.size() >= 2 && host.front() == '[' && host.back() == ']')
+    host = host.substr(1, host.size() - 2);
+  std::string ret{host};
+  if(auto zone = ret.find("%25"); zone != std::string::npos)
+    ret.erase(zone + 1, 2);
   return ret;
 }
 
@@ -111,28 +159,39 @@ resolve_sync_v4(const std::string_view host, const std::string_view port)
   try
   {
     resolved_url ret;
-    ret.protocol = Proto::v4().protocol();
-    ret.family = Proto::v4().family();
     ret.port = port;
 
-    // Maybe we were already fed an IP:
     {
       boost::system::error_code ec;
-      // this calls inet_pton which is the os-level ip validation
-      boost::asio::ip::make_address(host, ec);
+      const auto literal = ip_literal(host);
+      auto addr = boost::asio::ip::make_address(literal, ec);
       if(!ec)
       {
-        ret.host = host;
+        ret.host = addr.is_v6() ? addr.to_string() : std::string(host);
+        ret.protocol = addr.is_v6() ? Proto::v6().protocol() : Proto::v4().protocol();
+        ret.family = addr.is_v6() ? Proto::v6().family() : Proto::v4().family();
         return ret;
       }
     }
 
-    // Fallback to proper resolving.
     boost::asio::io_context io_service;
     typename Proto::resolver resolver(io_service);
-    auto results = resolver.resolve(
-        Proto::v4(), host, port, boost::asio::ip::resolver_base::numeric_service);
 
+    boost::system::error_code ec;
+    auto results = resolver.resolve(
+        Proto::v4(), host, port, boost::asio::ip::resolver_base::numeric_service, ec);
+    if(!ec)
+    {
+      ret.protocol = Proto::v4().protocol();
+      ret.family = Proto::v4().family();
+      if(auto resolved = process_resolve_results(ret, results))
+        return resolved;
+    }
+
+    results = resolver.resolve(
+        Proto::v6(), host, port, boost::asio::ip::resolver_base::numeric_service);
+    ret.protocol = Proto::v6().protocol();
+    ret.family = Proto::v6().family();
     return process_resolve_results(ret, results);
   }
   catch(const std::exception& e)

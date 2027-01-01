@@ -6,6 +6,7 @@
 #include <ossia/network/base/protocol.hpp>
 #include <ossia/network/context_functions.hpp>
 #include <ossia/network/generic/generic_device.hpp>
+#include <ossia/network/sockets/websocket_common.hpp>
 #include <ossia/network/sockets/websocket_reply.hpp>
 #include <ossia/network/zeroconf/zeroconf.hpp>
 #include <ossia/protocols/osc/osc_factory.hpp>
@@ -31,7 +32,7 @@ namespace ossia
 {
 namespace net
 {
-class websocket_server;
+class websocket_server_interface;
 }
 namespace oscquery
 {
@@ -87,6 +88,15 @@ public:
 
   bool force_ws() const noexcept { return m_forceWS.load(std::memory_order_relaxed); }
   void set_force_ws(bool forceWS) noexcept;
+
+  /**
+   * @brief A WebSocket client from which nothing at all has come for this
+   * long is disconnected; it is pinged after half of it, and a client that
+   * answers pings is kept however long it stays idle. 5 minutes by default; 0:
+   * never, the client then still being pinged.
+   * Before set_device().
+   */
+  void set_client_idle_timeout(std::chrono::milliseconds t);
 
   /**
    * @brief Whether the server applies the ACCESS of its parameters to what
@@ -162,6 +172,8 @@ public:
   Nano::Signal<void(const std::string&)> onClientDisconnected;
 
 protected:
+  //! Waits for the WebSocket handlers running on other threads
+  void wait_for_handlers();
   explicit oscquery_server_protocol_base(ossia::net::network_context_ptr ctx) = delete;
 
   // OSC callback. origin: the client the message comes from, 0 when unknown
@@ -218,7 +230,7 @@ protected:
 
   ossia::net::network_context_ptr m_context;
 
-  std::unique_ptr<ossia::net::websocket_server> m_websocketServer;
+  std::unique_ptr<ossia::net::websocket_server_interface> m_websocketServer;
 
   net::zeroconf_server m_zeroconfServerWS;
 
@@ -238,7 +250,7 @@ protected:
   mutex_t m_clientsMutex;
 
   // The local ports
-  uint16_t m_wsPort{};
+  std::atomic<uint16_t> m_wsPort{};
   bool m_wsListens{};
 
   // Will only send changes through WS
@@ -278,7 +290,10 @@ public:
 
 private:
   uint16_t m_oscPort{};
-  std::unique_ptr<osc_receiver_impl> m_oscServer;
+  std::shared_ptr<osc_receiver_impl> m_oscServer;
+  bool m_oscOpen{};
+  bool m_oscReceiving{};
+  bool m_oscStopped{};
 
   net::zeroconf_server m_zeroconfServerOSC;
 };
