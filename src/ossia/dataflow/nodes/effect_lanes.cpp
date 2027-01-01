@@ -178,6 +178,8 @@ void effect_grid_node::start() noexcept
     l->levels.reset();
     l->taken.reset();
     l->blocks.clear();
+    l->stepping = false;
+    l->was_open = false;
   }
   for(auto& any : m_routing->any)
     any.reset();
@@ -202,6 +204,7 @@ void effect_grid_node::begin_gates() noexcept
 {
   for(auto& l : m_lanes)
   {
+    l->was_open = l->gate.before() || l->gate.on() || !l->gate.changes().empty();
     l->gate.begin();
     l->taken.begin();
     l->restarts.clear();
@@ -376,10 +379,11 @@ void effect_grid_node::set(int i, int64_t sample, bool on, bool first) noexcept
 void effect_grid_node::open(int i, int64_t sample, bool first) noexcept
 {
   auto& lane = *m_lanes[i];
-  const bool before = lane.gate.on();
   const bool on = lanes[i].on && lane.enabled;
+  const bool before = std::exchange(lane.stepping, on);
   const float velocity = lanes[i].velocity;
-  lane.gate.set(sample, on, velocity);
+  const bool always = lane.plays == lane_plays::always;
+  lane.gate.set(sample, always ? lane.enabled : on, always ? 1.f : velocity);
   const auto tell = [&](bool start) {
     if(lane.blocks.size() < effect_lane::max_blocks)
       lane.blocks.push_back({sample, start, velocity});
@@ -401,6 +405,66 @@ void effect_grid_node::open(int i, int64_t sample, bool first) noexcept
     l->taken.set(sample, taken);
     taken |= !m_routing->parallel && l->gate.on() && l->replaces(midi_port::which);
   }
+}
+
+bool effect_grid_node::needs(
+    const effect_lane& lane, const token_request& tk) const noexcept
+{
+  // What was open fades out
+  if(lane.was_open || lane.gate.on())
+    return true;
+  if(!lane.enabled)
+    return false;
+  if(lane.plays != lane_plays::steps)
+    return true;
+  const auto it
+      = ossia::find_if(m_lanes, [&](const auto& l) { return l.get() == &lane; });
+  const int i = int(it - m_lanes.begin());
+  return it == m_lanes.end() || i >= max_lanes || may_open(i, tk);
+}
+
+bool effect_grid_node::may_open(int i, const token_request& tk) const noexcept
+{
+  const int patterns = int(m_patterns.size());
+  if(patterns == 0)
+    return false;
+  if(tk.backward() || tk.discontinuity || tk.restarts || transport_requested
+     || m_transport_at >= 0 || m_refresh || pending_pattern >= 0
+     || !(tk.musical_end_position > tk.musical_start_position)
+     || !pattern_select.sources.empty() || !pattern_select->get_data().empty()
+     || !valid_index(current_pattern, m_patterns))
+    return true;
+  const double end = tk.musical_end_position;
+  if(ossia::any_of(m_changes, [&](const change& c) {
+       return c.lane == i && c.on && c.position < end;
+     }))
+    return true;
+
+  const view v{m_patterns[current_pattern], m_lanes};
+  if(!valid_index(i, v.p.lanes))
+    return false;
+  const auto& l = lanes[i];
+  const int len = v.lane_length(i);
+  if(len <= 0)
+    return false;
+  if(l.last < 0 || l.last + 1 != l.played)
+    return true;
+  const double unit = 4. / v.lane_division(i);
+  const double bar = quarters_in_bar(tk) / unit;
+  // The grid starts again at each bar: a step can be shorter
+  const double shorter = std::abs(bar - std::round(bar)) > 1e-6 ? 1. : 0.;
+  const auto& steps = v.p.lanes[i].steps;
+  for(int k = 0; k < len; k++)
+  {
+    const auto& s = steps[(l.played + k) % len];
+    const double early = shorter + std::max(0.f, s.offset_random - s.offset);
+    const double at = l.last_at + (k + 1 - early) * unit;
+    if(at - unit * 2. >= end)
+      break;
+    if(s.state != effect_step::off && at < end + 1e-9)
+      return true;
+  }
+  return false;
 }
 
 void effect_grid_node::set_all(int64_t sample, bool on) noexcept

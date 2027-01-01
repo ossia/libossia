@@ -1937,3 +1937,77 @@ TEST_CASE("effect lanes: the same at every buffer size", "[effects][buffers]")
     worst = std::max(worst, std::abs(sound[i] - expected[i]));
   CHECK(worst < 1e-6);
 }
+
+TEST_CASE("effect lanes: one that always plays is open whatever its steps", "[effects]")
+{
+  audio_rig r{{pattern({steps("1---")})}, 1};
+  r.lanes[0]->plays = lane_plays::always;
+  std::vector<std::pair<int64_t, bool>> told;
+  int64_t closed = 0;
+  while(r.date < 7 * sixteenth)
+  {
+    const auto at = r.date;
+    r.tick();
+    for(const auto& b : r.lanes[0]->blocks)
+      told.emplace_back(at + b.sample, b.start);
+    closed += !r.lanes[0]->gate.on();
+  }
+  CHECK(closed == 0);
+  CHECK(
+      told
+      == std::vector<std::pair<int64_t, bool>>{
+          {0, true}, {sixteenth, false}, {4 * sixteenth, true}, {5 * sixteenth, false}});
+  CHECK(std::abs(r.heard[0][3 * sixteenth]) < 1e-9);
+  r.lanes[0]->enabled = false;
+  r.run_to(r.date + 2048);
+  CHECK(!r.lanes[0]->gate.on());
+}
+
+TEST_CASE("effect lanes: what opens in a buffer is asked to run in it", "[effects]")
+{
+  const unsigned seed = GENERATE(range(0, 60));
+  std::minstd_rand rng{seed + 1};
+  const auto pick = [&](int n) { return int(rng() % n); };
+  auto p = pattern({steps("1-------1-------"), steps("----------------")});
+  for(auto& s : p.lanes[0].steps)
+  {
+    s.offset = seed % 3 == 0 ? 0.f : 0.125f * (pick(7) - 3);
+    s.offset_random = seed % 3 == 2 ? 0.1f * pick(5) : 0.f;
+    if(pick(6) == 0)
+      s.state = effect_step::on;
+    s.ratchet = uint8_t(1 + pick(3));
+    s.gate = 0.25f * (1 + pick(4));
+    s.chance = pick(4) ? 1.f : 0.5f;
+  }
+  p.lanes[0].length = seed % 5 == 4 ? 7 : 0;
+  audio_rig r{{p, pattern({steps("----1---"), steps("1")}, 8)}, 2, false, seed % 2 ? 64 : buffer};
+  r.grid->swing = seed % 4 == 1 ? 1.f : 0.f;
+  for(auto& l : r.lanes)
+    l->plays = lane_plays::steps;
+
+  int asked = 0, buffers = 0;
+  while(r.date < 64 * sixteenth)
+  {
+    if(r.date > 40 * sixteenth && r.grid->current_pattern == 0)
+      r.grid->select_pattern(1);
+    const auto tk = r.token();
+    r.grid->begin_gates();
+    const bool needed[]{r.grid->needs(*r.lanes[0], tk), r.grid->needs(*r.lanes[1], tk)};
+    asked += needed[0];
+    buffers++;
+    r.tick();
+    for(int i = 0; i < 2; i++)
+    {
+      const auto& g = r.lanes[i]->gate;
+      const bool opened = g.on() || ossia::any_of(g.changes(), [](auto& c) { return c.on; });
+      CAPTURE(seed, r.date, i);
+      CHECK((needed[i] || !opened));
+    }
+  }
+  CHECK(asked < buffers);
+
+  r.lanes[0]->enabled = false;
+  r.run_to(r.date + 4 * r.frames);
+  r.grid->begin_gates();
+  CHECK_FALSE(r.grid->needs(*r.lanes[0], r.token()));
+}

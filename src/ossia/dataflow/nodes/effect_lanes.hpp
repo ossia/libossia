@@ -114,6 +114,17 @@ enum class lane_cut : uint8_t
   output
 };
 
+//! What opens a lane, and when its graph has to run.
+enum class lane_plays : uint8_t
+{
+  //! Its steps open it, its graph always runs.
+  score,
+  //! It is always open: its steps are only told to its graph.
+  always,
+  //! As score, but its graph only runs while it is open: see effect_grid_node::needs
+  steps
+};
+
 //! What the nodes of a lane share.
 struct effect_lane
 {
@@ -149,6 +160,7 @@ struct effect_lane
   float pan{0.f};
   float volume{1.f};
   lane_cut cut{lane_cut::both};
+  lane_plays plays{lane_plays::score};
   //! Neither muted nor put aside by the solo of another.
   bool enabled{true};
   //! The notes held when a block starts are played again there, and end with
@@ -159,6 +171,10 @@ struct effect_lane
   uint8_t gives{};
   //! The level is that of the graph rather than the velocity of the steps
   bool levelled{};
+  //! One of its steps is on, as last told to its graph
+  bool stepping{};
+  //! It was open in the last execution, be it at its start only.
+  bool was_open{};
 
   //! For the mixes, which run after what sets it: open as much as the lane is heard.
   [[nodiscard]] const step_gate& opening() const noexcept
@@ -172,7 +188,8 @@ struct effect_lane
   [[nodiscard]] bool plays_held_notes() const noexcept
   {
     constexpr int midi = 1 << midi_port::which;
-    return held_notes && cut != lane_cut::output && (hears & midi) && !(gives & midi);
+    return held_notes && cut != lane_cut::output && plays != lane_plays::always
+           && (hears & midi) && !(gives & midi);
   }
 };
 
@@ -262,6 +279,10 @@ public:
 
   [[nodiscard]] const lane_list& effect_lanes() const noexcept { return m_lanes; }
 
+  //! Before the graph runs, after begin_gates(): whether the graph of this lane has to
+  //! run for this request. True when it cannot be told.
+  [[nodiscard]] bool needs(const effect_lane& lane, const token_request& tk) const noexcept;
+
   std::array<std::unique_ptr<inlet>, effect_kinds> in;
   value_inlet pattern_select;
   value_inlet switch_quantification;
@@ -317,6 +338,7 @@ private:
   //! For the block that starts on this step.
   const effect_lane_state::decided& decide(int lane, int64_t head) noexcept;
   bool plays(int lane, int64_t n) noexcept;
+  [[nodiscard]] bool may_open(int lane, const token_request& tk) const noexcept;
   float spread(float amount) noexcept;
   void publish() noexcept;
 
