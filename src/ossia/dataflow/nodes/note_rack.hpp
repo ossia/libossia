@@ -174,6 +174,15 @@ struct OSSIA_EXPORT rack_pad
   static_vector<int64_t, 64> restrikes;
   //! Where the rack started again, in this execution.
   static_vector<int64_t, 8> restarts;
+  //! The All Notes Off and All Sound Off that the rack was given in this
+  //! execution: those go through a pad that is closed, but not those of its cuts.
+  struct silence
+  {
+    int64_t sample{};
+    uint32_t controller{};
+    friend bool operator==(const silence&, const silence&) = default;
+  };
+  static_vector<silence, 32> silences;
   //! The end of the fade, from the start of this execution.
   int64_t stop_at{};
   const int32_t id{};

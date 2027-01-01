@@ -79,6 +79,8 @@ struct rack_rig
   std::vector<std::pair<int, int>> parts;
 
   std::vector<libremidi::ump> to_play;
+  //! What makes notes in a pad also gives the All Notes Off and All Sound Off
+  bool passes_silences{};
   std::vector<double> heard;
   std::vector<event> notes_heard;
   std::vector<std::pair<int64_t, float>> values_heard;
@@ -155,9 +157,10 @@ struct rack_rig
       }
     };
     p.notes = std::make_shared<arp>();
-    p.notes->f = [](midi_inlet& in, midi_outlet& out, const token_request&) {
+    p.notes->f = [this](midi_inlet& in, midi_outlet& out, const token_request&) {
       for(auto m : in->messages)
-        if(((m.data[0] >> 20) & 0xF) == 0x9)
+        if(((m.data[0] >> 20) & 0xF) == 0x9
+           || (passes_silences && silenced_channel(m) >= 0))
           out->messages.push_back(m);
     };
     p.values = std::make_shared<value>();

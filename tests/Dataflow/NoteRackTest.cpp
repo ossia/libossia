@@ -261,6 +261,7 @@ TEST_CASE("A panic goes through every pad", "[note_rack]")
 {
   const int silence = GENERATE(120, 123);
   rack_rig r;
+  r.passes_silences = true;
   auto played = r.add_pad(36);
   auto closed = r.add_pad(38);
   auto muted = r.add_pad(40);
@@ -275,6 +276,20 @@ TEST_CASE("A panic goes through every pad", "[note_rack]")
   // What each of them gives, as a pad that sounds does
   std::erase_if(r.notes_heard, [&](const auto& e) { return e != all; });
   CHECK(r.notes_heard == events{all, all, all});
+}
+
+TEST_CASE("What stops a pad that is cut stays in it", "[note_rack]")
+{
+  rack_rig r;
+  r.passes_silences = true;
+  auto open = r.add_pad(46);
+  auto closed = r.add_pad(42);
+  closed->cuts = {0};
+  r.update();
+  r.to_play = {note(true, 46, 700), note(true, 42, 1000)};
+  r.run_to(2048);
+  CHECK(only(open->received, "cc 120").size() == 1);
+  CHECK(only(r.notes_heard, "cc 120").empty());
 }
 
 TEST_CASE("A pad plays all the notes of its range, as far apart as the keys", "[note_rack][range]")

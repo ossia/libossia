@@ -67,6 +67,7 @@ void note_rack_node::clear(rack_pad& p) noexcept
   p.strikes.clear();
   p.restrikes.clear();
   p.restarts.clear();
+  p.silences.clear();
   p.stop_at = 0;
   p.pedals = {};
   p.pedals_down = 0;
@@ -132,6 +133,7 @@ void note_rack_node::begin_gates() noexcept
     p.shown.begin();
     p.restrikes.clear();
     p.restarts.clear();
+    p.silences.clear();
   });
 }
 
@@ -825,6 +827,11 @@ void note_rack_node::play(
       m_layout.playing.for_each(
           [&](int i) { pedal ? send_pedal(pad(i), *m) : send(pad(i), *m); });
       if(silenced_channel(*m) >= 0)
+        m_layout.playing.for_each([&](int i) {
+          if(auto& s = pad(i).silences; s.size() < s.capacity())
+            s.push_back({m->timestamp, (m->data[0] >> 8) & 0x7F});
+        });
+      if(silenced_channel(*m) >= 0)
         m_held.for_each([&](int i) {
           if(auto& p = pad(i); p.now.toggled && p.shown.on())
             end_toggled(
@@ -1167,7 +1174,7 @@ public:
     },
         [&](const libremidi::ump& m, bool on) {
       const note_message n{m};
-      if(n.ends() ? !n.held(held) : !on && silenced_channel(m) < 0)
+      if(n.ends() ? !n.held(held) : !on && !silences(m))
         return;
       held.track(m);
       o.push_back(m);
@@ -1175,6 +1182,13 @@ public:
   }
 
 private:
+  bool silences(const libremidi::ump& m) const noexcept
+  {
+    return silenced_channel(m) >= 0
+           && ossia::contains(
+               pad->silences,
+               rack_pad::silence{m.timestamp, (m.data[0] >> 8) & 0x7F});
+  }
   midi_group_tracker held;
 };
 
