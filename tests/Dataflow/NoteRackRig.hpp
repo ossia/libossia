@@ -160,7 +160,7 @@ struct rack_rig
     p.notes->f = [this](midi_inlet& in, midi_outlet& out, const token_request&) {
       for(auto m : in->messages)
         if(((m.data[0] >> 20) & 0xF) == 0x9
-           || (passes_silences && silenced_channel(m) >= 0))
+           || (passes_silences && step_detail::silenced_channel(m) >= 0))
           out->messages.push_back(m);
     };
     p.values = std::make_shared<value>();
