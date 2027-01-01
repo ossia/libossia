@@ -25,8 +25,8 @@ struct OSSIA_EXPORT bypass_buffers
   std::vector<value_vector<libremidi::ump>> ports;
 
   bypass_route route{};
-  //! For a node that stands for several others: one per type of port, and none
-  //! of the type of the first one.
+  //! The other routes. An inlet can go to several outlets; an outlet gets what
+  //! the first route to it brings.
   std::vector<bypass_route> more;
   //! Frames of the fade already gone through by the input
   int16_t dry{};

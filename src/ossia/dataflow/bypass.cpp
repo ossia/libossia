@@ -65,9 +65,16 @@ struct passed_ports
 {
   ossia::inlet* in{};
   ossia::outlet* out{};
+  //! What the inlet held before the node ran, when it was kept
+  std::span<const double> audio{};
+  std::size_t first_message{};
+  std::size_t messages{};
+  //! The inlet goes to no other outlet after this one
+  bool last{true};
 };
 
-//! What goes through the node, one pair per type of port
+//! What goes through the node: an inlet can go to several outlets, an outlet has
+//! a single inlet
 struct passed_list
 {
   explicit passed_list(graph_node& node) noexcept
@@ -80,23 +87,17 @@ struct passed_list
       add(node, r);
   }
 
+  passed_ports* begin() noexcept { return m_ports.data(); }
+  passed_ports* end() noexcept { return m_ports.data() + m_count; }
   const passed_ports* begin() const noexcept { return m_ports.data(); }
   const passed_ports* end() const noexcept { return m_ports.data() + m_count; }
   bool empty() const noexcept { return m_count == 0; }
 
-  ossia::inlet* to(const ossia::outlet* out) const noexcept
+  const passed_ports* to(const ossia::outlet* out) const noexcept
   {
-    for(const auto& p : *this)
-      if(p.out == out)
-        return p.in;
-    return nullptr;
-  }
-  ossia::inlet* of(std::size_t which) const noexcept
-  {
-    for(const auto& p : *this)
-      if(p.in->which() == which)
-        return p.in;
-    return nullptr;
+    const auto it
+        = ossia::find_if(*this, [&](const passed_ports& p) { return p.out == out; });
+    return it != end() ? it : nullptr;
   }
 
 private:
@@ -106,13 +107,16 @@ private:
     auto& out = node.root_outputs();
     if(!ossia::valid_index(r.inlet, in) || !ossia::valid_index(r.outlet, out))
       return;
-    const auto which = in[r.inlet]->which();
-    if(which != out[r.outlet]->which() || of(which) || m_count == m_ports.size())
+    if(in[r.inlet]->which() != out[r.outlet]->which() || to(out[r.outlet])
+       || m_count == m_ports.size())
       return;
-    m_ports[m_count++] = {in[r.inlet], out[r.outlet]};
+    for(auto& p : *this)
+      if(p.in == in[r.inlet])
+        p.last = false;
+    m_ports[m_count++] = {.in = in[r.inlet], .out = out[r.outlet]};
   }
 
-  std::array<passed_ports, 5> m_ports{};
+  std::array<passed_ports, 16> m_ports{};
   std::size_t m_count{};
 };
 
@@ -180,10 +184,20 @@ void silence(audio_channel& c, frame_range r) noexcept
 
 //! The input, only where the node was asked to play.
 void pass_audio(
-    graph_node& node, execution_state& e, audio_port& in, audio_port& out) noexcept
+    graph_node& node, execution_state& e, audio_port& in, audio_port& out,
+    bool last) noexcept
 {
   using std::swap;
-  swap(in.get(), out.get());
+  if(last)
+  {
+    swap(in.get(), out.get());
+  }
+  else
+  {
+    audio_buffer_pool::set_channels(out.get(), in.channels());
+    for(std::size_t c = 0; c < in.channels(); c++)
+      out.channel(c).assign(in.channel(c).begin(), in.channel(c).end());
+  }
 
   for(auto& chan : out)
   {
@@ -208,7 +222,9 @@ void fade_audio(
     std::span<const double> saved, fade_ramp wet, fade_ramp dry) noexcept
 {
   const auto size = int64_t(e.bufferSize);
-  const std::size_t in_channels = in ? in->size() : 0;
+  const std::size_t in_channels = !saved.empty() ? saved.size() / std::size_t(size)
+                                  : in           ? in->size()
+                                                 : 0;
   if(in_channels > out.channels())
     audio_buffer_pool::set_channels(out.get(), in_channels);
   for(auto& chan : out)
@@ -290,15 +306,23 @@ void give_storage(graph_node& node, bypass_buffers& buffers) noexcept
 
 //! No note starts out of what the node was asked to play, but none is left
 //! held because its end falls outside.
-void pass_midi(const requested_frames& frames, midi_port& in, midi_port& out) noexcept
+void pass_midi(
+    const requested_frames& frames, midi_port& in, midi_port& out, bool last) noexcept
 {
   frames.keep_inside(in.messages);
-  std::swap(in.messages, out.messages);
+  if(last)
+    std::swap(in.messages, out.messages);
+  else
+    out.messages.assign(in.messages.begin(), in.messages.end());
 }
 
-void pass_values(value_port& in, value_port& out) noexcept
+void pass_values(value_port& in, value_port& out, bool last) noexcept
 {
-  auto& values = in.get_data();
+  auto& values = out.get_data();
+  if(last)
+    std::swap(in.get_data(), values);
+  else
+    values = in.get_data();
   if(in.has_effective_type() && out.has_effective_type())
   {
     const auto from = in.effective_type();
@@ -307,7 +331,14 @@ void pass_values(value_port& in, value_port& out) noexcept
       for(auto& v : values)
         process_control_value(v.value, from, to);
   }
-  std::swap(values, out.get_data());
+}
+
+void pass_geometry(geometry_port& in, geometry_port& out, bool last) noexcept
+{
+  if(last)
+    std::swap(in, out);
+  else
+    out = in;
 }
 
 void keep_last_value(value_port& port) noexcept
@@ -370,7 +401,7 @@ bool run_bypassed(graph_node& node, execution_state& e) noexcept
   b.wet = std::min<int32_t>(b.wet, fade);
   in_pos = std::min<int32_t>(in_pos, fade);
 
-  const passed_list passed{node};
+  passed_list passed{node};
   const int32_t wet_target = b.bypassed ? 0 : fade;
   const int32_t dry_target = b.passes && !passed.empty() ? fade : 0;
   // Only sound fades: another node has nothing to run for meanwhile.
@@ -396,8 +427,6 @@ bool run_bypassed(graph_node& node, execution_state& e) noexcept
   b.switched = false;
   b.just_switched = switched;
   const auto range = frames_of(node, e, e.bufferSize);
-  auto* const audio_in = static_cast<audio_inlet*>(passed.of(audio_port::which));
-  auto* const midi_in = static_cast<midi_inlet*>(passed.of(midi_port::which));
 
   if(switched && buffers)
     give_storage(node, *buffers);
@@ -418,43 +447,60 @@ bool run_bypassed(graph_node& node, execution_state& e) noexcept
 
   const bool runs = b.wet > 0 || wet_target > 0 || holds_notes;
 
-  bool midi_passes = false;
-  std::span<const double> saved;
   value_vector<libremidi::ump> local_midi;
   auto& midi = buffers ? buffers->midi : local_midi;
 
   if(runs)
   {
-    if(audio_in && buffers)
+    std::size_t kept = 0;
+    for(passed_ports& p : passed)
     {
-      const auto& channels = audio_in->data.get();
-      const std::size_t frames = e.bufferSize;
-      if(channels.size() * frames <= buffers->audio.size())
+      if(!buffers || p.in->which() != audio_port::which)
+        continue;
+      const auto same = ossia::find_if(
+          passed, [&](const passed_ports& other) { return other.in == p.in; });
+      if(same != &p)
       {
-        double* dst = buffers->audio.data();
-        for(const auto& chan : channels)
-        {
-          std::copy_n(chan.data(), std::min(frames, chan.size()), dst);
-          dst += frames;
-        }
-        saved = {buffers->audio.data(), channels.size() * frames};
+        p.audio = same->audio;
+        continue;
       }
+      const auto& channels = static_cast<audio_inlet*>(p.in)->data.get();
+      const std::size_t frames = e.bufferSize;
+      if(kept + channels.size() * frames > buffers->audio.size())
+        continue;
+      double* const first = buffers->audio.data() + kept;
+      double* dst = first;
+      for(const auto& chan : channels)
+      {
+        std::copy_n(chan.data(), std::min(frames, chan.size()), dst);
+        dst += frames;
+      }
+      p.audio = {first, dst};
+      kept += p.audio.size();
     }
 
     if(b.bypassed)
     {
       // The node only gets what stops the notes it was given.
+      midi.clear();
       for(ossia::inlet* i : node.root_inputs())
       {
         if(i->which() != midi_port::which)
           continue;
         auto& port = *static_cast<midi_inlet*>(i);
         auto& msgs = port.data.messages;
-        if(i == midi_in)
+        const auto first = midi.size();
+        bool passes = false;
+        for(passed_ports& p : passed)
         {
-          midi.assign(msgs.begin(), msgs.end());
-          midi_passes = true;
+          if(p.in != i)
+            continue;
+          p.first_message = first;
+          p.messages = msgs.size();
+          passes = true;
         }
+        if(passes)
+          midi.insert(midi.end(), msgs.begin(), msgs.end());
         if(stops(port))
           msgs.erase(
               std::remove_if(
@@ -495,32 +541,39 @@ bool run_bypassed(graph_node& node, execution_state& e) noexcept
 
   if(b.bypassed)
   {
-    if(midi_passes)
-      std::swap(midi, midi_in->data.messages);
+    if(runs)
+      for(const passed_ports& p : passed)
+        if(p.last && p.in->which() == midi_port::which)
+        {
+          const auto first = midi.begin() + p.first_message;
+          static_cast<midi_inlet*>(p.in)->data.messages.assign(
+              first, first + p.messages);
+        }
 
     for(ossia::outlet* o : node.root_outputs())
       if(o->which() != audio_port::which)
         o->visit(clear_data{});
 
     if(b.passes)
-      for(const auto [in, out] : passed)
+      for(const auto& p : passed)
       {
+        const auto [in, out] = std::pair{p.in, p.out};
         switch(in->which())
         {
           case midi_port::which:
             pass_midi(
                 {node, {&e}}, static_cast<midi_inlet*>(in)->data,
-                static_cast<midi_outlet*>(out)->data);
+                static_cast<midi_outlet*>(out)->data, p.last);
             break;
           case value_port::which:
             pass_values(
                 static_cast<value_inlet*>(in)->data,
-                static_cast<value_outlet*>(out)->data);
+                static_cast<value_outlet*>(out)->data, p.last);
             break;
           case geometry_port::which:
-            std::swap(
+            pass_geometry(
                 static_cast<geometry_inlet*>(in)->data,
-                static_cast<geometry_outlet*>(out)->data);
+                static_cast<geometry_outlet*>(out)->data, p.last);
             break;
           default:
             break;
@@ -531,10 +584,12 @@ bool run_bypassed(graph_node& node, execution_state& e) noexcept
   const bool plain = !runs && in_pos == dry_target;
   if(plain)
   {
-    if(in_pos > 0 && audio_in)
-      for(const auto [in, out] : passed)
-        if(in == audio_in)
-          pass_audio(node, e, audio_in->data, static_cast<audio_outlet*>(out)->data);
+    if(in_pos > 0)
+      for(const auto& p : passed)
+        if(p.in->which() == audio_port::which)
+          pass_audio(
+              node, e, static_cast<audio_inlet*>(p.in)->data,
+              static_cast<audio_outlet*>(p.out)->data, p.last);
   }
   else
   {
@@ -542,10 +597,11 @@ bool run_bypassed(graph_node& node, execution_state& e) noexcept
     {
       if(o->which() != audio_port::which)
         continue;
-      const auto* input
-          = audio_in && passed.to(o) ? &audio_in->data.get() : nullptr;
+      const auto* const p = passed.to(o);
       fade_audio(
-          node, e, static_cast<audio_outlet*>(o)->data, input, saved,
+          node, e, static_cast<audio_outlet*>(o)->data,
+          p ? &static_cast<audio_inlet*>(p->in)->data.get() : nullptr,
+          p ? p->audio : std::span<const double>{},
           {b.wet, wet_target, fade}, {in_pos, dry_target, fade});
     }
   }

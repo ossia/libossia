@@ -721,6 +721,104 @@ TEST_CASE("A route between ports that do not match gives nothing", "[bypass]")
   }
 }
 
+TEST_CASE("Several routes, an input to several outputs", "[bypass][routes]")
+{
+  // The second input alone to an output of its own, or the first to both
+  const bool copied = GENERATE(false, true);
+  const int buffer = GENERATE(64, 1024);
+  CAPTURE(copied, buffer);
+  chain c{buffer};
+  c.src->channels = 1;
+  const auto set = [&](bool b) {
+    auto buffers = std::make_unique<bypass_buffers>(8, buffer, 2);
+    buffers->more = {
+        {1, 1}, {2, 2}, {int16_t(copied ? 0 : 3), 3},
+        // An output has one input
+        {int16_t(copied ? 3 : 0), 3}};
+    c.fx->set_bypass_buffers(buffers);
+    c.fx->set_bypass(b, {0, 0});
+  };
+  const auto ticks = 2048 / buffer;
+  c.tick(ticks);
+  set(true);
+  c.tick(ticks);
+  c.src->notes = {note(true, 60, 3), note(false, 60, 9)};
+  c.src->values = {{ossia::value{2.f}, 5}};
+  c.sink->messages.clear();
+  c.sink->values.clear();
+  c.tick();
+  CHECK(c.sink->messages.size() == 2);
+  REQUIRE(c.sink->values.size() == 1);
+  CHECK(c.sink->values[0] == std::pair{int64_t(5), ossia::value{2.f}});
+  const auto end = c.sink->heard[0].size();
+  for(std::size_t i = 2048 + fade_frames; i < end; i++)
+  {
+    REQUIRE(c.sink->heard[0][i] == source_node::sample(0, i));
+    REQUIRE(c.sink->heard_side[i] == source_node::sample(0, i));
+  }
+  set(false);
+  c.tick(ticks);
+  for(std::size_t i = end + fade_frames; i < c.sink->heard[0].size(); i++)
+    REQUIRE(c.sink->heard_side[i] == -0.5 * source_node::sample(0, i));
+  CHECK(largest_step(c.sink->heard[0]) <= allowed_step(0, 0.5));
+  CHECK(largest_step(c.sink->heard_side) <= allowed_step(0, 0.5));
+}
+
+TEST_CASE("Notes and values go to several outputs", "[bypass][routes]")
+{
+  struct two_outs final : graph_node
+  {
+    two_outs()
+    {
+      m_inlets.push_back(new midi_inlet);
+      m_inlets.push_back(new value_inlet);
+      for(int i = 0; i < 2; i++)
+        m_outlets.push_back(new midi_outlet);
+      for(int i = 0; i < 2; i++)
+        m_outlets.push_back(new value_outlet);
+    }
+    std::string label() const noexcept override { return "two_outs"; }
+  };
+  chain c{64};
+  auto fx = std::make_shared<two_outs>();
+  auto other = std::make_shared<sink_node>();
+  for(node_ptr n : std::initializer_list<node_ptr>{fx, other})
+  {
+    n->prepare(c.e);
+    c.g.add_node(n);
+  }
+  auto sink = std::make_shared<sink_node>();
+  sink->prepare(c.e);
+  c.g.add_node(sink);
+  c.connect(c.src->midi, fx->root_inputs()[0], c.src, fx);
+  c.connect(c.src->value, fx->root_inputs()[1], c.src, fx);
+  c.connect(fx->root_outputs()[0], sink->midi, fx, sink);
+  c.connect(fx->root_outputs()[1], other->midi, fx, other);
+  c.connect(fx->root_outputs()[2], sink->value, fx, sink);
+  c.connect(fx->root_outputs()[3], other->value, fx, other);
+  auto buffers = std::make_unique<bypass_buffers>(0, 64, 3);
+  buffers->more = {{0, 1}, {1, 2}, {1, 3}};
+  fx->set_bypass_buffers(buffers);
+  fx->set_bypass(true, {0, 0});
+  const auto tick = [&] {
+    c.tick_with([&] {
+      for(graph_node* n : std::initializer_list<graph_node*>{
+              c.src.get(), fx.get(), sink.get(), other.get()})
+        c.request(*n, 0, 64);
+    });
+  };
+  for(int i = 0; i < 3; i++)
+  {
+    c.src->notes = {note(true, 60, 3), note(false, 60, 9)};
+    c.src->values = {{ossia::value{2.f}, 5}, {ossia::value{3.f}, 7}};
+    tick();
+    REQUIRE(sink->messages.size() == std::size_t(2 * (i + 1)));
+    CHECK(sink->messages == other->messages);
+    REQUIRE(sink->values.size() == std::size_t(2 * (i + 1)));
+    CHECK(sink->values == other->values);
+  }
+}
+
 TEST_CASE("The node keeps its memory while bypassed", "[bypass]")
 {
   chain c{64};
