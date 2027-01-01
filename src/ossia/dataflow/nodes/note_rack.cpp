@@ -1167,7 +1167,7 @@ public:
     },
         [&](const libremidi::ump& m, bool on) {
       const note_message n{m};
-      if(n.ends() ? !n.held(held) : !on)
+      if(n.ends() ? !n.held(held) : !on && silenced_channel(m) < 0)
         return;
       held.track(m);
       o.push_back(m);
