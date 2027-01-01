@@ -743,7 +743,7 @@ TEST_CASE("Several routes, an input to several outputs", "[bypass][routes]")
   set(true);
   c.tick(ticks);
   c.src->notes = {note(true, 60, 3), note(false, 60, 9)};
-  c.src->values = {{ossia::value{2.f}, 5}};
+  c.src->values = {timed_value{ossia::value{2.f}, 5}};
   c.sink->messages.clear();
   c.sink->values.clear();
   c.tick();
@@ -810,7 +810,8 @@ TEST_CASE("Notes and values go to several outputs", "[bypass][routes]")
   for(int i = 0; i < 3; i++)
   {
     c.src->notes = {note(true, 60, 3), note(false, 60, 9)};
-    c.src->values = {{ossia::value{2.f}, 5}, {ossia::value{3.f}, 7}};
+    c.src->values = {
+        timed_value{ossia::value{2.f}, 5}, timed_value{ossia::value{3.f}, 7}};
     tick();
     REQUIRE(sink->messages.size() == std::size_t(2 * (i + 1)));
     CHECK(sink->messages == other->messages);
