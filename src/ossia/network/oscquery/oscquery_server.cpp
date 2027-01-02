@@ -667,11 +667,21 @@ void oscquery_server_protocol::answer_crossing(
       continue;
     if(m_logger.outbound_logger)
       m_logger.outbound_logger->info("Out: {} {}", address, value);
-    if(client.sender && !param->get_critical())
+    const bool critical = param->get_critical();
+    if(client.streams() && !critical)
+    {
       ossia::oscquery::osc_writer::send_message(*param, value, client.sender->socket());
-    else
+    }
+    // While its stream starts, the value the client's write crossed may still
+    // wait in the queue: the answer goes behind it, as any other value
+    else if(critical || !queue_for_stream(client, *param, value))
+    {
+      json_query_answerer::pending_to_websocket(*this, client);
+      if(!critical)
+        client.ws_since_ping = true;
       m_websocketServer->send_binary_message(
           client.connection, osc_writer::to_message(*param, value));
+    }
     break;
   }
 }
