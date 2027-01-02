@@ -3,7 +3,7 @@
 #include <ossia/detail/thread.hpp>
 #include <ossia/detail/json.hpp>
 #include <ossia/detail/nullable_variant.hpp>
-#include <ossia/network/sockets/websocket_client.hpp>
+#include <ossia/network/sockets/websocket_client_beast.hpp>
 
 #include <spdlog/sinks/stdout_sinks.h>
 #include <spdlog/spdlog.h>
@@ -17,7 +17,7 @@ namespace ossia
 struct websocket_threaded_connection
 {
   websocket_threaded_connection(const std::string& ip)
-      : socket([](auto&&...) {})
+      : socket(ossia::net::ws_client_message_handler{[](auto&&...) {}})
   {
     running = true;
     thread = ossia::thread([this, ip] {
@@ -31,16 +31,12 @@ struct websocket_threaded_connection
           socket.connect_and_run(ip);
           if(running)
           {
-            // Try to reconnect
             log->critical("Logger could not connect to {}.", ip);
-            std::this_thread::sleep_for(std::chrono::seconds(1));
+            for(int i = 0; i < 100 && running; i++)
+              std::this_thread::sleep_for(std::chrono::milliseconds(10));
           }
         }
         log->critical("Logger stopping.");
-      }
-      catch(const websocketpp::exception& e)
-      {
-        log->critical("Logger error: ", e.what());
       }
       catch(const std::exception& e)
       {
@@ -56,14 +52,12 @@ struct websocket_threaded_connection
   ~websocket_threaded_connection()
   {
     running = false;
-    if(!socket.after_connect())
-      std::this_thread::sleep_for(std::chrono::milliseconds(500));
     socket.stop();
     if(thread.joinable())
       thread.join();
   }
 
-  ossia::net::websocket_client socket;
+  ossia::net::websocket_client_beast socket;
   std::atomic_bool running{};
   ossia::thread thread;
 };

@@ -381,6 +381,11 @@ public:
     }
     m_active = false;
     m_aggregate.reset();
+#if !defined(__EMSCRIPTEN__)
+    // ma_device_uninit() waits for the device's thread: no callback after it.
+    // Not with WebAudio, whose callbacks are not on a thread it waits for.
+    stop_received = true;
+#endif
   }
 
   ~miniaudio_engine() override { stop(); }
@@ -403,6 +408,12 @@ private:
 #endif
 
     auto& self = *static_cast<miniaudio_engine*>(pDevice->pUserData);
+#if !defined(__EMSCRIPTEN__)
+    // miniaudio runs nothing of ours on its thread before this callback (and
+    // CoreAudio's thread is not even miniaudio's). Output is pre-silenced.
+    if(ossia::warm_up_thread_allocator()) [[unlikely]]
+      return;
+#endif
     self.tick_start();
 #if !defined(__EMSCRIPTEN__)
     // Not on WASM: steady_clock is unavailable in an AudioWorklet, and a
@@ -417,7 +428,7 @@ private:
         self.m_hal->rate.load(std::memory_order_relaxed), std::memory_order_relaxed);
 
     // Output pre-silenced by miniaudio: nothing plays.
-    if(self.stop_processing || self.m_lost.load(std::memory_order_acquire)
+    if(self.tick_skipped() || self.m_lost.load(std::memory_order_acquire)
        || self.m_hal->dead.load(std::memory_order_acquire))
     {
       self.tick_clear();

@@ -3,11 +3,14 @@
 #include <ossia/detail/json_fwd.hpp>
 #include <ossia/detail/thread.hpp>
 #include <ossia/detail/lockfree_queue.hpp>
+#include <ossia/detail/mutex.hpp>
 #include <ossia/network/base/listening.hpp>
 #include <ossia/network/base/protocol.hpp>
 #include <ossia/network/oscquery/host_info.hpp>
 
 #include <atomic>
+#include <memory>
+#include <vector>
 
 namespace osc
 {
@@ -27,7 +30,7 @@ namespace ossia
 namespace net
 {
 struct parameter_data;
-class websocket_client;
+class websocket_client_interface;
 }
 namespace oscquery
 {
@@ -143,6 +146,8 @@ private:
 
   void ws_send_message(const std::string& str);
   void ws_send_binary_message(const std::string& str);
+  template <typename Addr>
+  void ws_send_osc_message(const Addr& addr, const value& val);
   void ws_send_message(const rapidjson::StringBuffer& str);
   bool query_connected();
   void query_stop();
@@ -153,9 +158,18 @@ private:
 
   void on_ws_disconnected() { m_hasWS = false; }
 
-  std::unique_ptr<osc::sender<oscquery::osc_outbound_visitor>> m_oscSender;
+  struct osc_sender_entry
+  {
+    std::string ip;
+    uint16_t port{};
+    std::unique_ptr<osc::sender<oscquery::osc_outbound_visitor>> sender;
+  };
+  //! Written by the WebSocket thread only; the senders live until the protocol
+  //! is destroyed, so a push that loaded one keeps a valid object
+  std::vector<osc_sender_entry> m_oscSenders;
+  std::atomic<osc::sender<oscquery::osc_outbound_visitor>*> m_oscSender{};
   std::unique_ptr<osc::receiver> m_oscServer;
-  std::unique_ptr<ossia::net::websocket_client> m_websocketClient;
+  std::unique_ptr<ossia::net::websocket_client_interface> m_websocketClient;
   std::atomic_bool m_hasWS{};
 
   // Listening status of the local software
@@ -198,8 +212,8 @@ private:
   int m_osc_port{};
 
   std::unique_ptr<http_client_context> m_http;
-  host_info m_host_info;
-  mutable std::mutex m_host_info_mutex;
+  mutable ossia::mutex_t m_host_info_mutex;
+  host_info m_host_info TS_GUARDED_BY(m_host_info_mutex);
 
   ossia::net::message_origin_identifier m_id;
 

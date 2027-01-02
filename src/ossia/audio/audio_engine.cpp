@@ -10,6 +10,8 @@
 #include <ossia/audio/sdl_protocol.hpp>
 #include <ossia/detail/logger.hpp>
 
+#include <chrono>
+#include <cmath>
 #include <thread>
 
 namespace ossia
@@ -90,6 +92,76 @@ bool audio_engine::sync()
   return true;
 }
 
+void audio_engine::run_between_ticks(const std::function<void()>& f)
+{
+  m_betweenDone.store(false, std::memory_order_relaxed);
+  m_between.store(&f, std::memory_order_release);
+
+  int buffer_ms = 8;
+  if(effective_sample_rate > 0)
+    buffer_ms = std::max(
+        1, int(std::ceil(effective_buffer_size * 1000. / effective_sample_rate)));
+
+  // A few buffers' worth: a callback that does not come by then is not coming.
+  // On WASM the browser's main thread must not wait for one at all.
+  const auto begin = std::chrono::steady_clock::now();
+#if defined(__EMSCRIPTEN__)
+  const auto deadline = begin;
+#else
+  const auto deadline = begin + std::chrono::milliseconds(8 * buffer_ms + 50);
+#endif
+  bool warned = false;
+  while(!m_betweenDone.load(std::memory_order_acquire))
+  {
+    if(!running() || failed() || std::chrono::steady_clock::now() >= deadline)
+    {
+      // Refused while a tick runs, however long it takes: it is waited for.
+      auto expected = access::none;
+      if(m_access.compare_exchange_strong(
+             expected, access::change, std::memory_order_acq_rel,
+             std::memory_order_relaxed))
+      {
+        // Null when a callback ran it just before.
+        if(m_between.exchange(nullptr, std::memory_order_acq_rel))
+          f();
+        m_access.store(access::none, std::memory_order_release);
+        return;
+      }
+      if(!warned && std::chrono::steady_clock::now() > deadline + std::chrono::seconds(2))
+      {
+        ossia::logger().error("Audio engine: a tick does not end");
+        warned = true;
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+  }
+}
+
+void audio_engine::tick_start()
+{
+  auto expected = m_access.load(std::memory_order_relaxed);
+  m_skipped = expected == access::change
+              || !m_access.compare_exchange_strong(
+                  expected, access::tick, std::memory_order_acq_rel,
+                  std::memory_order_relaxed);
+  if(!m_skipped)
+    load_audio_tick();
+}
+
+void audio_engine::tick_clear()
+{
+  // Not when the only reason is a change that runs meanwhile.
+  if(stop_processing || !m_skipped)
+    stop_received = true;
+  tick_end();
+}
+
+void audio_engine::tick_end()
+{
+  if(!m_skipped)
+    m_access.store(access::none, std::memory_order_release);
+}
+
 void audio_engine::gc()
 {
   // try to make deallocations happen in the main thread as far as possible
@@ -112,6 +184,12 @@ bool audio_engine::set_tick(audio_engine::fun_type&& t)
 
 void audio_engine::load_audio_tick()
 {
+  if(auto f = m_between.exchange(nullptr, std::memory_order_acq_rel))
+  {
+    (*f)();
+    m_betweenDone.store(true, std::memory_order_release);
+  }
+
   // The request is read before the queue: set_tick() enqueues before it bumps
   // the request, so every tick up to this request is in the queue now. Read
   // after, a request made while the queue was being drained would be answered

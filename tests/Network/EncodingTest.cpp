@@ -1,10 +1,12 @@
 
+#include <ossia/detail/base64.hpp>
 #include <ossia/network/sockets/encoding.hpp>
 
 #include "include_catch.hpp"
 
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Helper: encode via buffer API and return as string
@@ -398,4 +400,24 @@ TEST_CASE("encoding_single_byte", "encoding_single_byte")
     REQUIRE(roundtrip(e, std::string(1, '\x00')) == std::string(1, '\x00'));
     REQUIRE(roundtrip(e, std::string(1, '\xFF')) == std::string(1, '\xFF'));
   }
+}
+
+TEST_CASE("ossia::base64 strings: RFC 4648 vectors and the end of the data", "[encoding]")
+{
+  const std::pair<std::string, std::string> vectors[]
+      = {{"", ""},         {"f", "Zg=="},         {"fo", "Zm8="},
+         {"foo", "Zm9v"},  {"foob", "Zm9vYg=="},  {"fooba", "Zm9vYmE="},
+         {"foobar", "Zm9vYmFy"}};
+  for(const auto& [plain, coded] : vectors)
+  {
+    CHECK(ossia::base64_encode(plain) == coded);
+    CHECK(ossia::base64_decode(coded) == plain);
+  }
+  CHECK(ossia::base64_decode("Zm9v=Zm9v") == "foo");
+  CHECK(ossia::base64_decode("Zm9v\nZm9v") == "foo");
+
+  std::string bytes;
+  for(int i = 0; i < 1000; i++)
+    bytes += char(i * 37);
+  CHECK(ossia::base64_decode(ossia::base64_encode(bytes)) == bytes);
 }

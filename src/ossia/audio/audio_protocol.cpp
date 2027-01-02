@@ -3,6 +3,9 @@
 #include <ossia/network/base/device.hpp>
 #include <ossia/network/base/node_functions.hpp>
 
+#include <algorithm>
+#include <utility>
+
 namespace ossia
 {
 audio_protocol::audio_protocol()
@@ -14,6 +17,9 @@ audio_protocol::~audio_protocol() = default;
 
 void audio_protocol::clear_buffers() noexcept
 {
+  m_tick = {};
+  m_tick_pos = 0;
+
   auto clear = [](ossia::audio_parameter* p) {
     if(p)
       for(auto& chan : p->audio)
@@ -25,10 +31,6 @@ void audio_protocol::clear_buffers() noexcept
   for(auto p : audio_ins)
     clear(p);
   for(auto p : audio_outs)
-    clear(p);
-  for(auto p : in_mappings)
-    clear(p);
-  for(auto p : out_mappings)
     clear(p);
 }
 
@@ -53,16 +55,23 @@ void audio_protocol::setup_tree(int inputs, int outputs)
       = ossia::net::find_parameter_or_create_node<ossia::audio_parameter>(root, "/in/main");
   main_audio_out
       = ossia::net::find_parameter_or_create_node<ossia::audio_parameter>(root, "/out/main");
+  main_audio_in->stage = audio_parameter::gain_stage::pull;
+  main_audio_out->stage = audio_parameter::gain_stage::external;
   for(int i = 0; i < inputs; i++)
   {
     audio_ins.push_back(ossia::net::find_parameter_or_create_node<ossia::audio_parameter>(
         root, "/in/" + std::to_string(i + 1)));
+    audio_ins.back()->stage = audio_parameter::gain_stage::pull;
+    audio_ins.back()->upstream = main_audio_in;
   }
   for(int i = 0; i < outputs; i++)
   {
     audio_outs.push_back(ossia::net::find_parameter_or_create_node<ossia::audio_parameter>(
         root, "/out/" + std::to_string(i + 1)));
+    audio_outs.back()->stage = audio_parameter::gain_stage::external;
   }
+  reset_main_gain_ramp();
+  main_audio_in->hardware_inputs = &audio_ins;
 
   main_audio_in->audio.resize(inputs);
   for(int i = 0; i < inputs; i++)
@@ -77,8 +86,105 @@ void audio_protocol::setup_tree(int inputs, int outputs)
   }
 }
 
+namespace
+{
+void scale(float* out, std::size_t frames, float start, float target) noexcept
+{
+  if(start == target)
+  {
+    if(target == 1.f)
+      return;
+    for(std::size_t i = 0; i < frames; i++)
+      out[i] *= target;
+  }
+  else
+  {
+    const float step = (target - start) / float(frames);
+    for(std::size_t i = 0; i < frames; i++)
+      out[i] *= start + step * float(i + 1);
+  }
+}
+}
+
+void audio_protocol::apply_main_gain(const audio_tick_state& state) noexcept
+{
+  const std::size_t from = std::exchange(m_tick_pos, 0);
+  m_tick = {};
+  if(from < state.frames)
+    scale_outputs(state, from, state.frames - from);
+}
+
+template <typename F>
+void audio_protocol::each_output_gain(F f) noexcept
+{
+  const float main = main_audio_out ? main_audio_out->gain() : 1.f;
+  if(main_audio_out)
+    f(*main_audio_out, main);
+  for(auto out : audio_outs)
+    f(*out, main * out->gain());
+}
+
+template <typename F>
+void audio_protocol::each_read_gain(F f) noexcept
+{
+  const float main = main_audio_in ? main_audio_in->gain() : 1.f;
+  if(main_audio_in)
+    f(*main_audio_in, main);
+  for(auto in : audio_ins)
+    f(*in, main * in->gain());
+  for(auto virt : buses())
+    f(*virt, virt->gain());
+}
+
+void audio_protocol::end_part(
+    const audio_tick_state& state, std::size_t count) noexcept
+{
+  // As for the outputs, with what the graph did to the gains during this part.
+  each_read_gain(
+      [&](audio_parameter& p, float gain) { p.m_sent.set(gain, count); });
+  for(auto virt : buses())
+    virt->send_part(state, count);
+  each_read_gain([&](audio_parameter& p, float) {
+    p.m_sent.advance(count);
+    p.m_read.advance(count);
+  });
+}
+
+void audio_protocol::scale_outputs(
+    const audio_tick_state& state, std::size_t from, std::size_t count) noexcept
+{
+  if(count == 0)
+    return;
+  const bool reset = m_main_gain_reset.exchange(false, std::memory_order_relaxed);
+  // Read here rather than at the start of the tick: what the graph did to the
+  // gain during this part applies to it.
+  each_output_gain([&](audio_parameter& p, float gain) {
+    p.m_sent.jump |= reset;
+    p.m_sent.set(gain, count);
+  });
+
+  for(int c = 0; c < state.n_out; c++)
+  {
+    const auto* out = ossia::valid_index(c, audio_outs) ? audio_outs[c] : main_audio_out;
+    if(out)
+      scale(state.outputs[c] + from, count, out->m_sent.from, out->m_sent.after(count));
+  }
+
+  each_output_gain([&](audio_parameter& p, float) { p.m_sent.advance(count); });
+}
+
 void audio_protocol::advance_tick(std::size_t count)
 {
+  // This part of the buffer is complete: it gets the gains it ended with, that
+  // the next parts can change.
+  if(m_tick_pos < m_tick.frames)
+  {
+    count = std::min(count, std::size_t(m_tick.frames - m_tick_pos));
+    end_part(m_tick, count);
+    scale_outputs(m_tick, m_tick_pos, count);
+    m_tick_pos += count;
+  }
+
   if(main_audio_in)
   {
     for(auto& chan : main_audio_in->audio)
@@ -111,17 +217,6 @@ void audio_protocol::advance_tick(std::size_t count)
     }
   }
 
-  for(auto in : in_mappings)
-  {
-    for(auto& chan : in->audio)
-    {
-      if(!chan.empty())
-      {
-        chan = chan.subspan(count);
-      }
-    }
-  }
-
   for(auto out : audio_outs)
   {
     for(auto& chan : out->audio)
@@ -133,15 +228,16 @@ void audio_protocol::advance_tick(std::size_t count)
     }
   }
 
-  for(auto out : out_mappings)
+  for(auto virt : buses())
   {
-    for(auto& chan : out->audio)
+    for(auto& chan : virt->audio)
     {
       if(!chan.empty())
       {
         chan = chan.subspan(count);
       }
     }
+    virt->m_offset += count;
   }
 }
 
@@ -183,42 +279,46 @@ bool audio_protocol::update(ossia::net::node_base& node_base)
 void audio_protocol::set_device(ossia::net::device_base& dev)
 {
   m_dev = &dev;
+  dev.on_node_renamed.connect<&audio_protocol::on_node_renamed>(*this);
 }
 
-void audio_protocol::register_parameter(mapped_audio_parameter& p)
+void audio_protocol::on_node_renamed(
+    const ossia::net::node_base&, const std::string&) noexcept
 {
-  if(p.is_output)
-    out_mappings.push_back(&p);
-  else
-    in_mappings.push_back(&p);
-}
-
-void audio_protocol::unregister_parameter(mapped_audio_parameter& p)
-{
-  if(p.is_output)
-  {
-    auto it = ossia::find(out_mappings, &p);
-    if(it != out_mappings.end())
-      out_mappings.erase(it);
-  }
-  else
-  {
-    auto it = ossia::find(in_mappings, &p);
-    if(it != in_mappings.end())
-      in_mappings.erase(it);
-  }
+  // An address with a pattern may now match a bus that it did not, or no longer.
+  m_buses_revision++;
 }
 
 void audio_protocol::register_parameter(virtual_audio_parameter& p)
 {
   virtaudio.push_back(&p);
+  if(!m_deferred)
+    m_buses_revision++;
 }
 
 void audio_protocol::unregister_parameter(virtual_audio_parameter& p)
 {
-  auto it = ossia::find(virtaudio, &p);
-  if(it != virtaudio.end())
-    virtaudio.erase(it);
+  ossia::remove_one(virtaudio, &p);
+  if(!m_deferred)
+    m_buses_revision++;
+}
+
+void audio_protocol::defer_port_changes(bool b)
+{
+  m_deferred = b;
+  m_live = b ? current_ports() : ports{};
+}
+
+audio_protocol::ports audio_protocol::current_ports() const
+{
+  return {virtaudio};
+}
+
+void audio_protocol::swap_ports(ports& p) noexcept
+{
+  std::swap(m_live, p);
+  if(m_live.virtaudio != p.virtaudio)
+    m_buses_revision++;
 }
 
 void audio_protocol::setup_buffers(ossia::audio_tick_state state)
@@ -230,11 +330,37 @@ void audio_protocol::setup_buffers(ossia::audio_tick_state state)
 
   // using idx_t = std::span<float>::index_type;
   const std::span<float>::size_type fc = state.frames;
+  m_tick = state;
+  m_tick_pos = 0;
+  if(fc > max_frames())
+    m_max_frames.store(fc, std::memory_order_relaxed);
+  each_output_gain([&](audio_parameter& p, float gain) { p.m_sent.begin(gain, fc); });
+  const bool reset
+      = fc > 0 && m_read_gain_reset.exchange(false, std::memory_order_relaxed);
+  each_read_gain([&](audio_parameter& p, float gain) {
+    p.m_read.jump |= reset;
+    p.m_sent.jump |= reset;
+    p.m_read.begin(gain, fc);
+    p.m_sent.begin(gain, fc);
+    p.m_read_frames = fc;
+    p.m_in_buffer |= fc > 0;
+  });
 
-  // Prepare virtual audio inputs
-  for(auto virt : virtaudio)
+  // Prepare the buses
+  for(auto virt : buses())
   {
-    virt->set_buffer_size(state.frames);
+    if(reset)
+      virt->clear_feedback();
+    virt->begin_tick(fc);
+    const auto& map = virt->input_mapping;
+    for(std::size_t i = 0; i < virt->m_inputs.size(); i++)
+    {
+      const int c = ossia::valid_index(i, map) ? map[i] : -1;
+      if(c < 0 || c >= state.n_in)
+        virt->m_inputs[i] = {};
+      else
+        virt->m_inputs[i] = {state.inputs[c], c < n_in ? audio_ins[c] : main_audio_in};
+    }
   }
 
   // Prepare audio inputs
@@ -242,19 +368,6 @@ void audio_protocol::setup_buffers(ossia::audio_tick_state state)
   {
     main_audio_in->audio[i] = {state.inputs[i], fc};
     audio_ins[i]->audio[0] = {state.inputs[i], fc};
-  }
-
-  for(auto mapped : in_mappings)
-  {
-    mapped->audio.resize(mapped->mapping.size());
-    for(std::size_t i = 0; i < mapped->mapping.size(); i++)
-    {
-      auto map_channel = mapped->mapping[i];
-      if(map_channel < state.n_in)
-        mapped->audio[i] = {state.inputs[map_channel], fc};
-      else
-        mapped->audio[i] = {};
-    }
   }
 
   // Prepare audio outputs
@@ -271,18 +384,27 @@ void audio_protocol::setup_buffers(ossia::audio_tick_state state)
     main_audio_out->audio[i] = {state.outputs[i], fc};
     audio_outs[i]->audio[0] = {state.outputs[i], fc};
   }
+}
 
-  for(auto mapped : out_mappings)
-  {
-    mapped->audio.resize(mapped->mapping.size());
-    for(std::size_t i = 0; i < mapped->mapping.size(); i++)
-    {
-      auto map_channel = mapped->mapping[i];
-      if(map_channel < state.n_out)
-        mapped->audio[i] = {state.outputs[map_channel], fc};
-      else
-        mapped->audio[i] = {};
-    }
-  }
+void audio_protocol::finish_tick(const audio_tick_state& state) noexcept
+{
+  const std::size_t frames = std::min(m_tick.frames, state.frames);
+  if(m_tick_pos < frames)
+    end_part(state, frames - m_tick_pos);
+  for(auto virt : buses())
+    virt->end_tick();
+}
+
+void audio_protocol::update_gains(std::size_t frames) noexcept
+{
+  each_read_gain([&](audio_parameter& p, float gain) {
+    p.m_read_frames = frames;
+    p.m_read.set(gain, frames);
+  });
+}
+
+void audio_protocol::pre_tick(std::size_t frames)
+{
+  update_gains(frames);
 }
 }

@@ -1,5 +1,7 @@
 #pragma once
 #include <ossia/dataflow/graph_node.hpp>
+
+#include <atomic>
 #include <ossia/dataflow/nodes/sound.hpp>
 #include <ossia/dataflow/nodes/sound_utils.hpp>
 
@@ -12,11 +14,11 @@ struct sound_sampler
 
   void set_upmix(std::size_t v) { upmix = v; }
 
-  [[nodiscard]] std::size_t channels() const { return m_data.size(); }
+  [[nodiscard]] std::size_t channels() const { return m_sound ? m_sound->data.size() : 0; }
 
   [[nodiscard]] std::size_t duration() const
   {
-    return m_data.empty() ? 0 : m_data[0].size();
+    return channels() ? m_sound->data.front().size() : 0;
   }
 
   void transport(time_value date)
@@ -33,30 +35,71 @@ struct sound_sampler
         date, tinfo.current_tempo, m_dataSampleRate));
   }
 
+  // Prepare channel views before publication. The decoder owns the suffix;
+  // it never resizes the storage or writes a published frame again.
+  struct material
+  {
+    audio_handle owner;
+    std::shared_ptr<const std::atomic<std::size_t>> published;
+    audio_span<float> data;
+    std::size_t rate{};
+
+    void refresh() noexcept
+    {
+      if(!published || data.empty())
+        return;
+      const auto frames = published->load(std::memory_order_acquire);
+      if(frames != data.front().size())
+        for(std::size_t i = 0; i < data.size(); ++i)
+        {
+          const auto& channel = owner->data[i];
+          data[i] = {channel.data(), std::min(frames, channel.size())};
+        }
+    }
+  };
+
+  static std::unique_ptr<material> prepare_sound(
+      const audio_handle& handle, int rate,
+      std::shared_ptr<const std::atomic<std::size_t>> published = {})
+  {
+    if(!handle)
+      return {};
+    auto sound = std::make_unique<material>();
+    sound->owner = handle;
+    sound->rate = rate;
+    sound->published = std::move(published);
+    sound->data.reserve(handle->data.size());
+    for(const auto& channel : handle->data)
+      sound->data.emplace_back(channel.data(), sound->published ? 0 : channel.size());
+    sound->refresh();
+    return sound;
+  }
+
+  void swap_sound(std::unique_ptr<material>& prepared) noexcept
+  {
+    m_sound.swap(prepared);
+    m_dataSampleRate = m_sound ? m_sound->rate : 0;
+  }
+
   // Used for testing only
   void set_sound(audio_array data)
   {
-    m_handle = std::make_shared<audio_data>();
-    m_handle->data = std::move(data);
-    m_data.clear();
-    {
-      m_dataSampleRate = 44100;
-      m_data.assign(m_handle->data.begin(), m_handle->data.end());
-      info->m_resampler.reset(
-          0, audio_stretch_mode::None, m_handle->data.size(), m_dataSampleRate,
-          m_dataSampleRate);
-    }
+    auto handle = std::make_shared<audio_data>();
+    handle->data = std::move(data);
+    set_sound(handle, handle->data.size(), 44100);
+    info->m_resampler.reset(0, audio_stretch_mode::None, channels(), 44100, 44100);
   }
 
-  void set_sound(const audio_handle& hdl, int channels, int sampleRate)
+  void set_sound(const audio_handle& hdl, int, int sampleRate)
   {
-    m_handle = hdl;
-    m_data.clear();
-    if(hdl)
-    {
-      m_dataSampleRate = sampleRate;
-      m_data.assign(m_handle->data.begin(), m_handle->data.end());
-    }
+    auto prepared = prepare_sound(hdl, sampleRate);
+    swap_sound(prepared);
+  }
+
+  void refresh() noexcept
+  {
+    if(m_sound)
+      m_sound->refresh();
   }
 
   template <typename T>
@@ -64,8 +107,10 @@ struct sound_sampler
       const int64_t start, const int64_t samples_to_write,
       T** const audio_array) const noexcept
   {
+    if(!m_sound)
+      return;
     read_audio_from_buffer(
-        m_data, start, samples_to_write, info->m_start_offset_samples,
+        m_sound->data, start, samples_to_write, info->m_start_offset_samples,
         info->m_loop_duration_samples, info->m_loops, audio_array);
   }
 
@@ -74,18 +119,21 @@ struct sound_sampler
       const int64_t start, const int64_t samples_to_write,
       T** const audio_array) const noexcept
   {
+    if(!m_sound)
+      return;
     read_audio_from_buffer_backward(
-        m_data, start, samples_to_write, info->m_start_offset_samples,
+        m_sound->data, start, samples_to_write, info->m_start_offset_samples,
         info->m_loop_duration_samples, info->m_loops, audio_array);
   }
 
   void run(const ossia::token_request& t, ossia::exec_state_facade e) noexcept
   {
-    if(m_data.empty())
+    if(!channels())
       return;
 
-    const std::size_t chan = m_data.size();
-    const std::size_t len = m_data[0].size();
+    refresh();
+    const std::size_t chan = channels();
+    const std::size_t len = duration();
     ossia::audio_port& ap = *audio_out;
     ap.set_channels(std::max(this->upmix, chan));
 
@@ -173,13 +221,12 @@ struct sound_sampler
   sound_processing_info* info{};
   ossia::audio_port* audio_out{};
 
-  audio_span<float> m_data{};
+  std::unique_ptr<material> m_sound;
 
   std::size_t start{};
   std::size_t upmix{};
 
   std::size_t m_dataSampleRate{};
-  audio_handle m_handle{};
   double m_last_stretch{1.0};
 };
 }

@@ -10,6 +10,11 @@
 #include <ossia/network/sockets/var_size_prefix_framing.hpp>
 #include <ossia/network/sockets/writers.hpp>
 
+#include <boost/asio/post.hpp>
+
+#include <cstdint>
+#include <functional>
+
 namespace ossia::net
 {
 
@@ -62,11 +67,21 @@ public:
     });
   }
 
+  //! Accepts connections and hands f what they receive. Under the guard of the
+  //! server: stop_receiving() and the destruction of the server wait for a
+  //! connection being accepted on another thread, and none is accepted after.
   template <typename F>
   void listen(F f)
   {
     this->m_acceptor.async_accept(
-        [this, f = std::move(f)](std::error_code ec, socket socket) {
+        [this, receiving = m_receiving.watch(),
+         f = std::move(f)](boost::system::error_code ec, socket socket) {
+      auto lock = receive_guard::hold(receiving);
+      if(!lock)
+        return;
+      if(ec == boost::asio::error::operation_aborted)
+        return;
+
       if(!ec)
       {
         m_sockets.push_back(std::make_unique<listener>(std::move(socket), f));
@@ -74,6 +89,26 @@ public:
 
       listen(std::move(f));
     });
+  }
+
+  //! No connection is accepted and nothing received is handed on from now on;
+  //! waits for what is being handed on on another thread. Not to be called
+  //! with a lock that what it is handed to takes.
+  void stop_receiving()
+  {
+    m_receiving.with_lock([this] {
+      m_receiving.stop();
+      for(auto& sock : m_sockets)
+        sock->m_decoder.m_receiving.stop();
+    });
+  }
+
+  //! Runs f while nothing received is handed on, e.g. to change what it is
+  //! handed to. Not to be called with a lock that this takes.
+  template <typename F>
+  void with_receive_lock(F&& f)
+  {
+    m_receiving.with_lock([&] { with_listeners_locked(0, f); });
   }
 
   void write(const char* data, std::size_t sz)
@@ -84,6 +119,18 @@ public:
   std::vector<std::unique_ptr<listener>> m_sockets;
   multi_socket_writer<std::unique_ptr<listener>> m_writer;
   encoder m_encoder;
+  receive_guard m_receiving;
+
+private:
+  template <typename F>
+  void with_listeners_locked(std::size_t i, F& f)
+  {
+    if(i == m_sockets.size())
+      f();
+    else
+      m_sockets[i]->m_decoder.m_receiving.with_lock(
+          [&] { with_listeners_locked(i + 1, f); });
+  }
 };
 
 template <typename Base, typename Framing>
@@ -99,12 +146,38 @@ struct framed_client : Base
       , m_encoder{this->m_socket}
       , m_decoder{this->m_socket}
   {
+    this->on_open.template connect<&framed_client::start_reading>(*this);
   }
 
+  //! Any thread. The reads start on the executor of the socket, now if it is
+  //! connected and again on each connection it opens.
   template <typename F>
   void receive(F f)
   {
-    m_decoder.receive(stream_processor<framed_client, F>{*this, std::move(f)});
+    boost::asio::post(
+        this->m_socket.get_executor(),
+        [this, receiving = m_decoder.m_receiving.watch(), f = std::move(f)]() mutable {
+      auto lock = receive_guard::hold(receiving);
+      if(!lock)
+        return;
+      m_start_reading = [this, f = std::move(f)] {
+        m_decoder.receive(stream_processor<framed_client, F>{*this, f});
+      };
+      start_reading();
+    });
+  }
+
+  //! Nothing received is handed on from now on; waits for what is being handed
+  //! on on another thread. Not to be called with a lock that what it is handed
+  //! to takes.
+  void stop_receiving() { m_decoder.m_receiving.stop(); }
+
+  //! Runs f while nothing received is handed on, e.g. to change what it is
+  //! handed to. Not to be called with a lock that this takes.
+  template <typename F>
+  void with_receive_lock(F&& f)
+  {
+    m_decoder.m_receiving.with_lock(std::forward<F>(f));
   }
 
   void write(const char* data, std::size_t sz)
@@ -114,6 +187,19 @@ struct framed_client : Base
 
   encoder m_encoder;
   decoder m_decoder;
+
+private:
+  //! On the executor of the socket; once for each connection
+  void start_reading()
+  {
+    if(!m_start_reading || !this->m_connected || m_reading == this->m_connection)
+      return;
+    m_reading = this->m_connection;
+    m_start_reading();
+  }
+
+  std::function<void()> m_start_reading;
+  std::uint64_t m_reading{};
 };
 
 template <typename Base, typename Framing>
@@ -142,6 +228,19 @@ struct framed_socket : Base
   void receive(F f)
   {
     m_decoder.receive(stream_processor<framed_socket, F>{*this, std::move(f)});
+  }
+
+  //! Nothing received is handed on from now on; waits for what is being handed
+  //! on on another thread. Not to be called with a lock that what it is handed
+  //! to takes.
+  void stop_receiving() { m_decoder.m_receiving.stop(); }
+
+  //! Runs f while nothing received is handed on, e.g. to change what it is
+  //! handed to. Not to be called with a lock that this takes.
+  template <typename F>
+  void with_receive_lock(F&& f)
+  {
+    m_decoder.m_receiving.with_lock(std::forward<F>(f));
   }
 
   void write(const char* data, std::size_t sz)

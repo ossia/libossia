@@ -199,6 +199,27 @@ void execution_state::receive_new_values()
   }
 }
 
+void execution_state::apply_states()
+{
+  receive_new_values();
+#if defined(OSSIA_PROTOCOL_AUDIO)
+  for(auto& dev : m_devices_exec)
+    if(auto audio = dynamic_cast<ossia::audio_protocol*>(&dev->get_protocol()))
+      audio->update_gains(bufferSize);
+#endif
+}
+
+uint64_t execution_state::audio_buses_revision() const noexcept
+{
+  uint64_t rev = 0;
+#if defined(OSSIA_PROTOCOL_AUDIO)
+  for(auto& dev : m_devices_exec)
+    if(auto audio = dynamic_cast<ossia::audio_protocol*>(&dev->get_protocol()))
+      rev += audio->buses_revision();
+#endif
+  return rev;
+}
+
 void execution_state::get_new_values()
 {
   for(auto it = m_receivedValues.begin(), end = m_receivedValues.end(); it != end; ++it)
@@ -529,6 +550,7 @@ void execution_state::init_midi_timings()
 
 void execution_state::begin_tick()
 {
+  tick_index++;
   // Before anything reads the MIDI streams: those of the devices removed
   // since may be destroyed already.
   apply_device_changes();
@@ -598,6 +620,14 @@ struct midi_input_scope
 
 void execution_state::find_and_copy(net::parameter_base& addr, inlet& in)
 {
+#if defined(OSSIA_PROTOCOL_AUDIO)
+  if(in.which() == audio_port::which)
+  {
+    if(!m_policy->find_and_copy(addr, in))
+      copy_from_global(addr, in);
+    return;
+  }
+#endif
   const midi_input_scope scope{in};
   if(!m_policy->find_and_copy(addr, in))
   {
@@ -612,6 +642,17 @@ void execution_state::copy_from_global(net::parameter_base& addr, inlet& in)
 {
   if(in.scope & port::scope_t::global)
   {
+#if defined(OSSIA_PROTOCOL_AUDIO)
+    if(in.which() == audio_port::which)
+    {
+      auto& audio = static_cast<ossia::audio_inlet&>(in);
+      // A pattern can also match what is not audio.
+      if(auto param = dynamic_cast<ossia::audio_parameter*>(&addr))
+        param->read_tick(
+            audio.data.get(), nullptr, ossia::contains(audio.feedback_buses, param));
+      return;
+    }
+#endif
     const midi_input_scope scope{in};
     in.visit(global_pull_visitor{*this, addr});
     if(scope.midi)
@@ -647,6 +688,11 @@ void execution_state::insert(
 void execution_state::insert(ossia::audio_parameter& dest, const ossia::audio_port& v)
 {
   m_policy->insert(dest, std::move(v));
+}
+void execution_state::insert_feedback(
+    ossia::audio_parameter& dest, const ossia::audio_port& v)
+{
+  m_policy->insert_feedback(dest, v);
 }
 void execution_state::insert(
     ossia::net::midi::midi_parameter& dest, const ossia::midi_port& v)

@@ -45,13 +45,6 @@ public:
   {
     from_client.open();
     to_client.connect();
-
-    from_client.receive([this](const char* data, std::size_t sz) {
-      if(!m_device)
-        return;
-      auto on_message = [this](auto&& msg) { this->on_received_message(msg); };
-      osc_packet_processor<decltype(on_message)>{on_message}(data, sz);
-    });
   }
 
   osc_generic_bidir_protocol(
@@ -65,13 +58,6 @@ public:
   {
     from_client.open();
     to_client.connect();
-
-    from_client.receive([this](const char* data, std::size_t sz) {
-      if(!m_device)
-        return;
-      auto on_message = [this](auto&& msg) { this->on_received_message(msg); };
-      osc_packet_processor<decltype(on_message)>{on_message}(data, sz);
-    });
   }
 
   osc_generic_bidir_protocol(
@@ -92,13 +78,6 @@ public:
       , from_client{recv_conf, m_ctx->context}
   {
     from_client.open();
-
-    from_client.receive([this](const char* data, std::size_t sz) {
-      if(!m_device)
-        return;
-      auto on_message = [this](auto&& msg) { this->on_received_message(msg); };
-      osc_packet_processor<decltype(on_message)>{on_message}(data, sz);
-    });
   }
 
   osc_generic_bidir_protocol(
@@ -119,13 +98,6 @@ public:
       , from_client{recv_conf, m_ctx->context}
   {
     from_client.open();
-
-    from_client.receive([this](const char* data, std::size_t sz) {
-      if(!m_device)
-        return;
-      auto on_message = [this](auto&& msg) { this->on_received_message(msg); };
-      osc_packet_processor<decltype(on_message)>{on_message}(data, sz);
-    });
   }
 
   osc_generic_bidir_protocol(const osc_generic_bidir_protocol&) = delete;
@@ -134,6 +106,18 @@ public:
   osc_generic_bidir_protocol& operator=(osc_generic_bidir_protocol&&) = delete;
 
   ~osc_generic_bidir_protocol() override = default;
+
+  //! No datagram is applied from now on; waits for one being applied on the
+  //! thread of the context. ~generic_device calls it before it clears its
+  //! tree, which may happen on another thread. Not to be called with a lock
+  //! that applying a message takes.
+  void stop() override
+  {
+    if constexpr(!std::is_same_v<RecvSocket, ossia::net::null_socket>)
+    {
+      from_client.stop_receiving();
+    }
+  }
 
   bool update(ossia::net::node_base& node_base) override { return false; }
 
@@ -268,7 +252,32 @@ public:
     }
   }
 
-  void set_device(ossia::net::device_base& dev) override { m_device = &dev; }
+  //! Reception starts here rather than in the constructor: the receive
+  //! handler runs on the thread of the context, and reads the device, which
+  //! may still be being constructed on another thread until it calls this.
+  void set_device(ossia::net::device_base& dev) override
+  {
+    if constexpr(!std::is_same_v<RecvSocket, ossia::net::null_socket>)
+    {
+      if(m_receive_started)
+      {
+        // Another device: not while a datagram is applied to the previous one
+        from_client.with_receive_lock([&] { m_device = &dev; });
+        return;
+      }
+
+      m_device = &dev;
+      from_client.receive([this](const char* data, std::size_t sz) {
+        auto on_message = [this](auto&& msg) { this->on_received_message(msg); };
+        osc_packet_processor<decltype(on_message)>{on_message}(data, sz);
+      });
+      m_receive_started = true;
+    }
+    else
+    {
+      m_device = &dev;
+    }
+  }
 
   auto writer() noexcept { return writer_type{to_client}; }
 
@@ -278,6 +287,7 @@ public:
   listened_parameters m_listening;
 
   ossia::net::device_base* m_device{};
+  bool m_receive_started{};
 
   RecvSocket from_client;
   SendSocket to_client;
@@ -300,15 +310,6 @@ public:
       , m_id{*this}
       , m_server{conf, m_ctx}
   {
-    init();
-  }
-
-  void init()
-  {
-    m_server.listen([this](const unsigned char* data, std::size_t sz) {
-      auto on_message = [this](auto&& msg) { this->on_received_message(msg); };
-      osc_packet_processor<decltype(on_message)>{on_message}((const char*)data, sz);
-    });
   }
 
   osc_generic_server_protocol(const osc_generic_server_protocol&) = delete;
@@ -317,6 +318,12 @@ public:
   osc_generic_server_protocol& operator=(osc_generic_server_protocol&&) = delete;
 
   ~osc_generic_server_protocol() override = default;
+
+  //! Nothing received is applied from now on; waits for a message being
+  //! applied on the thread of the context. ~generic_device calls it before it
+  //! clears its tree, which may happen on another thread. Not to be called
+  //! with a lock that applying a message takes.
+  void stop() override { m_server.stop_receiving(); }
 
   bool update(ossia::net::node_base& node_base) override { return false; }
 
@@ -384,7 +391,26 @@ public:
     return OscMode::on_received_message(*this, m);
   }
 
-  void set_device(ossia::net::device_base& dev) override { m_device = &dev; }
+  //! Connections are accepted from here rather than from the constructor:
+  //! what they receive is applied on the thread of the context to the device,
+  //! which may still be being constructed on another thread until it calls
+  //! this.
+  void set_device(ossia::net::device_base& dev) override
+  {
+    if(m_receive_started)
+    {
+      // Another device: not while a message is applied to the previous one
+      m_server.with_receive_lock([&] { m_device = &dev; });
+      return;
+    }
+
+    m_device = &dev;
+    m_server.listen([this](const unsigned char* data, std::size_t sz) {
+      auto on_message = [this](auto&& msg) { this->on_received_message(msg); };
+      osc_packet_processor<decltype(on_message)>{on_message}((const char*)data, sz);
+    });
+    m_receive_started = true;
+  }
 
   auto writer() noexcept { return writer_type{m_server}; }
 
@@ -394,6 +420,7 @@ public:
   listened_parameters m_listening;
 
   ossia::net::device_base* m_device{};
+  bool m_receive_started{};
 
   Socket m_server;
 };
@@ -424,10 +451,6 @@ public:
     m_client.on_fail.connect(this->on_connection_failure);
 
     m_client.connect();
-    m_client.receive([this](const unsigned char* data, std::size_t sz) {
-      auto on_message = [this](auto&& msg) { this->on_received_message(msg); };
-      osc_packet_processor<decltype(on_message)>{on_message}((const char*)data, sz);
-    });
   }
 
   osc_generic_client_protocol(const osc_generic_client_protocol&) = delete;
@@ -436,6 +459,12 @@ public:
   osc_generic_client_protocol& operator=(osc_generic_client_protocol&&) = delete;
 
   ~osc_generic_client_protocol() override = default;
+
+  //! Nothing received is applied from now on; waits for a message being
+  //! applied on the thread of the context. ~generic_device calls it before it
+  //! clears its tree, which may happen on another thread. Not to be called
+  //! with a lock that applying a message takes. The connection stays open.
+  void stop() override { m_client.stop_receiving(); }
 
   bool update(ossia::net::node_base& node_base) override { return false; }
 
@@ -503,7 +532,27 @@ public:
     return OscMode::on_received_message(*this, m);
   }
 
-  void set_device(ossia::net::device_base& dev) override { m_device = &dev; }
+  //! Reception starts here rather than in the constructor (which connects,
+  //! except a WebSocket client: see websocket_simple_client_beast::receive): what
+  //! the client receives is applied on the thread of the context to the
+  //! device, which may still be being constructed on another thread until it
+  //! calls this.
+  void set_device(ossia::net::device_base& dev) override
+  {
+    if(m_receive_started)
+    {
+      // Another device: not while a message is applied to the previous one
+      m_client.with_receive_lock([&] { m_device = &dev; });
+      return;
+    }
+
+    m_device = &dev;
+    m_client.receive([this](const unsigned char* data, std::size_t sz) {
+      auto on_message = [this](auto&& msg) { this->on_received_message(msg); };
+      osc_packet_processor<decltype(on_message)>{on_message}((const char*)data, sz);
+    });
+    m_receive_started = true;
+  }
 
   auto writer() noexcept { return writer_type{m_client}; }
 
@@ -517,6 +566,7 @@ public:
   listened_parameters m_listening;
 
   ossia::net::device_base* m_device{};
+  bool m_receive_started{};
 
   Socket m_client;
 };

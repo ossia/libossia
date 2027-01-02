@@ -14,7 +14,7 @@
 namespace ossia::nodes
 {
 
-class sound_mmap final : public ossia::sound_node
+class sound_mmap : public ossia::sound_node
 {
 public:
   sound_mmap() { m_outlets.push_back(&audio_out); }
@@ -27,10 +27,14 @@ public:
 
   void set_upmix(std::size_t v) { upmix = v; }
 
-  void set_sound(drwav_handle hdl)
+  void set_sound(drwav_handle hdl) { swap_sound(hdl); }
+
+  //! Leave the old cursor with the caller for off-thread retirement.
+  void swap_sound(drwav_handle& hdl) noexcept
   {
     using namespace snd;
-    m_handle = std::move(hdl);
+    std::swap(m_handle, hdl);
+    m_converter = nullptr;
     if(m_handle)
     {
       switch(m_handle.translatedFormatTag())

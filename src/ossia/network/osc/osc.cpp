@@ -110,7 +110,9 @@ void osc_protocol::update_receiver()
         + std::to_string(m_local_port)};
   }
 
-  m_receiver->run();
+  // Receives once it has its device: see set_device
+  if(m_device)
+    m_receiver->run();
 }
 
 void osc_protocol::update_zeroconf()
@@ -271,8 +273,28 @@ void osc_protocol::on_received_message(
       *m_device, m_logger);
 }
 
+//! The receiver thread reads the device: it starts here rather than in the
+//! constructor, once the device is constructed.
 void osc_protocol::set_device(device_base& dev)
 {
+  if(m_device && m_receiver)
+  {
+    // Another device: not while a message is applied to the previous one
+    m_receiver.reset();
+    m_device = &dev;
+    update_receiver();
+    return;
+  }
+
   m_device = &dev;
+  if(m_receiver)
+    m_receiver->run();
+}
+
+//! No message is applied from now on; waits for one being applied on the
+//! receiver thread. ~generic_device calls it before it clears its tree.
+void osc_protocol::stop()
+{
+  m_receiver.reset();
 }
 }

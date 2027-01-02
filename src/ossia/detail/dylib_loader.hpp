@@ -15,11 +15,30 @@ namespace ossia
 {
 class dylib_loader
 {
+#ifdef _WIN32
+  // Paths are UTF-8, as everywhere else in ossia (get_exe_path, get_module_path).
+  // LoadLibraryA would read them in the ANSI code page instead, which garbles any
+  // non-ASCII character and cannot spell most of them: a library under e.g.
+  // C:\Users\<non-ASCII name>\ would then fail to load with ERROR_MOD_NOT_FOUND.
+  static void* load_windows(std::string_view so)
+  {
+    std::wstring w;
+    if(!so.empty())
+    {
+      const int n = MultiByteToWideChar(CP_UTF8, 0, so.data(), (int)so.size(), nullptr, 0);
+      w.resize(n);
+      MultiByteToWideChar(CP_UTF8, 0, so.data(), (int)so.size(), w.data(), n);
+    }
+    return (void*)LoadLibraryW(w.c_str());
+  }
+#endif
+
 public:
+  //! @param so a library name or path; on Windows, UTF-8
   explicit dylib_loader(const char* const so)
   {
 #ifdef _WIN32
-    impl = (void*)LoadLibraryA(so);
+    impl = load_windows(so);
 #else
     impl = dlopen(so, RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE);
 #endif
@@ -37,7 +56,7 @@ public:
     for(const auto so : sos)
     {
 #ifdef _WIN32
-      impl = (void*)LoadLibraryA(so.data());
+      impl = load_windows(so);
 #else
       impl = dlopen(so.data(), RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE);
 #endif

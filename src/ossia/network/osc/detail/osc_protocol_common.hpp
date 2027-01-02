@@ -89,6 +89,11 @@ struct osc_protocol_common
   template <typename T>
   static void on_received_message(T& self, const oscpack::ReceivedMessage& m)
   {
+    // Protocols receive once they have a device; nothing to apply a message to
+    // before that.
+    [[unlikely]] if(!self.m_device)
+      return;
+
     [[unlikely]] if(self.learning())
     {
       auto already_learned = ossia::net::osc_learn(&self.m_device->get_root_node(), m);

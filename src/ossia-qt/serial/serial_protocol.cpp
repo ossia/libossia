@@ -4,6 +4,7 @@
 #include "qml_engine_functions.hpp"
 
 #include <ossia/detail/config.hpp>
+#include <ossia/detail/logger.hpp>
 #if defined(OSSIA_PROTOCOL_SERIAL)
 
 #include "serial_protocol.hpp"
@@ -112,12 +113,47 @@ serial_wrapper::serial_wrapper(
 
 void serial_wrapper::on_write(const QByteArray& b) noexcept
 {
-  ossia::visit([&b](auto& sock) { sock.write(b.data(), b.size()); }, m_socket);
+  write_raw(b.data(), b.size());
 }
 
 void serial_wrapper::on_write(std::string_view b) noexcept
 {
-  ossia::visit([&b](auto& sock) { sock.write(b.data(), b.size()); }, m_socket);
+  write_raw(b.data(), b.size());
+}
+
+void serial_wrapper::write_raw(const char* data, std::size_t sz) noexcept
+{
+  if(!m_open)
+    return;
+
+  // boost::asio::write throws on any I/O error, e.g. when the USB serial
+  // device is unplugged or resets. Callers are noexcept: never let it escape.
+  try
+  {
+    ossia::visit([=](auto& sock) { sock.write(data, sz); }, m_socket);
+  }
+  catch(const std::exception& e)
+  {
+    ossia::logger().error("serial: write failed, closing the port: {}", e.what());
+    try
+    {
+      close();
+    }
+    catch(...)
+    {
+    }
+  }
+  catch(...)
+  {
+    ossia::logger().error("serial: write failed, closing the port");
+    try
+    {
+      close();
+    }
+    catch(...)
+    {
+    }
+  }
 }
 
 void serial_wrapper::on_read(const QByteArray& arr)

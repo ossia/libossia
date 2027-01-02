@@ -25,7 +25,7 @@ using namespace std::chrono_literals;
 
 namespace
 {
-// Each setup takes its own ports, in 1820-1829, 5820-5829, 10820-10839
+// Each setup takes its own ports, in 1860-1869, 5860-5869, 10860-10879
 int next_port = 0;
 
 template <typename F>
@@ -44,8 +44,8 @@ bool wait_for(F f, std::chrono::milliseconds timeout = 2000ms)
 struct server
 {
   const int index = next_port++ % 10;
-  const uint16_t osc_port = 1820 + index;
-  const uint16_t ws_port = 5820 + index;
+  const uint16_t osc_port = 1860 + index;
+  const uint16_t ws_port = 5860 + index;
   ossia::oscquery::oscquery_server_protocol* proto
       = new ossia::oscquery::oscquery_server_protocol(osc_port, ws_port);
   generic_device dev{std::unique_ptr<protocol_base>(proto), "crossing_server"};
@@ -68,7 +68,7 @@ struct mirror
   // it does for a critical parameter; else over UDP
   mirror(const server& s, int n, bool over_websocket)
       : proto{new ossia::oscquery::oscquery_mirror_protocol(
-            s.url(), uint16_t(10820 + (s.index * 2 + n) % 20))}
+            s.url(), uint16_t(10860 + (s.index * 2 + n) % 20))}
       , dev{std::unique_ptr<protocol_base>(proto), "crossing_mirror"}
   {
     proto->update(dev.get_root_node());

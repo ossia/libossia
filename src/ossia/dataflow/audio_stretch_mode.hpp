@@ -23,4 +23,28 @@ enum audio_stretch_mode : int8_t
   RepitchMediumQ,
   RepitchFastestQ,
 };
+
+//! Resolve tempo stretching independently of any graph sample-rate conversion.
+[[nodiscard]] constexpr audio_stretch_mode
+effective_stretch_mode(audio_stretch_mode mode) noexcept
+{
+  switch(mode)
+  {
+#if defined(OSSIA_ENABLE_RUBBERBAND)
+    case RubberBandStandard:
+    case RubberBandPercussive:
+    case RubberBandStandardHQ:
+    case RubberBandPercussiveHQ:
+      return mode;
+#endif
+#if defined(OSSIA_ENABLE_LIBSAMPLERATE)
+    case Repitch:
+    case RepitchMediumQ:
+    case RepitchFastestQ:
+      return mode;
+#endif
+    default:
+      return None;
+  }
+}
 }

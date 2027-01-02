@@ -1,5 +1,5 @@
 #pragma once
-#include <ossia/dataflow/bench_map.hpp>
+#include <ossia/dataflow/bench_state.hpp>
 #include <ossia/dataflow/data_copy.hpp>
 #include <ossia/dataflow/dataflow.hpp>
 #include <ossia/dataflow/execution_state.hpp>
@@ -403,9 +403,11 @@ struct OSSIA_EXPORT graph_util
   }
 
   /// Init : what happens just before a node is going to be executed
-  static void init_outlet(outlet& out, execution_state&)
+  static void init_outlet(outlet& out, execution_state& e)
   {
     out.visit(clear_data{});
+    if(out.which() == audio_port::which)
+      static_cast<audio_outlet&>(out).begin_tick(e.tick_index);
 
     out.pre_process();
   }
@@ -882,6 +884,8 @@ struct OSSIA_EXPORT graph_base : graph_interface
   {
     // auto& bench = *ossia::bench_ptr();
     // bench[n.get()];
+
+    reset_inlet_channels(*n);
 
     auto vtx = boost::add_vertex(n, m_graph);
     // m_nodes.insert({std::move(n), vtx});

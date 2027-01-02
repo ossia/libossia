@@ -1,12 +1,51 @@
 #pragma once
+#include <ossia/detail/call_gate.hpp>
+#include <ossia/detail/logger.hpp>
 #include <ossia/network/context.hpp>
 #include <ossia/network/http/http_client.hpp>
+#include <ossia/network/resolve.hpp>
 
 #include <boost/algorithm/string.hpp>
 #include <boost/algorithm/string/erase.hpp>
 
+#include <chrono>
+
 namespace ossia::oscquery_asio
 {
+
+template <typename State>
+class async_run_scope : public ossia::call_gate::scope
+{
+public:
+  explicit async_run_scope(State& s) noexcept
+      : ossia::call_gate::scope{s.gate}
+  {
+  }
+};
+
+//! No reply of the run starts once it returns. Whether none runs any more.
+template <typename State>
+bool end_async_run(const std::shared_ptr<State>& s)
+{
+  s->gate.close();
+  return s->gate.idle();
+}
+
+template <typename State>
+bool async_run_idle(const std::shared_ptr<State>& s)
+{
+  return s->gate.idle();
+}
+
+//! Waits for the replies of an ended run that run on other threads, at most 5 s.
+template <typename State>
+void wait_async_run(const std::shared_ptr<State>& s, boost::asio::io_context&)
+{
+  using namespace std::chrono_literals;
+  if(!s->gate.wait(5000ms))
+    ossia::logger().error(
+        "OSCQuery mirror: a reply still runs after 5 s, stopping without waiting for it");
+}
 
 template <typename State>
 struct http_async_answer
@@ -19,9 +58,9 @@ struct http_async_answer
   {
     if(auto ptr = state.lock())
     {
-      if(ptr->active)
+      if(async_run_scope run{*ptr})
       {
-        ptr->self.on_text_ws_message({}, str);
+        ptr->self.on_text_message(*ptr, str);
       }
     }
   }
@@ -39,7 +78,7 @@ struct http_async_value_answer
   {
     if(auto ptr = state.lock())
     {
-      if(ptr->active)
+      if(async_run_scope run{*ptr})
       {
         ptr->self.on_value_http_message(source_address, str);
       }
@@ -105,17 +144,8 @@ struct http_async_client_context
   std::shared_ptr<work> worker;
 };
 
-inline std::string asio_to_ip(std::string uri)
+inline std::string asio_to_ip(std::string_view uri)
 {
-  uri = boost::algorithm::ierase_first_copy(uri, "http://");
-  uri = boost::algorithm::ierase_first_copy(uri, "https://");
-  uri = boost::algorithm::ierase_first_copy(uri, "ws://");
-  uri = boost::algorithm::ierase_first_copy(uri, "wss://");
-
-  auto pos = uri.find_last_of(':');
-  if(pos != std::string::npos)
-    uri.erase(pos, uri.size());
-
-  return uri;
+  return std::string(ossia::url_to_host_and_port(uri).host);
 }
 }

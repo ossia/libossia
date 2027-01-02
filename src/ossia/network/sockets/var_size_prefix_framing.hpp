@@ -38,7 +38,7 @@ struct var_size_prefix_framing
         = HeaderBytes == 1   ? std::size_t(255)
           : HeaderBytes == 2 ? std::size_t(65535)
                              : std::size_t(0x7FFFFFFF);
-    lifetime_token m_lifetime;
+    receive_guard m_receiving;
 
     explicit decoder(Socket& socket)
         : socket{socket}
@@ -55,10 +55,11 @@ struct var_size_prefix_framing
       boost::asio::async_read(
           socket, boost::asio::mutable_buffer(&m_header, sizeof(header_type)),
           boost::asio::transfer_exactly(sizeof(header_type)),
-          [this, alive = m_lifetime.watch(),
+          [this, receiving = m_receiving.watch(),
            f = std::move(f)](boost::system::error_code ec, std::size_t sz) mutable {
-        // The socket may be gone since this read was armed; see lifetime_token.
-        if(alive.expired())
+        // Nothing of a decoder that is gone or stopped is touched; see receive_guard.
+        auto lock = receive_guard::hold(receiving);
+        if(!lock)
           return;
 
         read_size(std::move(f), ec, sz);
@@ -87,18 +88,21 @@ struct var_size_prefix_framing
       boost::asio::async_read(
           socket, boost::asio::mutable_buffer(m_data.data(), packet_size),
           boost::asio::transfer_exactly(packet_size),
-          [this, alive = m_lifetime.watch(),
+          [this, receiving = m_receiving.watch(),
            f = std::move(f)](boost::system::error_code ec, std::size_t sz) mutable {
-        // The socket may be gone since this read was armed; see lifetime_token.
-        if(alive.expired())
+        // Nothing of a decoder that is gone or stopped is touched; see receive_guard.
+        auto lock = receive_guard::hold(receiving);
+        if(!lock)
           return;
 
-        read_data(std::move(f), ec, sz);
+        read_data(std::move(f), *receiving, ec, sz);
       });
     }
 
     template <typename F>
-    void read_data(F&& f, boost::system::error_code ec, std::size_t sz)
+    void read_data(
+        F&& f, const receive_guard::state& receiving, boost::system::error_code ec,
+        std::size_t sz)
     {
       if(!f.validate_stream(ec))
         return;
@@ -114,6 +118,9 @@ struct var_size_prefix_framing
         }
       }
 
+      // The callback may stop or destroy its decoder
+      if(!receiving.on)
+        return;
       this->receive(std::move(f));
     }
   };

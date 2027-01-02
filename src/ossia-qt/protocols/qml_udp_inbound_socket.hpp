@@ -136,7 +136,7 @@ public:
         {
           self->m_sender.m_endpoint = sender_ep;
           self->m_sender.m_host
-              = QString::fromStdString(sender_ep.address().to_string());
+              = QString::fromStdString(ossia::net::unmapped(sender_ep.address()).to_string());
           self->m_sender.m_port = sender_ep.port();
         }
         self->m_sender.m_state = st;

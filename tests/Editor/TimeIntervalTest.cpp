@@ -7,6 +7,10 @@
 
 #include "include_catch.hpp"
 
+#include <ossia/dataflow/execution_state.hpp>
+
+#include <catch2/catch_approx.hpp>
+
 #include <iostream>
 
 using namespace ossia;
@@ -186,6 +190,33 @@ TEST_CASE("speed_inlet_override", "speed_inlet_override")
 
   // local_time_factor must see it too (used by scenario children).
   REQUIRE(s.interval->local_time_factor(req) == 0.5);
+}
+
+TEST_CASE("fade_applies_to_every_token_of_a_tick", "fade_applies_to_every_token_of_a_tick")
+{
+  ossia::nodes::interval node;
+  node.set_fade(0_tv, 16_tv, 1., 0.);
+  node.audio_in->set_channels(1);
+  node.audio_in->channel(0).assign(16, 1.);
+
+  ossia::execution_state st;
+  st.bufferSize = 16;
+  st.modelToSamplesRatio = 1.;
+  st.samplesToModelRatio = 1.;
+  for(int64_t from : {0, 8})
+  {
+    ossia::token_request t;
+    t.prev_date = ossia::time_value{from};
+    t.date = ossia::time_value{from + 8};
+    t.offset = ossia::time_value{from};
+    t.speed = 1.;
+    node.run(t, ossia::exec_state_facade{&st});
+  }
+
+  const auto& out = node.audio_out->channel(0);
+  REQUIRE(out.size() == 16);
+  for(int i = 0; i < 16; i++)
+    REQUIRE(out[i] == Catch::Approx(1. - i / 16.));
 }
 
 // Without a tempo curve the inlets do not exist and nothing changes.
