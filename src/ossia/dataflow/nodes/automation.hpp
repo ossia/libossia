@@ -36,7 +36,9 @@ namespace ossia::nodes
  *
  * \see \ref behavior \ref curve \ref curve_segment
  */
-class OSSIA_TEST_EXPORT automation final : public ossia::nonowning_graph_node
+// Like curve, this header-only node needs visible RTTI across shared objects,
+// but there is no implementation to import from a Windows DLL.
+class OSSIA_TEST_TEMPLATE_EXPORT automation final : public ossia::nonowning_graph_node
 {
 public:
   automation() { m_outlets.push_back(&value_out); }
@@ -58,6 +60,8 @@ public:
 private:
   void run(const ossia::token_request& t, ossia::exec_state_facade e) noexcept override
   {
+    if(t.restarts)
+      reset_drive();
     if(!m_drive)
       return;
     const auto [tick_start, d] = e.timings(t);
@@ -90,6 +94,8 @@ public:
 private:
   void run(const ossia::token_request& t, ossia::exec_state_facade e) noexcept override
   {
+    if(t.restarts)
+      reset_drive();
     const auto [tick_start, d] = e.timings(t);
 
     ossia::value_port& vp = *value_out;
@@ -107,7 +113,7 @@ public:
   using ossia::node_process::node_process;
   void start() override
   {
-    static_cast<ossia::nodes::automation*>(node.get())->reset_drive();
+    node->request_restart();
   }
 };
 #endif

@@ -17,9 +17,9 @@ struct formatter<ossia::token_request> final : formatter<string_view>
   auto format(const ossia::token_request& e, FormatContext& ctx) const
   {
     return fmt::format_to(
-        ctx.out(), "{} -> {} | offset: {} | parent: {} | continuity: {} {}",
+        ctx.out(), "{} -> {} | offset: {} | parent: {} | continuity: {} {} {}",
         e.prev_date.impl, e.date.impl, e.offset.impl, e.parent_duration.impl,
-        e.start_discontinuous, e.end_discontinuous);
+        e.start_discontinuous, e.end_discontinuous, e.discontinuity);
   }
 };
 }

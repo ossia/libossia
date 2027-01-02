@@ -20,21 +20,54 @@ static void release_notes_on_jump(time_process& p)
 
 void time_process::offset(time_value date)
 {
+  m_reached = time_value{};
   // TODO looping
   offset_impl(date);
   release_notes_on_jump(*this);
 }
 
+void time_process::offset(time_value date, const tick_transport_info& info)
+{
+  m_reached = time_value{};
+  offset_impl(date, info);
+  release_notes_on_jump(*this);
+}
+
+void time_process::loop_to(time_value date)
+{
+  transport(date);
+}
+
 void time_process::transport(time_value date)
 {
+  m_reached = time_value{};
   transport_impl(date, ossia::tick_transport_info{});
   release_notes_on_jump(*this);
 }
 
 void time_process::transport(time_value date, const tick_transport_info& info)
 {
+  m_reached = time_value{};
   transport_impl(date, info);
   release_notes_on_jump(*this);
+}
+
+std::optional<token_request>
+time_process::held_at_loop_end(const token_request& tok) noexcept
+{
+  if(tok.date != tok.prev_date)
+  {
+    m_reached = tok.date > tok.prev_date ? tok.date : time_value{};
+    return {};
+  }
+  if(!m_loops || m_loop_duration <= 0_tv || tok.date <= 0_tv || tok.date != m_reached
+     || tok.date.impl % m_loop_duration.impl != 0)
+    return {};
+
+  token_request held = tok;
+  held.date = m_start_offset + m_loop_duration - 1_tv;
+  held.prev_date = held.date;
+  return held;
 }
 
 void time_process::start() { }
@@ -94,4 +127,44 @@ void time_process::set_loop_duration(time_value v)
 }
 
 void time_process::mute_impl(bool) { }
+
+#if defined(OSSIA_SCENARIO_DATAFLOW)
+void time_process::bypass(bool b, bypass_route route)
+{
+  m_self_bypassed = b;
+  m_bypass_route = route;
+  apply_bypass();
+}
+
+void time_process::bypass_from_parent(bool b)
+{
+  if(b == m_parent_bypassed)
+    return;
+  m_parent_bypassed = b;
+  apply_bypass();
+}
+
+void time_process::apply_bypass()
+{
+  if(node)
+    apply_bypass_to(*node);
+  bypass_impl(bypassed());
+}
+
+void time_process::apply_state(ossia::graph_node& n) const noexcept
+{
+  n.set_mute(!m_unmuted);
+  apply_bypass_to(n);
+}
+
+void time_process::apply_bypass_to(ossia::graph_node& n) const noexcept
+{
+  if(m_parent_bypassed)
+    n.set_bypass(true);
+  else
+    n.set_bypass(m_self_bypassed && !m_node_forwards, m_bypass_route);
+}
+
+void time_process::bypass_impl(bool) { }
+#endif
 }

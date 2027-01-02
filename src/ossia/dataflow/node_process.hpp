@@ -16,6 +16,14 @@ public:
   void offset_impl(ossia::time_value) override;
   void transport_impl(ossia::time_value date) override;
 
+  void state(const ossia::token_request& tok) override
+  {
+    if(const auto held = held_at_loop_end(tok))
+      state_impl(*held);
+    else
+      looping_process::state(tok);
+  }
+
   void state_impl(const ossia::token_request& req)
   {
 #if defined(OSSIA_SCENARIO_DATAFLOW)

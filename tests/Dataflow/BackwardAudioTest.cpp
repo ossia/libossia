@@ -18,6 +18,7 @@
 #include "../Editor/TestUtils.hpp"
 
 #include <algorithm>
+#include <memory>
 #include <vector>
 
 namespace
@@ -484,7 +485,9 @@ TEST_CASE("test_backward_audio_is_reversed_stream", "test_backward_audio_is_reve
   auto fx = std::make_shared<plugin_fx>();
   auto sink = std::make_shared<sink_node>();
 
-  ossia::tc_graph g;
+  // Too large for the stack
+  const auto graph = std::make_unique<ossia::tc_graph>();
+  auto& g = *graph;
   g.add_node(snd);
   g.add_node(fx);
   g.add_node(sink);
@@ -542,7 +545,7 @@ TEST_CASE("test_backward_audio_is_reversed_stream", "test_backward_audio_is_reve
   // Backward, steady state: the exact same samples, in reverse. Buffer 5 is the
   // direction change itself, buffer 9 hits the start of the interval and is
   // faded out, so the unambiguous ones are 6, 7, 8.
-  const double expected_first[3] = {33., 25., 17.};
+  const double expected_first[3] = {32., 24., 16.};
   for(int b = 6; b <= 8; b++)
   {
     for(int i = 0; i < bs; i++)
@@ -604,7 +607,9 @@ TEST_CASE("test_backward_audio_plugin_is_not_silent", "test_backward_audio_plugi
   auto fx = std::make_shared<plugin_fx>();
   auto sink = std::make_shared<sink_node>();
 
-  ossia::tc_graph g;
+  // Too large for the stack
+  const auto graph = std::make_unique<ossia::tc_graph>();
+  auto& g = *graph;
   g.add_node(snd);
   g.add_node(fx);
   g.add_node(sink);

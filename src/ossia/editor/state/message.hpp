@@ -17,6 +17,10 @@ namespace net
 {
 class parameter_base;
 }
+//! Sends a value to a destination: converted to its unit, and merged with the
+//! values it has when the destination is a part of them.
+OSSIA_EXPORT void push_message(const ossia::destination& dest, const ossia::value& v);
+
 /**
  * @brief The message struct
  *

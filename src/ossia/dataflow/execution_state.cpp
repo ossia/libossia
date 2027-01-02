@@ -162,13 +162,23 @@ void execution_state::release_held_notes(const ossia::inlet& in)
     release_midi_input(in, it->second);
 }
 
+const ossia::midi_note_tracker*
+execution_state::held_notes(const ossia::inlet& in) const noexcept
+{
+  auto it = m_midiInlets.find(&in);
+  return it != m_midiInlets.end() ? &it->second.held : nullptr;
+}
+
 void execution_state::release_midi_input(
     const ossia::inlet& in, midi_inlet_binding& b)
 {
   // The inlet is only const for the sake of the registration interface: it
   // belongs to a node of the graph this state executes.
   auto& port = const_cast<ossia::midi_inlet&>(static_cast<const ossia::midi_inlet&>(in));
-  b.held.release(port.data.messages);
+  if(auto s = port.merge ? port.merge->find(nullptr) : nullptr)
+    port.merge->release(*s, b.held, port.data.messages);
+  else
+    b.held.release(port.data.messages);
   b.held.clear();
 }
 
@@ -211,7 +221,7 @@ void execution_state::apply_states()
 
 uint64_t execution_state::audio_buses_revision() const noexcept
 {
-  uint64_t rev = 0;
+  uint64_t rev = m_addressUses;
 #if defined(OSSIA_PROTOCOL_AUDIO)
   for(auto& dev : m_devices_exec)
     if(auto audio = dynamic_cast<ossia::audio_protocol*>(&dev->get_protocol()))
@@ -277,7 +287,7 @@ void execution_state::register_port(const inlet& port)
 {
   if(auto vp = port.target<ossia::value_port>())
   {
-    if(vp->is_event)
+    if(vp->is_event || (port.flags & inlet::address_listened))
     {
       if(auto addr = port.address.target<ossia::net::parameter_base*>())
       {
@@ -350,7 +360,7 @@ void execution_state::unregister_port(const inlet& port)
 {
   if(auto vp = port.target<ossia::value_port>())
   {
-    if(vp->is_event)
+    if(vp->is_event || (port.flags & inlet::address_listened))
     {
       if(auto addr = port.address.target<ossia::net::parameter_base*>())
       {
@@ -669,6 +679,62 @@ void execution_state::copy_from_global_node(net::node_base& node, inlet& in)
     if(scope.midi)
       track_midi_input(in, scope.from);
   }
+}
+
+void execution_state::set_address_use(ossia::inlet& port, uint8_t flags)
+{
+  constexpr uint8_t of_address
+      = inlet::address_off | inlet::address_mixed | inlet::address_listened;
+  flags = (flags & of_address) | (port.flags & ~of_address);
+  if(flags == port.flags)
+    return;
+
+  if((flags ^ port.flags) & inlet::address_listened
+     && port.which() == ossia::value_port::which && port.address)
+  {
+    unregister_port(port);
+    port.flags = flags;
+    register_port(port);
+    return;
+  }
+
+  if(port.which() == ossia::midi_port::which)
+  {
+    const auto merges = [&](uint8_t f) {
+      return !(f & inlet::address_off)
+             && ((f & inlet::address_mixed) || port.sources.empty());
+    };
+    if(merges(port.flags) && !merges(flags))
+      release_held_notes(std::as_const(port));
+    if(!(flags & inlet::address_mixed) || (flags & inlet::address_off))
+      static_cast<ossia::midi_inlet&>(port).forget_source(nullptr);
+  }
+  else if(port.which() == ossia::audio_port::which && port.address)
+  {
+    m_addressUses++;
+  }
+  port.flags = flags;
+}
+
+void execution_state::copy_new_values(net::parameter_base& param, inlet& in)
+{
+  auto& port = in.cast<ossia::value_port>();
+  const bool again = in.mixed_buffer == samples_since_start;
+  const bool running = again || in.mixed_buffer == samples_since_start - bufferSize;
+  if((in.scope & port::scope_t::local) && m_policy->find_and_copy(param, in))
+  {
+    in.mixed_local = true;
+    return;
+  }
+  // What a node wrote in the previous buffer comes back as received in this one
+  if(!(in.scope & port::scope_t::global) || again || (running && in.mixed_local))
+    return;
+
+  if(auto it = m_receivedValues.find(&param);
+     it != m_receivedValues.end() && !it->second.empty())
+    port.add_global_values(param, it->second);
+  else if(!running && !port.is_event)
+    port.add_global_value(param, param.value());
 }
 
 bool execution_state::in_local_scope(net::parameter_base& other) const

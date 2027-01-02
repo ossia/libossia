@@ -201,10 +201,10 @@ TEST_CASE("midi node: an overdue note-off is flushed, not lost", "[midi][node]")
 
 TEST_CASE("midi node: end_discontinuous releases inside the tick", "[midi][node]")
 {
-  // Stamping at 0 puts the message before the start of the tick as soon as the
-  // interval does not begin on a buffer boundary; consumers that window on
-  // [tick_start; tick_start + frames[ then drop it, and the notes are cleared
-  // here, so they would never be released again.
+  // The run is cut at the end of the tick: the notes are held until its last
+  // sample. Consumers that window on [tick_start; tick_start + frames[ drop a
+  // message outside of it, and the notes are cleared here, so they would never
+  // be released again.
   fixture f;
   f.set({note(0, 1000, 60), note(0, 1000, 64)});
 
@@ -216,7 +216,7 @@ TEST_CASE("midi node: end_discontinuous releases inside the tick", "[midi][node]
   for(const auto& m : msgs)
   {
     CHECK(m.status == note_off);
-    CHECK(m.timestamp == 32);
+    CHECK(m.timestamp == 131);
   }
 
   // and they are not released a second time
@@ -522,18 +522,18 @@ TEST_CASE("midi node: rewinding does not re-enter a note it is inside", "[midi][
   CHECK(f.tick(900, 500, 0, -1.).empty());
 }
 
-TEST_CASE("midi node: transport() only applies after the next tick", "[midi][node]")
+TEST_CASE("midi node: transport() applies when the next tick runs", "[midi][node]")
 {
-  // The request is deferred to the end of run(), so that a transport asked for
-  // from another thread cannot rearrange the notes under a tick in flight.
+  // Not in the call: a transport asked for from another thread cannot
+  // rearrange the notes under a tick in flight.
   fixture f;
-  f.set({note(0, 50, 60)});
+  f.set({note(0, 50, 60), note(1010, 50, 62)});
 
   f.node.transport(ossia::time_value{1000});
 
-  auto during = f.tick(0, 100); // still the old position
-  REQUIRE(during.size() == 2);
-  CHECK(during[0].status == note_on);
-
-  CHECK(f.tick(1000, 1100).empty()); // nothing there
+  const auto msgs = f.tick(1000, 1100);
+  REQUIRE(msgs.size() == 2);
+  CHECK(msgs[0].status == note_on);
+  CHECK(msgs[0].note == 62);
+  CHECK(msgs[0].timestamp == 10);
 }

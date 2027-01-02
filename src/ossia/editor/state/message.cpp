@@ -11,6 +11,11 @@ namespace ossia
 {
 void message::launch()
 {
+  push_message(dest, message_value);
+}
+
+void push_message(const ossia::destination& dest, const ossia::value& message_value)
+{
   ossia::net::parameter_base& addr = dest.value.get();
   const auto& unit = dest.unit;
   auto addr_unit = addr.get_unit();
@@ -63,7 +68,7 @@ void message::launch()
       addr.push_value(ossia::to_value(ossia::convert(
           ossia::merge(
               ossia::convert(ossia::net::get_value(addr), unit),
-              std::move(message_value), dest.index),
+              message_value, dest.index),
           addr_unit)));
     }
   }

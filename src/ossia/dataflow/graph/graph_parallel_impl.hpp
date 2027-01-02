@@ -221,14 +221,19 @@ public:
   //! an address reaches the nodes reading it in the same tick. They have no
   //! edge, having no ports; were one given an edge, every node becomes a task
   //! again and they run in parallel with the others.
+  //!
+  //! \p cables is the graph without what the addresses add to it.
   void update_graph(
       ossia::node_map& nodes, const std::vector<graph_node*>& topo_order,
-      std::size_t nodes_without_ports, ossia::graph_t& graph,
-      std::span<const node_dependency> dependencies)
+      std::size_t nodes_without_ports, const ossia::graph_t& graph,
+      const ossia::graph_t& cables, std::span<const node_dependency> dependencies)
   {
     flow_nodes.clear();
     flow_graph.clear();
     prologue.clear();
+    // There is a cycle
+    if(topo_order.size() != nodes.size())
+      return;
 
     flow_graph.reserve(nodes.size());
 
@@ -276,26 +281,38 @@ public:
       flow_nodes[node] = flow_graph.emplace(*node);
     }
 
-    // A delayed cable does not order its nodes, but they share its buffer: they
-    // run one after the other, the way the others are sorted.
-    const auto order = [this](ossia::graph_node& before, ossia::graph_node& after) {
-      auto* first = flow_nodes[&before];
-      auto* second = flow_nodes[&after];
-      if(first && second && first != second)
+    // The tasks are in the order of the nodes. The ends of a delayed cable, which
+    // share its buffer, run in that order, whichever it is, and so do those of a
+    // cable that is off, for it to be turned on without another sort when it goes
+    // that way.
+    const auto order = [this](
+                           ossia::graph_node& before, ossia::graph_node& after,
+                           bool delayed = false) {
+      const auto sender = flow_nodes.find(&before);
+      const auto receiver = flow_nodes.find(&after);
+      if(sender == flow_nodes.end() || receiver == flow_nodes.end())
+        return;
+      auto [first, second] = std::pair{sender->second, receiver->second};
+      if(first > second)
+      {
+        if(!delayed)
+          return;
+        std::swap(first, second);
+      }
+      if(first != second)
         first->precede(*second);
     };
+    const auto constrain = [&](const ossia::graph_t& g, const auto& e) {
+      order(*g[e.m_target], *g[e.m_source], g[e]->delayed());
+    };
     for(auto [ei, ei_end] = boost::edges(graph); ei != ei_end; ++ei)
-    {
-      const auto edge = *ei;
-      auto& in = *graph[edge.m_source];
-      auto& out = *graph[edge.m_target];
-      if(graph[edge]->delayed() && flow_nodes[&out] > flow_nodes[&in])
-        order(in, out);
-      else
-        order(out, in);
-    }
+      if(!graph[*ei]->off)
+        constrain(graph, *ei);
+    for(auto [ei, ei_end] = boost::edges(cables); ei != ei_end; ++ei)
+      if(cables[*ei]->off)
+        constrain(cables, *ei);
     for(const auto& d : dependencies)
-      order(*graph[d.before], *graph[d.after]);
+      order(*cables[d.before], *cables[d.after]);
   }
 
   template <typename Graph_T, typename DevicesT>
@@ -304,11 +321,12 @@ public:
     impl(g, devices);
     if constexpr(requires { impl.m_order; })
       update_graph(
-          g.m_nodes, g.m_all_nodes, g.m_nodes_without_ports, g.m_graph,
+          g.m_nodes, g.m_all_nodes, g.m_nodes_without_ports, g.m_graph, g.m_graph,
           impl.m_order.dependencies());
     else
       update_graph(
-          g.m_nodes, g.m_all_nodes, g.m_nodes_without_ports, impl.m_sub_graph, {});
+          g.m_nodes, g.m_all_nodes, g.m_nodes_without_ports, impl.m_sub_graph,
+          g.m_graph, {});
   }
 
 private:

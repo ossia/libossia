@@ -375,6 +375,7 @@ scene_spec merge_scenes(std::span<const scene_spec> scenes)
   scene_node_id active_camera_id{};
   int32_t active_variant_index = -1;
   const ossia::small_vector<std::string, 0>* variant_names = nullptr;
+  bool variant_names_of_index = false;
 
   shadow_cascades_info merged_cascades{};
   ossia::small_vector<aux_inject_buffer, 4> merged_inject_buffers;
@@ -512,13 +513,22 @@ scene_spec merge_scenes(std::span<const scene_spec> scenes)
       single_collections = &s.state->collections;
     }
 
-    if(active_camera_id.value == 0 && s.state->active_camera_id.value != 0)
+    if(s.state->active_camera_id.value != 0)
       active_camera_id = s.state->active_camera_id;
 
-    if(active_variant_index == -1 && s.state->active_variant_index != -1)
+    // An index only means something with the names it was chosen among.
+    const bool has_names = !s.state->variant_names.empty();
+    if(s.state->active_variant_index != -1)
+    {
       active_variant_index = s.state->active_variant_index;
-    if(!variant_names && !s.state->variant_names.empty())
+      if(has_names)
+        variant_names = &s.state->variant_names;
+      variant_names_of_index = has_names;
+    }
+    else if(has_names && !variant_names_of_index)
+    {
       variant_names = &s.state->variant_names;
+    }
 
     max_version = std::max(max_version, s.state->version);
     max_dirty_index = std::max(max_dirty_index, s.state->dirty_index);

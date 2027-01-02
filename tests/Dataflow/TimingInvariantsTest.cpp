@@ -280,6 +280,11 @@ TEST_CASE("sweep_loop_subdivision", "sweep_loop_subdivision")
 
             const auto t = tick(from, to, 0, double(direction));
 
+            // Of more passes than a tick plays, the first ones and the last one.
+            constexpr auto max_passes = ossia::token_request::max_loop_passes;
+            const int64_t skipped
+                = std::max<int64_t>(dt / loop_dur - max_passes, 0) * loop_dur;
+
             int64_t emitted = 0;
             int64_t expected_offset = 0;
             int64_t transports = 0;
@@ -306,7 +311,9 @@ TEST_CASE("sweep_loop_subdivision", "sweep_loop_subdivision")
               REQUIRE(sub.date.impl >= start_offset);
               REQUIRE(sub.date.impl <= start_offset + loop_dur);
 
-              // Contiguous layout in the buffer.
+              // Contiguous layout in the buffer, but for the passes skipped.
+              if(pieces == max_passes)
+                expected_offset += skipped;
               REQUIRE(sub.offset.impl == expected_offset);
               expected_offset += d < 0 ? -d : d;
 
@@ -316,7 +323,7 @@ TEST_CASE("sweep_loop_subdivision", "sweep_loop_subdivision")
 
             REQUIRE(!overflow);
             // Conservation: exactly the requested amount of time was emitted.
-            REQUIRE(emitted == direction * dt);
+            REQUIRE(emitted == direction * (dt - skipped));
             // A tick spanning n loop points needs at most n + 1 pieces.
             REQUIRE(pieces <= dt / loop_dur + 2);
           }

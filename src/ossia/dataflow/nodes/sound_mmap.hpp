@@ -92,6 +92,22 @@ public:
           date, tinfo.current_tempo, m_handle.sampleRate()));
   }
 
+  //! At no cost: a stretcher may read further than it plays.
+  static constexpr bool reads_anywhere = true;
+  [[nodiscard]] stretcher_content start_content() const noexcept
+  {
+    return sound_processing_info::start_content(int64_t(duration()));
+  }
+
+  //! See sound_processing_info::prepare_start()
+  void prepare_start(
+      double timeline_tempo, ossia::exec_state_facade e, time_value from = {})
+  {
+    if(m_handle && m_converter)
+      sound_processing_info::prepare_start(
+          *this, timeline_tempo, e, int(m_handle.sampleRate()), from);
+  }
+
   void fetch_audio(
       int64_t start, int64_t samples_to_write, double** audio_array_base) noexcept
   {
@@ -530,10 +546,23 @@ public:
     const auto len = m_handle.totalPCMFrameCount();
 
     ossia::audio_port& ap = *audio_out;
+    ossia::snd::undo_start_offset(start, std::max((std::size_t)upmix, (std::size_t)channels), ap);
     ap.set_channels(std::max((std::size_t)upmix, (std::size_t)channels));
 
-    const auto [samples_to_read, samples_to_write]
-        = snd::sample_info(e.bufferSize(), e.modelToSamples(), t);
+    if(t.discontinuity)
+    {
+      if(!take_up(t, e, int(m_handle.sampleRate())))
+      {
+        ossia::tick_transport_info at{};
+        at.current_tempo = t.tempo;
+        transport(t.prev_date, at);
+        m_repeats = false;
+      }
+      m_prev_date = t.prev_date;
+    }
+
+    const auto samples = snd::sample_info(e.bufferSize(), e.modelToSamples(), t);
+    const auto samples_to_write = samples.samples_to_write;
     if(samples_to_write <= 0)
       return;
 
@@ -541,7 +570,11 @@ public:
 
     const auto samples_offset = t.physical_start(e.modelToSamples());
 
-    if(t.forward())
+    if(repeats())
+    {
+      // The dates go back at each pass.
+    }
+    else if(t.forward())
     {
       if(t.prev_date < m_prev_date)
       {
@@ -574,9 +607,9 @@ public:
     const double abs_stretch_ratio = std::abs(stretch_ratio);
 
 
-    m_resampler.run(
-        *this, t, e, stretch_ratio, rate_ratio, channels, len, samples_to_read,
-        samples_to_write, samples_offset, ap);
+    stretch(
+        *this, t, e, stretch_ratio, rate_ratio, channels, len, samples, samples_offset,
+        ap);
 
     // Starting at the beginning of the sound needs no fade: its first sample is
     // where the sound starts, and a fade over the buffer would eat the attack.
@@ -588,7 +621,8 @@ public:
       [[unlikely]];
       for(std::size_t i = 0; i < channels; i++)
       {
-        ossia::snd::do_zero(ap.channel(i), samples_offset, samples_to_write);
+        ossia::snd::do_zero(
+            ap.channel(i), samples_offset, samples_offset + samples_to_write);
       }
     }
     else
@@ -599,14 +633,15 @@ public:
         // fade
         snd::do_fade(
             start_discontinuous, end_discontinuous, ap.channel(chan), samples_offset,
-            samples_to_write);
+            samples_offset + samples_to_write);
       }
     }
 
     ossia::snd::perform_upmix(this->upmix, channels, ap);
     ossia::snd::perform_start_offset(this->start, ap);
 
-    m_prev_date = t.date;
+    m_prev_date
+        = repeats() ? ossia::time_value{ossia::time_value::infinite_min} : t.date;
     m_last_stretch = abs_stretch_ratio;
   }
 

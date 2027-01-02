@@ -120,7 +120,8 @@ TEST_CASE("merge_scenes_variants_and_indices", "merge_scenes")
   REQUIRE(m.state->variant_names.size() == 2);
   CHECK(m.state->variant_names[1] == "night");
 
-  // The first contributor that picked a variant wins.
+  // The last contributor that picked a variant wins.
   a->active_variant_index = 0;
-  CHECK(merge(a, b).state->active_variant_index == 0);
+  CHECK(merge(a, b).state->active_variant_index == 1);
+  CHECK(merge(b, a).state->active_variant_index == 0);
 }

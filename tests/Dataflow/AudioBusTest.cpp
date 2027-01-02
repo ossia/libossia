@@ -467,6 +467,45 @@ TEST_CASE("The order of a former routing does not remain", "[audio][bus]")
   }
 }
 
+TEST_CASE("The order follows what a cable or a port starts to read", "[audio][bus]")
+{
+  const bool parallel = GENERATE(false, true);
+  Card c;
+  auto& bus = c.bus("/fx", 1);
+  Engine e{c, parallel};
+  auto r = std::make_shared<Node>(0., 0., &bus, nullptr);
+  auto other = std::make_shared<Node>(2., 0., nullptr, nullptr);
+  auto w = std::make_shared<Node>(0.5, 0., nullptr, &bus);
+  e.add({r, other, w});
+
+  SECTION("a cable that is turned off leaves the inlet its address")
+  {
+    auto cable = e.graph->allocate_edge(
+        ossia::delayed_glutton_connection{}, other->out, r->in, other, r);
+    e.graph->connect(cable);
+    for(int i = 0; i < 2; i++)
+    {
+      cable->set_enabled(true);
+      e.tick();
+      e.tick();
+      CHECK(r->seen == Catch::Approx(2.));
+      cable->set_enabled(false);
+      e.tick();
+      CHECK(r->seen == Catch::Approx(0.5));
+    }
+  }
+
+  SECTION("an inlet that takes its address again")
+  {
+    e.st.set_address_use(*r->in, ossia::inlet::address_off);
+    e.tick();
+    CHECK(r->seen == Catch::Approx(0.));
+    e.st.set_address_use(*r->in, ossia::inlet::address_default);
+    e.tick();
+    CHECK(r->seen == Catch::Approx(0.5));
+  }
+}
+
 TEST_CASE("A loop through a bus is delayed by the engine's buffer", "[audio][bus]")
 {
   using options = ossia::graph_setup_options;

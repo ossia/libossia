@@ -186,6 +186,11 @@ public:
   void attach_playhead(
       std::size_t index, uint32_t generation,
       std::shared_ptr<playhead_tap>& tap) noexcept;
+  //! Pass an empty tap. Return the playhead in it only if the slot still belongs
+  //! to this generation: release can arrive after the slot was reused.
+  void detach_playhead(
+      std::size_t index, uint32_t generation,
+      std::shared_ptr<playhead_tap>& tap) noexcept;
 
   //! Feeds the hardware taps from the driver's buffers. Call after the mix.
   void accumulate_hardware(const ossia::audio_tick_state& st) noexcept;

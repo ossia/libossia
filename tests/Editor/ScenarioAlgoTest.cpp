@@ -2068,7 +2068,7 @@ TEST_CASE("test_exec_graphal_loop_of_no_length", "test_exec_graphal_loop_of_no_l
   int64_t played = 0;
   for(int64_t t = 0; t < 48; t += 4)
   {
-    auto r = default_request(time_value{t}, time_value{t + 4});
+    auto r = default_request(ossia::time_value{t}, ossia::time_value{t + 4});
     r.start_sample = 0;
     r.length_sample = 4;
     scenario.state(r);
@@ -2118,7 +2118,7 @@ TEST_CASE("test_exec_launched_interval_goes_on", "test_exec_launched_interval_go
 
   int64_t t = 0;
   const auto tick = [&](int64_t n) {
-    auto r = default_request(time_value{t}, time_value{t + n});
+    auto r = default_request(ossia::time_value{t}, ossia::time_value{t + n});
     r.start_sample = 0;
     r.length_sample = int32_t(n);
     sc.state(r);
@@ -2158,7 +2158,7 @@ TEST_CASE("test_exec_launched_interval_ended_is_forgotten", "test_exec_launched_
 
   int64_t t = 0;
   const auto tick = [&](int64_t n) {
-    auto r = default_request(time_value{t}, time_value{t + n});
+    auto r = default_request(ossia::time_value{t}, ossia::time_value{t + n});
     r.start_sample = 0;
     r.length_sample = int32_t(n);
     sc.state(r);

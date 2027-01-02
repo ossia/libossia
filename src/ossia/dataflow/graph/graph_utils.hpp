@@ -1,5 +1,6 @@
 #pragma once
 #include <ossia/dataflow/bench_state.hpp>
+#include <ossia/dataflow/bypass.hpp>
 #include <ossia/dataflow/data_copy.hpp>
 #include <ossia/dataflow/dataflow.hpp>
 #include <ossia/dataflow/execution_state.hpp>
@@ -11,9 +12,11 @@
 #include <ossia/dataflow/graph_edge.hpp>
 #include <ossia/dataflow/graph_node.hpp>
 #include <ossia/dataflow/port.hpp>
+#include <ossia/dataflow/step_gate.hpp>
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/disable_fpe.hpp>
 #include <ossia/detail/flat_set.hpp>
+#include <ossia/detail/math.hpp>
 #include <ossia/detail/ptr_set.hpp>
 #include <ossia/editor/scenario/time_value.hpp>
 
@@ -25,6 +28,8 @@
 #include <boost/graph/topological_sort.hpp>
 
 #include <ankerl/unordered_dense.h>
+
+#include <vector>
 
 #if BOOST_LIB_STD_GNU >= BOOST_VERSION_NUMBER(13, 0, 0) \
     && BOOST_VERSION_NUMBER <= BOOST_VERSION_NUMBER(1, 83, 0)
@@ -291,7 +296,6 @@ using dense_shared_ptr_map
     = ossia::hash_map<std::shared_ptr<T>, V, egur_hash, pointer_equal>;
 #endif
 using node_map = ossia::dense_shared_ptr_map<ossia::graph_node, graph_vertex_t>;
-using edge_map = ossia::dense_shared_ptr_map<ossia::graph_edge, graph_edge_t>;
 
 using node_flat_set = ossia::flat_set<graph_node*>;
 enum class node_ordering
@@ -373,23 +377,35 @@ void print_graph(Graph_T& g, IO& stream)
 #endif
 }
 
-struct no_delay_edges
+//! Those after which the node that receives has to run
+struct ordering_edges
 {
   const graph_t* g{};
 
   bool operator()(const boost::graph_traits<graph_t>::edge_descriptor& e) const
   {
-    return !(*g)[e]->delayed();
+    const auto& edge = *(*g)[e];
+    return !edge.off && !edge.delayed();
   }
 };
 
 struct OSSIA_EXPORT graph_util
 {
+  //! The values of an inlet that a state or a scene wrote in this buffer
+  static ossia::value_port* written_directly(inlet& in, const execution_state& e)
+  {
+    auto* const values = in.target<ossia::value_port>();
+    return values && values->written_directly(e.samples_since_start) ? values : nullptr;
+  }
+
   static void pull_from_parameter(inlet& in, execution_state& e)
   {
     apply_to_destination(
         in.address, e.exec_devices(),
         [&](ossia::net::parameter_base* addr, bool) {
+      auto* const direct = written_directly(in, e);
+      if(direct && !direct->is_event)
+        return;
       if(in.scope & port::scope_t::local)
       {
         e.find_and_copy(*addr, in);
@@ -398,6 +414,8 @@ struct OSSIA_EXPORT graph_util
       {
         e.copy_from_global(*addr, in);
       }
+      if(direct)
+        direct->sort_by_time();
         },
         [&](ossia::net::node_base* node, bool) { e.copy_from_global_node(*node, in); });
   }
@@ -412,8 +430,18 @@ struct OSSIA_EXPORT graph_util
     out.pre_process();
   }
 
+  //! The same as below, for an inlet whose sources were chosen or are watched.
+  static void init_chosen_inlet(inlet& in, execution_state& e);
+
   static void init_inlet(inlet& in, execution_state& e)
   {
+    if(in.flags & (inlet::address_off | inlet::address_mixed | inlet::watched))
+    {
+      [[unlikely]];
+      init_chosen_inlet(in, e);
+      return;
+    }
+
     bool must_copy = in.sources.empty();
 
     for(const graph_edge* edge : in.sources)
@@ -429,9 +457,38 @@ struct OSSIA_EXPORT graph_util
     else if(in.address && in.target<ossia::midi_port>())
       e.release_held_notes(in);
 
-    for(auto edge : in.sources)
+    const std::size_t kind
+        = in.sources.size() > 1 ? in.which() : std::size_t(ossia::audio_port::which);
+    if(kind == ossia::value_port::which)
     {
-      ossia::apply_con(init_node_visitor{in, *edge, e}, edge->con);
+      auto& port = static_cast<ossia::value_inlet&>(in).data;
+      for(auto edge : in.sources)
+      {
+        const std::size_t before = port.get_data().size();
+        ossia::apply_con(init_node_visitor{in, *edge, e}, edge->con);
+        port.merge_from(before);
+      }
+    }
+    else if(kind == ossia::midi_port::which)
+    {
+      auto& port = static_cast<ossia::midi_inlet&>(in);
+      auto& merge = port.begin_merge();
+      const std::size_t first = port.data.messages.size();
+      for(std::size_t i = 0; i < in.sources.size(); i++)
+      {
+        auto edge = in.sources[i];
+        merge.sources[i].begin = port.data.messages.size();
+        ossia::apply_con(init_node_visitor{in, *edge, e}, edge->con);
+        merge.sources[i].end = port.data.messages.size();
+      }
+      merge.merge(port.data.messages, first);
+    }
+    else if(!in.sources.empty())
+    {
+      for(auto edge : in.sources)
+        ossia::apply_con(init_node_visitor{in, *edge, e}, edge->con);
+      if(auto* direct = written_directly(in, e))
+        direct->sort_by_time();
     }
 
     if(auto* audio = in.target<ossia::audio_port>())
@@ -469,9 +526,8 @@ struct OSSIA_EXPORT graph_util
   }
 
   /// Teardown : what happens just after a node has executed
-  static void teardown_outlet(outlet& out, execution_state& e)
+  static bool writes_to_address(outlet& out)
   {
-    out.post_process();
     // An outlet with no connection writes to its address; edges that only
     // observe it are not connections
     bool must_copy = true;
@@ -494,8 +550,7 @@ struct OSSIA_EXPORT graph_util
     // if there are two outgoing glutton connections, one active, the other
     // inactive then we want to copy through cable for the first one, and
     // through env for the second one
-    if(must_copy)
-      out.write(e);
+    return must_copy;
   }
 
   static void teardown_inlet(inlet& in, execution_state&)
@@ -504,7 +559,7 @@ struct OSSIA_EXPORT graph_util
     in.visit(clear_data{});
   }
 
-  static void teardown_node(const graph_node& n, execution_state& e)
+  static void teardown_outlets(const graph_node& n, execution_state& e)
   {
     if(n.not_fp_safe())
     {
@@ -514,7 +569,24 @@ struct OSSIA_EXPORT graph_util
 
     // Copy from output ports to environment
     // Clear the outputs of the node
-    for_each_outlet(n, [&](auto& port) { teardown_outlet(port, e); });
+    if(n.address_gate) [[unlikely]]
+    {
+      for_each_outlet(n, [&](auto& port) { port.post_process(); });
+      n.address_gate->write(n, e);
+    }
+    else
+    {
+      for_each_outlet(n, [&](auto& port) {
+        port.post_process();
+        if(writes_to_address(port))
+          port.write(e);
+      });
+    }
+  }
+
+  static void teardown_node(const graph_node& n, execution_state& e)
+  {
+    teardown_outlets(n, e);
 
     // Copy from environment and previous ports to inputs
     for_each_inlet(n, [&](auto& port) { teardown_inlet(port, e); });
@@ -543,6 +615,8 @@ struct OSSIA_EXPORT graph_util
       return true;
 
     auto test_disable_inlet = [&](const ossia::inlet& inlet) {
+      if(inlet.stopping)
+        return true;
       for(const auto& edge : inlet.sources)
       {
         assert(edge);
@@ -573,6 +647,8 @@ struct OSSIA_EXPORT graph_util
     };
 
     auto test_disable_outlet = [&](const ossia::outlet& outlet) {
+      if(outlet.stopping)
+        return true;
       for(const auto& edge : outlet.targets)
       {
         assert(edge->in_node);
@@ -590,12 +666,19 @@ struct OSSIA_EXPORT graph_util
       return false;
     };
 
-    if(any_of_inlet(*node, test_disable_inlet))
-      return true;
-    if(any_of_outlet(*node, test_disable_outlet))
-      return true;
+    if(!any_of_inlet(*node, test_disable_inlet)
+       && !any_of_outlet(*node, test_disable_outlet))
+      return false;
 
-    return false;
+    // Only the pair a bypassed node uses matters to it.
+    if(node->bypassed())
+    {
+      return ossia::any_of(node->root_outputs(), [&](const ossia::outlet* out) {
+        const auto in = node->passed_inlet(*out);
+        return in && (test_disable_inlet(*in) || test_disable_outlet(*out));
+      });
+    }
+    return true;
   }
 
   static void
@@ -625,6 +708,24 @@ struct OSSIA_EXPORT graph_util
     } while(!disabled_cache.empty());
   }
 
+  //! The same, for nodes that are each there once, in any order.
+  static void disable_strict_nodes_rec(
+      std::vector<graph_node*>& enabled, std::vector<graph_node*>& disabled)
+  {
+    for(;;)
+    {
+      disabled.clear();
+      for(graph_node* node : enabled)
+        if(disable_strict_nodes(node))
+          disabled.push_back(node);
+      if(disabled.empty())
+        return;
+      for(graph_node* node : disabled)
+        node->disable();
+      std::erase_if(enabled, [](const graph_node* n) { return !n->enabled(); });
+    }
+  }
+
   //! Names the nodes of a cycle made of non-delayed edges, if there is one.
   //! Iterative DFS: O(V + E), no recursion depth bound on large graphs.
   static std::string describe_immediate_cycle(const graph_t& gr);
@@ -640,6 +741,21 @@ struct OSSIA_EXPORT graph_util
 #if !defined(NDEBUG)
 #define OSSIA_DEBUG_MISBEHAVING_NODES 1
 #endif
+  static void run_tokens(graph_node& first_node, execution_state& e)
+  {
+    for(auto& request : first_node.requested_tokens)
+    {
+      if(request.releases_notes || request.stops_notes) [[unlikely]]
+        apply_stops_before(first_node, request, e);
+      first_node.begin_request(request, e);
+      first_node.run(request, {&e});
+      first_node.process_time(request, e);
+#if defined(OSSIA_DEBUG_MISBEHAVING_NODES)
+      check_outputs(first_node, e, request);
+#endif
+    }
+  }
+
   static void exec_node(graph_node& first_node, execution_state& e)
   {
     init_node(first_node, e);
@@ -649,35 +765,15 @@ struct OSSIA_EXPORT graph_util
     check_inputs(first_node, e);
 #endif
 
-    if(!first_node.requested_tokens.empty())
+    if(first_node.bypass_state().engaged)
     {
-      if(first_node.start_discontinuous())
-      {
-        first_node.requested_tokens.front().start_discontinuous = true;
-        first_node.set_start_discontinuous(false);
-      }
-      if(first_node.end_discontinuous())
-      {
-        first_node.requested_tokens.front().end_discontinuous = true;
-        first_node.set_end_discontinuous(false);
-      }
+      [[unlikely]];
+      const bool ran = run_bypassed(first_node, e);
+      first_node.set_executed(true);
+      teardown_bypassed(first_node, e, ran);
+      return;
     }
-
-    int request_index = 0;
-    for(const auto& request : first_node.requested_tokens)
-    {
-      if(request_index++ == first_node.note_release_position())
-      {
-        [[unlikely]];
-        release_notes_before(first_node, request, e);
-      }
-      first_node.begin_request(request, e);
-      first_node.run(request, {&e});
-      first_node.process_time(request, e);
-#if defined(OSSIA_DEBUG_MISBEHAVING_NODES)
-      check_outputs(first_node, e, request);
-#endif
-    }
+    run_tokens(first_node, e);
 
     first_node.set_executed(true);
     teardown_node(first_node, e);
@@ -693,40 +789,20 @@ struct OSSIA_EXPORT graph_util
     check_inputs(first_node, e);
 #endif
 
-    if(!first_node.requested_tokens.empty())
-    {
-      if(first_node.start_discontinuous())
-      {
-        first_node.requested_tokens.front().start_discontinuous = true;
-        first_node.set_start_discontinuous(false);
-      }
-      if(first_node.end_discontinuous())
-      {
-        first_node.requested_tokens.front().end_discontinuous = true;
-        first_node.set_end_discontinuous(false);
-      }
-    }
-
     log_inputs(first_node, logger);
-    int request_index = 0;
-    for(const auto& request : first_node.requested_tokens)
-    {
-      if(request_index++ == first_node.note_release_position())
-      {
-        [[unlikely]];
-        release_notes_before(first_node, request, e);
-      }
-      first_node.begin_request(request, e);
-      first_node.run(request, {&e});
-      first_node.process_time(request, e);
-#if defined(OSSIA_DEBUG_MISBEHAVING_NODES)
-      check_outputs(first_node, e, request);
-#endif
-    }
+    const bool engaged = first_node.bypass_state().engaged;
+    bool ran = true;
+    if(engaged)
+      ran = run_bypassed(first_node, e);
+    else
+      run_tokens(first_node, e);
     log_outputs(first_node, logger);
 
     first_node.set_executed(true);
-    teardown_node(first_node, e);
+    if(engaged)
+      teardown_bypassed(first_node, e, ran);
+    else
+      teardown_node(first_node, e);
   }
 
   // These methods are only accessed by ossia::graph
@@ -754,14 +830,20 @@ struct OSSIA_EXPORT graph_util
   //! A node whose process stopped and started again within this execution:
   //! what it held is stopped where the new run begins, in its own outputs,
   //! once it has run.
-  static void release_notes_before(
-      graph_node& n, const ossia::token_request& request, execution_state& e)
+  static void apply_stops_before(
+      graph_node& n, ossia::token_request& request, execution_state& e)
   {
+    const bool releases = request.releases_notes;
+    if(request.stops_notes)
+      n.all_notes_off();
+    request.stops_notes = false;
+    request.releases_notes = false;
+    if(!releases)
+      return;
     const auto timestamp = request.physical_start(e.modelToSamplesRatio);
     for(ossia::outlet* out : n.root_outputs())
       if(out->which() == ossia::midi_port::which)
         static_cast<ossia::midi_outlet*>(out)->release_held_notes_at(timestamp);
-    n.clear_note_release();
   }
 
   //! A node whose process stopped and which has run everything it was asked:
@@ -780,12 +862,11 @@ struct OSSIA_EXPORT graph_util
 
       for(ossia::graph_edge* edge : out->targets)
         if(edge->in && edge->in->which() == ossia::midi_port::which)
-          held.release(static_cast<ossia::midi_inlet*>(edge->in)->data.messages);
+          static_cast<ossia::midi_inlet*>(edge->in)->release_source(*edge, held);
 
       e.release_held_notes(*out);
       held.clear();
     }
-    n.clear_note_release();
   }
 
   static void finish_nodes(const node_map& nodes, execution_state& e)
@@ -793,13 +874,18 @@ struct OSSIA_EXPORT graph_util
     for(auto& node : nodes)
     {
       ossia::graph_node& n = *node.first;
-      if(n.note_release_position() >= 0)
+      if(n.stop_requested()) [[unlikely]]
       {
-        [[unlikely]];
-        release_notes_after(n, e);
+        const auto stops = n.take_notes_to_stop();
+        if(stops.all_off)
+          n.all_notes_off();
+        if(stops.release)
+          release_notes_after(n, e);
       }
-      n.set_executed(false);
-      n.disable();
+      if(n.executed())
+        n.set_executed(false);
+      if(n.enabled())
+        n.requested_tokens.clear();
     }
   }
 
@@ -835,49 +921,12 @@ struct OSSIA_EXPORT graph_base : graph_interface
 #if !defined(OSSIA_FREESTANDING)
     m_nodes.reserve(1024);
     m_node_list.reserve(1024);
-    m_edges.reserve(1024);
 #endif
   }
   [[nodiscard]] std::span<ossia::graph_node* const>
   get_nodes() const noexcept final override
   {
     return std::span{m_node_list};
-  }
-
-  void recompute_maps()
-  {
-    // TODO we should instead mark it for cleaning and do it once per tick ?
-    m_nodes.clear();
-    m_edges.clear();
-    auto vertices = boost::vertices(m_graph);
-    m_nodes.reserve(m_graph.m_vertices.size());
-    for(auto it = vertices.first; it != vertices.second; ++it)
-    {
-      graph_vertex_t k = *it;
-      node_ptr n = m_graph[k];
-      assert(n);
-
-      m_nodes.insert({n, k});
-    }
-
-    // https://svn.boost.org/trac10/ticket/5706#no1
-#if !defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
-#endif
-    auto edges = boost::edges(m_graph);
-    m_edges.reserve(std::distance(edges.first, edges.second));
-    for(auto it = edges.first; it != edges.second; ++it)
-    {
-      graph_edge_t k = *it;
-      edge_ptr n = m_graph[k];
-      assert(n);
-
-      m_edges.insert({n, k});
-    }
-#if !defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
   }
 
   auto add_node_impl(node_ptr n)
@@ -888,10 +937,10 @@ struct OSSIA_EXPORT graph_base : graph_interface
     reset_inlet_channels(*n);
 
     auto vtx = boost::add_vertex(n, m_graph);
-    // m_nodes.insert({std::move(n), vtx});
+    n->graph_order = ++m_last_order;
     m_node_list.push_back(n.get());
+    m_nodes.insert({std::move(n), vtx});
     m_dirty = true;
-    recompute_maps();
     return vtx;
   }
 
@@ -903,8 +952,22 @@ struct OSSIA_EXPORT graph_base : graph_interface
     }
   }
 
+  //! The cables of a node that are off: its ports do not list them.
+  [[nodiscard]] ossia::small_vector<graph_edge*, 8>
+  edges_off(const graph_node& n) const final override
+  {
+    ossia::small_vector<graph_edge*, 8> res;
+    for(auto [e, end] = boost::edges(m_graph); e != end && res.size() < n.cables_off; ++e)
+      if(const auto& edge = m_graph[*e];
+         edge && edge->off && (edge->in_node.get() == &n || edge->out_node.get() == &n))
+        res.push_back(edge.get());
+    return res;
+  }
+
   void remove_node(const node_ptr& n) final override
   {
+    for(auto edge : edges_off(*n))
+      disconnect(edge);
     for_each_inlet(*n, [&](auto& port) {
       auto s = port.sources;
       for(auto edge : s)
@@ -919,15 +982,15 @@ struct OSSIA_EXPORT graph_base : graph_interface
     auto it = m_nodes.find(n);
     if(it != m_nodes.end())
     {
-      auto vtx = boost::vertices(m_graph);
-      if(std::find(vtx.first, vtx.second, it->second) != vtx.second)
-      {
-        boost::clear_vertex(it->second, m_graph);
-        remove_vertex(it->second, m_graph);
+      const graph_vertex_t removed = it->second;
+      boost::clear_vertex(removed, m_graph);
+      remove_vertex(removed, m_graph);
+      m_nodes.erase(it);
 
-        recompute_maps();
-      }
-      // no need to erase it since it won't be here after recompute_maps
+      // The vertices are indices: the next ones took a step back
+      for(auto& [node, vtx] : m_nodes)
+        if(vtx > removed)
+          --vtx;
     }
     ossia::remove_one(m_node_list, n.get());
     m_dirty = true;
@@ -954,7 +1017,6 @@ struct OSSIA_EXPORT graph_base : graph_interface
 
       // TODO check that two edges can be added
       boost::add_edge(in_vtx, out_vtx, edge, m_graph);
-      recompute_maps();
       m_dirty = true;
     }
   }
@@ -968,18 +1030,24 @@ struct OSSIA_EXPORT graph_base : graph_interface
   {
     if(edge)
     {
+      const auto it = m_nodes.find(edge->in_node);
+      const auto source = edge->out_node;
+      const auto out = edge->out;
       edge->clear();
-      auto it = m_edges.find(edge);
-      if(it != m_edges.end())
+      if(source && any_of_outlet(*source, [&](const outlet& o) { return &o == out; }))
+        out->update_fallback();
+      if(it == m_nodes.end())
+        return;
+
+      // Edges go from the node which receives to the one which sends
+      auto [e, end] = boost::out_edges(it->second, m_graph);
+      e = std::find_if(
+          e, end, [&](const graph_edge_t& k) { return m_graph[k].get() == edge; });
+      if(e != end)
       {
-        auto edg = boost::edges(m_graph);
-        if(std::find(edg.first, edg.second, it->second) != edg.second)
-        {
-          boost::remove_edge(it->second, m_graph);
-          recompute_maps();
-        }
+        const std::shared_ptr<graph_edge> keep = m_graph[*e];
+        boost::remove_edge(e, m_graph);
         m_dirty = true;
-        // no need to erase it since it won't be here after recompute_maps
       }
     }
   }
@@ -988,9 +1056,10 @@ struct OSSIA_EXPORT graph_base : graph_interface
   {
     // TODO clear all the connections, ports, etc, to ensure that there is no
     // shared_ptr loop
-    for(auto& edge : m_edges)
+    for(auto [e, end] = boost::edges(m_graph); e != end; ++e)
     {
-      edge.first->clear();
+      if(const auto& edge = m_graph[*e])
+        edge->clear();
     }
     for(auto& node : m_nodes)
     {
@@ -999,16 +1068,43 @@ struct OSSIA_EXPORT graph_base : graph_interface
     m_dirty = true;
     m_nodes.clear();
     m_node_list.clear();
-    m_edges.clear();
     m_graph.clear();
   }
 
   void mark_dirty() final override { m_dirty = true; }
 
+  //! Whether an audio port may start or stop using its address, and with it the
+  //! buses that order the nodes, along with this cable.
+  static bool changes_buses(const graph_edge& edge) noexcept
+  {
+    const auto has_bus = [](const auto* port) {
+      return port && port->which() == audio_port::which && port->address;
+    };
+    return has_bus(edge.in) || has_bus(edge.out);
+  }
+
+  //! Once the nodes are sorted: which cables need another sort when they are
+  //! turned on or off. \p order is empty if there is a cycle.
+  void watch_cables(std::span<const graph_vertex_t> order)
+  {
+    const bool sorted = order.size() == boost::num_vertices(m_graph);
+    m_positions.resize(order.size());
+    if(sorted)
+      for(std::size_t i = 0; i < order.size(); i++)
+        m_positions[order[i]] = i;
+    for(auto [e, end] = boost::edges(m_graph); e != end; ++e)
+    {
+      auto& edge = *m_graph[*e];
+      const bool against = sorted && edge.off && !edge.delayed()
+                           && m_positions[(*e).m_target] >= m_positions[(*e).m_source];
+      edge.sort_again
+          = !sorted || against || changes_buses(edge) ? &m_dirty : nullptr;
+    }
+  }
+
   ~graph_base() override { clear(); }
 
   node_map m_nodes;
-  edge_map m_edges;
 #if defined(OSSIA_FREESTANDING)
   ossia::small_vector<ossia::graph_node*, 16> m_node_list;
 #else
@@ -1016,7 +1112,9 @@ struct OSSIA_EXPORT graph_base : graph_interface
 #endif
 
   graph_t m_graph;
+  std::vector<std::size_t> m_positions;
 
+  uint64_t m_last_order{};
   bool m_dirty{};
 };
 }

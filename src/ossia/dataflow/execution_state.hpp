@@ -63,6 +63,16 @@ struct OSSIA_EXPORT execution_state : public Nano::Observer
   //! still held, for when it stops reading the address while bound to it
   void release_held_notes(const ossia::inlet& port);
 
+  //! The notes a device it is bound to gave to an inlet, null if none
+  const ossia::midi_note_tracker* held_notes(const ossia::inlet& port) const noexcept;
+
+  //! How an inlet reads its address: a combination of inlet::source_flags. Only
+  //! a change of address_listened, for a value inlet, can allocate.
+  void set_address_use(ossia::inlet& port, uint8_t flags);
+
+  //! What reached the parameter for an inlet with address_mixed
+  void copy_new_values(ossia::net::parameter_base& param, ossia::inlet& in);
+
   const ossia::small_vector<ossia::net::device_base*, 4>& exec_devices() const noexcept
   {
     return m_devices_exec;
@@ -95,7 +105,8 @@ struct OSSIA_EXPORT execution_state : public Nano::Observer
   //! Once the states of a tick have run: what they sent to addresses reaches
   //! the nodes of that tick.
   void apply_states();
-  //! Changes when the audio devices get or lose buses.
+  //! Changes when the audio devices get or lose buses, and when an inlet starts or
+  //! stops reading its address.
   [[nodiscard]] uint64_t audio_buses_revision() const noexcept;
 
   void clear_devices();
@@ -212,5 +223,6 @@ private:
   friend struct state_exec_visitor;
 
   std::unique_ptr<execution_state_policy> m_policy;
+  uint64_t m_addressUses{};
 };
 }

@@ -23,7 +23,7 @@
 namespace ossia
 {
 using filtered_graph_t = std::decay_t<decltype(boost::filtered_graph(
-    std::declval<graph_t>(), no_delay_edges{nullptr}))>;
+    std::declval<graph_t>(), ordering_edges{nullptr}))>;
 template <typename UpdateImpl, typename TickImpl>
 struct graph_static final
     : public graph_util
@@ -43,6 +43,7 @@ public:
     m_topo_order_cache.reserve(1024);
     m_color_map_cache.reserve(1024);
     m_stack_cache.reserve(1024);
+    m_positions.reserve(1024);
 #endif
   }
   ~graph_static() override { clear(); }
@@ -50,7 +51,7 @@ public:
   void sort_all_nodes(const graph_t& gr)
   {
     sort_all_nodes(gr, [&] {
-      auto view = boost::filtered_graph{gr, no_delay_edges{&gr}};
+      auto view = boost::filtered_graph{gr, ordering_edges{&gr}};
       custom_topological_sort<graph_t>(
           view, std::back_inserter(m_topo_order_cache), m_color_map_cache,
           m_stack_cache);
@@ -98,22 +99,19 @@ public:
     }
     catch(const boost::not_a_dag&)
     {
-      m_all_nodes.clear();
-      m_nodes_without_ports = 0;
+      not_sorted();
       ossia::logger().error(
           "Execution graph is not a DAG, nothing will execute: {}",
           graph_util::describe_immediate_cycle(gr));
     }
     catch(const std::exception& e)
     {
-      m_all_nodes.clear();
-      m_nodes_without_ports = 0;
+      not_sorted();
       ossia::logger().error("Execution graph could not be sorted: {}", e.what());
     }
     catch(...)
     {
-      m_all_nodes.clear();
-      m_nodes_without_ports = 0;
+      not_sorted();
       ossia::logger().error("Execution graph could not be sorted");
     }
   }
@@ -127,28 +125,19 @@ public:
       if(m_dirty || buses != m_buses_revision)
       {
         update_fun(*this, e.exec_devices());
-        m_enabled_cache.clear();
+        watch_cables(m_topo_order_cache);
         m_dirty = false;
         m_buses_revision = buses;
       }
 
       // Filter disabled nodes (through strict relationships).
+      m_enabled_cache.clear();
       m_enabled_cache.reserve(m_nodes.size());
+      m_disabled_cache.reserve(m_nodes.size());
 
       for(auto node : m_all_nodes)
-      {
-        ossia::graph_node& ptr = *node;
-        if(ptr.enabled())
-        {
-          m_enabled_cache.insert(&ptr);
-        }
-        else
-        {
-          auto it = m_enabled_cache.find(&ptr);
-          if(it != m_enabled_cache.end())
-            m_enabled_cache.erase(it);
-        }
-      }
+        if(node->enabled())
+          m_enabled_cache.push_back(node);
 
       disable_strict_nodes_rec(m_enabled_cache, m_disabled_cache);
 
@@ -198,8 +187,15 @@ protected:
   void print(std::ostream& stream) override { print_graph(m_graph, stream); }
 
 private:
-  node_flat_set m_enabled_cache;
-  node_flat_set m_disabled_cache;
+  void not_sorted() noexcept
+  {
+    m_all_nodes.clear();
+    m_nodes_without_ports = 0;
+    m_topo_order_cache.clear();
+  }
+
+  std::vector<graph_node*> m_enabled_cache;
+  std::vector<graph_node*> m_disabled_cache;
   uint64_t m_buses_revision{};
 
   friend class ::DataflowTest;
@@ -325,7 +321,7 @@ struct bus_order
         if(cur.edge < edges.size())
         {
           const auto& e = edges[cur.edge++];
-          if(e.get_property()->delayed())
+          if(const auto& cable = *e.get_property(); cable.delayed() || cable.off)
             continue;
           next = e.get_target();
         }
@@ -437,7 +433,9 @@ private:
   //! that are enabled: see init_inlet.
   static bool may_read(const ossia::inlet& in) noexcept
   {
-    return in.sources.empty()
+    if(in.flags & ossia::inlet::address_off)
+      return false;
+    return (in.flags & ossia::inlet::address_mixed) || in.sources.empty()
            || ossia::any_of(in.sources, [](const ossia::graph_edge* e) {
       return !e->con.target<ossia::immediate_strict_connection>() && !e->delayed();
     });
@@ -481,7 +479,7 @@ private:
   }
 
   //! Marks in m_seen `node` and all the nodes it runs after. The delayed cables
-  //! do not order their nodes.
+  //! and those that are off do not order their nodes.
   void visit_dependencies(graph_vertex_t node, const ossia::graph_t& graph)
   {
     m_seen.assign(boost::num_vertices(graph), false);
@@ -495,7 +493,7 @@ private:
         continue;
       m_seen[v] = true;
       for(const auto& e : graph.out_edge_list(v))
-        if(!e.get_property()->delayed())
+        if(const auto& cable = *e.get_property(); !cable.delayed() && !cable.off)
           m_vertices.push_back(e.get_target());
       for(int d = m_lists[v].first; d >= 0; d = m_dependencies[d].next)
         m_vertices.push_back(m_dependencies[d].before);
@@ -535,6 +533,14 @@ struct simple_update
   }
 };
 
+//! With what the addresses will add, which has to be as if the cables that are
+//! off were not there
+inline void copy_cables_on(const graph_t& from, graph_t& to)
+{
+  to = from;
+  boost::remove_edge_if([&to](const auto& e) { return to[e]->off; }, to);
+}
+
 struct bfs_update
 {
 public:
@@ -555,9 +561,11 @@ public:
     const auto N = boost::num_vertices(m_graph);
     // m_color.clear();
     // m_color.reserve(N);
-    m_sub_graph = m_graph;
+    copy_cables_on(m_graph, m_sub_graph);
 
     g.sort_all_nodes(m_graph);
+    if(m_all_nodes.size() != N)
+      return;
     // m_active_nodes is in topo order
 
     for(std::size_t i = 0; i < N; i++)
@@ -667,15 +675,12 @@ public:
   template <typename Graph_T, typename DevicesT>
   void operator()(Graph_T& g, const DevicesT& devices)
   {
-    m_sub_graph = g.m_graph;
+    copy_cables_on(g.m_graph, m_sub_graph);
 
     g.sort_all_nodes(m_sub_graph);
 
-    impl.update(m_sub_graph);
-
-    tc_add_addresses(g, g.m_graph, m_sub_graph, g.m_nodes, g.m_all_nodes, impl, devices);
-
-    g.sort_all_nodes(m_sub_graph);
+    if(tc_add_addresses(g, g.m_nodes, g.m_all_nodes, devices))
+      g.sort_all_nodes(m_sub_graph);
     m_loops.mark_loops(g.m_graph, devices, g.m_topo_order_cache);
   }
 
@@ -684,12 +689,24 @@ public:
 private:
   bus_order m_loops;
 
-  template <
-      typename BaseGraph, typename TCGraph, typename NodeMap, typename AllNodes,
-      typename TC, typename Devices>
-  static void tc_add_addresses(
-      auto& impl, BaseGraph& m_graph, TCGraph& m_sub_graph, NodeMap& m_nodes,
-      AllNodes& m_all_nodes, TC& tc, Devices& devices)
+  //! The nodes in the order they were sorted, of which a port has an address.
+  struct addressed_node
+  {
+    ossia::graph_node* node{};
+    bool in{}, out{};
+  };
+  std::vector<addressed_node> m_addressed;
+
+  //! Between two nodes which are not connected, what one writes to an address
+  //! the other reads makes an edge. Only the nodes with addresses are looked
+  //! at, and the transitive closure, which costs far more than the rest, is
+  //! only made once two of them have one in common.
+  //!
+  //! Returns whether there is such an edge.
+  template <typename Devices>
+  bool tc_add_addresses(
+      auto& g, auto& nodes, const std::vector<graph_node*>& all_nodes,
+      const Devices& devices)
   {
     // m_active_nodes is in topo order
 
@@ -713,57 +730,63 @@ private:
     // check if there is a path from one to the other. Problem: [a -> b]  [b ->
     // a] : which comes first ? one has to resolve the ambiguity manually.
 
-    for(std::size_t i = 0; i < m_all_nodes.size(); i++)
+    const auto has_address = [](const auto& port) { return bool(port.address); };
+    m_addressed.clear();
+    for(ossia::graph_node* n : all_nodes)
+      if(const addressed_node a{
+             n, any_of_inlet(*n, has_address), any_of_outlet(*n, has_address)};
+         a.in || a.out)
+        m_addressed.push_back(a);
+
+    bool added = false;
+    bool closed = false;
+    for(std::size_t i = 0; i < m_addressed.size(); i++)
     {
-      ossia::graph_node* n1 = m_all_nodes[i];
-      for(std::size_t j = i + 1; j < m_all_nodes.size(); j++)
+      const auto& n1 = m_addressed[i];
+      for(std::size_t j = i + 1; j < m_addressed.size(); j++)
       {
-        ossia::graph_node* n2 = m_all_nodes[j];
+        const auto& n2 = m_addressed[j];
 
-        auto source_vtx = m_nodes.find(n1)->second;
-        auto sink_vtx = m_nodes.find(n2)->second;
-        if(tc.has_edge(source_vtx, sink_vtx))
-          continue;
-        if(tc.has_edge(sink_vtx, source_vtx))
-          continue;
-
-        if(graph_util::find_address_connection(*n1, *n2, devices))
+        ossia::graph_node *source{}, *sink{};
+        if(n1.out && n2.in
+           && graph_util::find_address_connection(*n1.node, *n2.node, devices))
         {
-          auto src_it = m_nodes.find(n1);
-          auto sink_it = m_nodes.find(n2);
-          auto edge = impl.allocate_edge(
-              ossia::dependency_connection{}, ossia::outlet_ptr{}, ossia::inlet_ptr{},
-              src_it->first, sink_it->first);
-          boost::add_edge(sink_it->second, src_it->second, edge, m_sub_graph);
-          tc.update(m_sub_graph);
-
-#if defined(OSSIA_GRAPH_DEBUG)
-          print_graph(transitive_closure, std::cout);
-          auto all_nodes_old = std::move(m_all_nodes);
-          m_all_nodes.clear();
-          sort_all_nodes(sub_graph);
-          m_all_nodes = std::move(all_nodes_old);
-#endif
+          source = n1.node;
+          sink = n2.node;
         }
-        else if(graph_util::find_address_connection(*n2, *n1, devices))
+        else if(
+            n2.out && n1.in
+            && graph_util::find_address_connection(*n2.node, *n1.node, devices))
         {
-          auto src_it = m_nodes.find(n2);
-          auto sink_it = m_nodes.find(n1);
-          auto edge = impl.allocate_edge(
-              ossia::dependency_connection{}, ossia::outlet_ptr{}, ossia::inlet_ptr{},
-              src_it->first, sink_it->first);
-          boost::add_edge(sink_it->second, src_it->second, edge, m_sub_graph);
-          tc.update(m_sub_graph);
-
-#if defined(OSSIA_GRAPH_DEBUG)
-          auto all_nodes_old = std::move(m_all_nodes);
-          m_all_nodes.clear();
-          sort_all_nodes(sub_graph);
-          m_all_nodes = std::move(all_nodes_old);
-#endif
+          source = n2.node;
+          sink = n1.node;
         }
+        else
+        {
+          continue;
+        }
+
+        if(!closed)
+        {
+          impl.update(m_sub_graph);
+          closed = true;
+        }
+
+        const auto src_it = nodes.find(source);
+        const auto sink_it = nodes.find(sink);
+        if(impl.has_edge(src_it->second, sink_it->second)
+           || impl.has_edge(sink_it->second, src_it->second))
+          continue;
+
+        auto edge = g.allocate_edge(
+            ossia::dependency_connection{}, ossia::outlet_ptr{}, ossia::inlet_ptr{},
+            src_it->first, sink_it->first);
+        boost::add_edge(sink_it->second, src_it->second, edge, m_sub_graph);
+        impl.update(m_sub_graph);
+        added = true;
       }
     }
+    return added;
   }
 };
 

@@ -35,7 +35,8 @@ struct transport_fixture
     auto rse = add_event(*root_start);
     auto ree = add_event(*root_end);
     root = time_interval::create(
-        {}, *rse, *ree, time_value{100000}, time_value{100000}, time_value{100000});
+        {}, *rse, *ree, ossia::time_value{100000}, ossia::time_value{100000},
+        ossia::time_value{100000});
     root->add_time_process(sc);
 
     e0 = add_event(*sc->get_start_time_sync());
@@ -44,10 +45,10 @@ struct transport_fixture
     e3 = add_event(*new_sync(true));
     e4 = add_event(*new_sync(false));
 
-    A = interval(*e0, *e1, 313, 313, time_value{313});
+    A = interval(*e0, *e1, 313, 313, ossia::time_value{313});
     B = interval(*e1, *e2, 263, 0, Infinite);
     C = interval(*e2, *e3, 272, 0, Infinite);
-    D = interval(*e3, *e4, 243, 243, time_value{243});
+    D = interval(*e3, *e4, 243, 243, ossia::time_value{243});
   }
 
   static std::shared_ptr<time_event> add_event(time_sync& sync)
@@ -67,11 +68,11 @@ struct transport_fixture
     return sync;
   }
 
-  std::shared_ptr<time_interval>
-  interval(time_event& s, time_event& e, int64_t nominal, int64_t min, time_value max)
+  std::shared_ptr<time_interval> interval(
+      time_event& s, time_event& e, int64_t nominal, int64_t min, ossia::time_value max)
   {
     auto itv = time_interval::create(
-        {}, s, e, time_value{nominal}, time_value{min}, max);
+        {}, s, e, ossia::time_value{nominal}, ossia::time_value{min}, max);
     sc->add_time_interval(itv);
     return itv;
   }
@@ -79,7 +80,7 @@ struct transport_fixture
   void tick_to(int64_t date)
   {
     while(root->get_date().impl < date)
-      root->tick(time_value{1}, token_request{});
+      root->tick(ossia::time_value{1}, token_request{});
   }
 };
 
@@ -89,14 +90,14 @@ void play_from_here_twice(bool transport)
 
   // Play from here inside C...
   f.root->start();
-  f.root->offset(time_value{700});
+  f.root->offset(ossia::time_value{700});
   f.tick_to(750);
 
   // ... then, without stopping, from inside A.
   if(transport)
-    f.root->transport(time_value{200});
+    f.root->transport(ossia::time_value{200});
   else
-    f.root->offset(time_value{200});
+    f.root->offset(ossia::time_value{200});
 
   CHECK(f.e2->get_status() == time_event::status::NONE);
   CHECK(f.e3->get_status() == time_event::status::NONE);
@@ -130,14 +131,14 @@ TEST_CASE("transport forward again after going back", "[scenario][transport]")
 {
   transport_fixture f;
   f.root->start();
-  f.root->offset(time_value{200});
+  f.root->offset(ossia::time_value{200});
   f.tick_to(250);
-  f.root->transport(time_value{700});
+  f.root->transport(ossia::time_value{700});
 
   CHECK(f.e1->get_status() == time_event::status::HAPPENED);
   CHECK(f.e2->get_status() == time_event::status::HAPPENED);
   f.tick_to(750);
-  CHECK(f.C->get_date() > time_value{124});
+  CHECK(f.C->get_date() > ossia::time_value{124});
 }
 
 TEST_CASE("an interval stopped after an offset starts again from its beginning", "[scenario][transport]")
@@ -146,16 +147,16 @@ TEST_CASE("an interval stopped after an offset starts again from its beginning",
 
   // Play from here inside B
   f.root->start();
-  f.root->offset(time_value{400});
+  f.root->offset(ossia::time_value{400});
   f.tick_to(450);
-  REQUIRE(f.B->get_date() > time_value{100});
+  REQUIRE(f.B->get_date() > ossia::time_value{100});
 
   f.sc->request_stop_interval(*f.B);
   f.tick_to(460);
   f.sc->request_start_interval(*f.B);
   f.tick_to(470);
   CHECK(f.B->running());
-  CHECK(f.B->get_date() < time_value{50});
+  CHECK(f.B->get_date() < ossia::time_value{50});
 }
 
 namespace
@@ -196,16 +197,16 @@ struct midi_clip
 TEST_CASE("a clip reached after a seek holds its first note", "[scenario][transport]")
 {
   transport_fixture f;
-  midi_clip b{*f.B, {time_value{0}, time_value{100}, 72, 100}};
+  midi_clip b{*f.B, {ossia::time_value{0}, ossia::time_value{100}, 72, 100}};
   const int64_t to = GENERATE(100, 350);
   CAPTURE(to);
 
   f.root->start();
   f.tick_to(10);
-  f.root->transport(time_value{to});
+  f.root->transport(ossia::time_value{to});
   while(f.root->get_date().impl < 380)
   {
-    f.root->tick(time_value{10}, token_request{});
+    f.root->tick(ossia::time_value{10}, token_request{});
     b.run();
   }
   CHECK(b.note_ons == 1);
@@ -231,7 +232,7 @@ TEST_CASE("a seek to the start while playing plays from the start", "[scenario][
 
   f.tick_to(20);
   CHECK(f.A->running());
-  CHECK(f.A->get_date() >= time_value{19});
+  CHECK(f.A->get_date() >= ossia::time_value{19});
   CHECK_FALSE(f.B->running());
 
   f.tick_to(330);
@@ -274,7 +275,7 @@ struct nested_scenario
     sc->add_time_sync(s2);
     auto e1 = transport_fixture::add_event(*s1);
     auto e2 = transport_fixture::add_event(*s2);
-    const time_value d{100};
+    const ossia::time_value d{100};
     first = time_interval::create({}, *e0, *e1, d, d, d);
     second = time_interval::create({}, *e1, *e2, d, d, d);
     sc->add_time_interval(first);
@@ -296,9 +297,9 @@ TEST_CASE(
   auto a = count_in(*f.A), b = count_in(*f.B), c = count_in(*f.C);
   auto seek = [&](int64_t date) {
     if(by_offset)
-      f.root->offset(time_value{date});
+      f.root->offset(ossia::time_value{date});
     else
-      f.root->transport(time_value{date});
+      f.root->transport(ossia::time_value{date});
   };
 
   f.root->start();
@@ -357,9 +358,9 @@ TEST_CASE(
   REQUIRE(n.in_first->starts == 1);
 
   if(by_offset)
-    f.root->offset(time_value{to});
+    f.root->offset(ossia::time_value{to});
   else
-    f.root->transport(time_value{to});
+    f.root->transport(ossia::time_value{to});
   CHECK(n.in_first->stops == 1);
   CHECK(n.in_second->stops == 0);
 
@@ -380,7 +381,7 @@ TEST_CASE("a loop stops only what plays when it wraps", "[scenario][transport]")
   transport_fixture f;
   auto a = count_in(*f.A), b = count_in(*f.B);
   f.sc->set_loops(true);
-  f.sc->set_loop_duration(time_value{200});
+  f.sc->set_loop_duration(ossia::time_value{200});
   f.root->start();
   f.tick_to(450);
   CHECK(a->starts == 3);
@@ -393,21 +394,21 @@ TEST_CASE("a seek to the start and the notes of MIDI clips", "[scenario][transpo
   const bool by_offset = GENERATE(true, false);
   CAPTURE(by_offset);
   transport_fixture f;
-  midi_clip a{*f.A, {time_value{10}, time_value{200}, 60, 100}};
-  midi_clip b{*f.B, {time_value{0}, time_value{100}, 72, 100}};
+  midi_clip a{*f.A, {ossia::time_value{10}, ossia::time_value{200}, 60, 100}};
+  midi_clip b{*f.B, {ossia::time_value{0}, ossia::time_value{100}, 72, 100}};
   auto run_to = [&](int64_t date) {
     while(f.root->get_date().impl < date)
     {
-      f.root->tick(time_value{10}, token_request{});
+      f.root->tick(ossia::time_value{10}, token_request{});
       a.run();
       b.run();
     }
   };
   auto seek = [&](int64_t date) {
     if(by_offset)
-      f.root->offset(time_value{date});
+      f.root->offset(ossia::time_value{date});
     else
-      f.root->transport(time_value{date});
+      f.root->transport(ossia::time_value{date});
   };
 
   f.root->start();

@@ -31,18 +31,35 @@ namespace ossia
  * Tracking keeps no summary of the table up to date: that would be paid on
  * every message, for the sake of a release that happens once.
  *
- * The damper pedal is tracked along: notes released under a pedal that stays
- * down ring forever just as well.
+ * The pedals that hold notes are tracked along (damper, sostenuto and hold 2):
+ * notes released under a pedal that stays down ring forever just as well.
  */
 struct midi_note_tracker
 {
   static constexpr int channels = 16;
   static constexpr int pitches = 128;
+  static constexpr std::array<uint8_t, 3> pedal_controllers{64, 66, 69};
+
+  //! In pedal_controllers, -1 for a controller that holds nothing.
+  static constexpr int pedal_index(uint32_t controller) noexcept
+  {
+    switch(controller)
+    {
+      case 64:
+        return 0;
+      case 66:
+        return 1;
+      case 69:
+        return 2;
+      default:
+        return -1;
+    }
+  }
 
   //! Bit (channel * 128 + pitch)
   std::array<uint64_t, channels * pitches / 64> notes{};
-  //! Channels whose damper pedal (CC 64) is down
-  uint16_t damper{};
+  //! The pedals that are down: bit (pedal_index * 16 + channel)
+  uint64_t pedals{};
   //! UMP groups that carried a note on or a pedal. Only ever grows: it says
   //! where to send the note offs, not whether there is something to stop.
   uint16_t groups{};
@@ -52,10 +69,20 @@ struct midi_note_tracker
   //! Looks at the whole table: for when a stream is cut, not for every tick.
   [[nodiscard]] bool empty() const noexcept
   {
-    uint64_t any = damper;
+    uint64_t any = pedals;
     for(uint64_t w : notes)
       any |= w;
     return any == 0;
+  }
+
+  //! What either holds
+  void merge(const midi_note_tracker& other) noexcept
+  {
+    for(std::size_t i = 0; i < notes.size(); i++)
+      notes[i] |= other.notes[i];
+    pedals |= other.pedals;
+    groups |= other.groups;
+    midi1 |= other.midi1;
   }
 
   void clear() noexcept { *this = midi_note_tracker{}; }
@@ -74,7 +101,7 @@ struct midi_note_tracker
   void track(const libremidi::ump* it, const libremidi::ump* end) noexcept
   {
     uint32_t cur_groups = groups;
-    uint32_t cur_damper = damper;
+    uint64_t cur_pedals = pedals;
     bool cur_midi1 = midi1;
 
     for(; it != end; ++it)
@@ -107,11 +134,14 @@ struct midi_note_tracker
           cur_midi1 = is_midi1;
         }
       }
-      else if(status == 0xB && ((w >> 8) & 0x7F) == 64)
+      else if(status == 0xB)
       {
-        const uint32_t channel = (w >> 16) & 0xF;
+        const int pedal = pedal_index((w >> 8) & 0x7F);
+        if(pedal < 0)
+          continue;
+        const uint32_t key = pedal * channels + ((w >> 16) & 0xF);
         const bool down = is_midi1 ? (w & 0x7F) >= 64 : it->data[1] >= 0x80000000u;
-        cur_damper = (cur_damper & ~(1u << channel)) | (uint32_t(down) << channel);
+        cur_pedals = (cur_pedals & ~(uint64_t(1) << key)) | (uint64_t(down) << key);
         if(down)
         {
           cur_groups |= 1u << ((w >> 24) & 0xF);
@@ -121,7 +151,7 @@ struct midi_note_tracker
     }
 
     groups = uint16_t(cur_groups);
-    damper = uint16_t(cur_damper);
+    pedals = cur_pedals;
     midi1 = cur_midi1;
   }
 
@@ -138,13 +168,15 @@ struct midi_note_tracker
     {
       const auto group = uint8_t(std::countr_zero(gs));
 
-      for(uint32_t cs = damper; cs != 0; cs &= cs - 1)
+      for(uint64_t ps = pedals; ps != 0; ps &= ps - 1)
       {
-        const auto channel = uint8_t(std::countr_zero(cs));
+        const int key = std::countr_zero(ps);
+        const auto channel = uint8_t(key % channels);
+        const auto controller = pedal_controllers[key / channels];
         push(
             out, timestamp, midi1,
-            midi1 ? int64_t(cmidi2_ump_midi1_cc(group, channel, 64, 0))
-                  : cmidi2_ump_midi2_cc(group, channel, 64, 0));
+            midi1 ? int64_t(cmidi2_ump_midi1_cc(group, channel, controller, 0))
+                  : cmidi2_ump_midi2_cc(group, channel, controller, 0));
       }
 
       for(uint8_t channel = 0; channel < channels; channel++)
@@ -184,6 +216,105 @@ private:
       cmidi2_reverse(msg, u.data);
     u.timestamp = timestamp;
     out.push_back(u);
+  }
+};
+
+/**
+ * The same, with the notes and pedals of each UMP group apart: for what lets an
+ * end through or not according to what is held.
+ */
+struct midi_group_tracker
+{
+  static constexpr int groups = 16;
+  static constexpr std::size_t words
+      = std::tuple_size_v<decltype(midi_note_tracker::notes)> + 1;
+
+  //! In midi_note_tracker::notes, then the pedals
+  struct key
+  {
+    uint8_t group{};
+    uint8_t word{};
+    uint64_t bit{};
+  };
+
+  std::array<midi_note_tracker, groups> held{};
+  //! The groups that carried something since clear()
+  uint16_t used{};
+
+  [[nodiscard]] static uint64_t& word_of(midi_note_tracker& t, std::size_t w) noexcept
+  {
+    return w < t.notes.size() ? t.notes[w] : t.pedals;
+  }
+  [[nodiscard]] static uint64_t
+  word_of(const midi_note_tracker& t, std::size_t w) noexcept
+  {
+    return w < t.notes.size() ? t.notes[w] : t.pedals;
+  }
+
+  [[nodiscard]] bool holds(const key& k) const noexcept
+  {
+    return word_of(held[k.group], k.word) & k.bit;
+  }
+
+  void forget(const key& k) noexcept { word_of(held[k.group], k.word) &= ~k.bit; }
+
+  void hold(int group, std::size_t word, uint64_t bits, bool midi1) noexcept
+  {
+    auto& t = held[group];
+    word_of(t, word) |= bits;
+    t.groups = uint16_t(1u << group);
+    t.midi1 = midi1;
+    used |= t.groups;
+  }
+  void hold(int group, const midi_note_tracker& t) noexcept
+  {
+    held[group] = t;
+    used |= uint16_t(1u << group);
+  }
+
+  //! What either holds
+  void merge(const midi_group_tracker& other) noexcept
+  {
+    other.for_each_used([&](int g) { held[g].merge(other.held[g]); });
+    used |= other.used;
+  }
+
+  template <typename F>
+  void for_each_used(F&& f) const
+  {
+    for(uint32_t gs = used; gs != 0; gs &= gs - 1)
+      f(std::countr_zero(gs));
+  }
+
+  [[nodiscard]] bool empty() const noexcept
+  {
+    bool res = true;
+    for_each_used([&](int g) { res = res && held[g].empty(); });
+    return res;
+  }
+
+  void clear() noexcept
+  {
+    for_each_used([&](int g) { held[g].clear(); });
+    used = 0;
+  }
+
+  void track(const libremidi::ump& m) noexcept
+  {
+    const uint32_t w = m.data[0];
+    constexpr uint32_t channel_voice = (1u << CMIDI2_MESSAGE_TYPE_MIDI_1_CHANNEL)
+                                       | (1u << CMIDI2_MESSAGE_TYPE_MIDI_2_CHANNEL);
+    if(!((channel_voice >> (w >> 28)) & 1))
+      return;
+    const int g = (w >> 24) & 0xF;
+    held[g].track(m);
+    used |= uint16_t(held[g].groups);
+  }
+
+  template <typename Messages>
+  void release(Messages& out, int64_t timestamp = 0) const
+  {
+    for_each_used([&](int g) { held[g].release(out, timestamp); });
   }
 };
 }
