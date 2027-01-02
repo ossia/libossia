@@ -268,6 +268,9 @@ class udp_guarded_receiver : public std::enable_shared_from_this<udp_guarded_rec
 {
 public:
   using callback = std::function<void(const char*, std::size_t)>;
+  //! With the endpoint the datagram comes from
+  using callback_from = std::function<void(
+      const char*, std::size_t, const boost::asio::ip::udp::endpoint&)>;
 
   udp_guarded_receiver(
       const inbound_socket_configuration& conf, boost::asio::io_context& ctx)
@@ -293,6 +296,13 @@ public:
   }
 
   void receive(callback f)
+  {
+    receive_from([f = std::move(f)](
+                     const char* data, std::size_t sz,
+                     const boost::asio::ip::udp::endpoint&) { f(data, sz); });
+  }
+
+  void receive_from(callback_from f)
   {
     ossia::lock_t lock{m_mutex};
     m_callback = std::move(f);
@@ -347,7 +357,7 @@ private:
         return;
       try
       {
-        m_callback(m_socket.m_data, sz);
+        m_callback(m_socket.m_data, sz, m_sender);
       }
       catch(const std::exception& e)
       {
@@ -368,7 +378,7 @@ private:
   ossia::call_gate m_calls;
   udp_receive_socket m_socket;
   boost::asio::ip::udp::endpoint m_sender;
-  callback m_callback;
+  callback_from m_callback;
 };
 
 class udp_send_socket

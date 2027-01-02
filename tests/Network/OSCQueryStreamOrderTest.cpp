@@ -775,6 +775,51 @@ TEST_CASE("test_oscquery_stream_echo_while_it_starts", "[oscquery]")
   CHECK(all == std::vector<float>{1.f, 2.f});
 }
 
+TEST_CASE("test_oscquery_stream_crossing_answer_while_it_starts", "[oscquery]")
+{
+  // A local value waits for the stream, and the client writes another one,
+  // which crossed it: the answer of set_crossing_window comes after the value
+  // that waits, and the client ends on the value of the server
+  const uint16_t osc = 1850, ws = 5850, udp = 10846;
+  exposed_device d{true, osc, ws};
+  d.asio_server->set_crossing_window(10s);
+  recording_sink sink{udp};
+  paused_ws_client c{ws};
+  REQUIRE(c.connected);
+
+  c.send_text(start_streaming(udp));
+  std::string ping;
+  REQUIRE(next_ping(c, ping));
+
+  d.f->push_value(1.f);
+  // "/f 2.0", over the WebSocket, which identifies the client
+  c.send_frame(0x2, std::string("/f\0\0,f\0\0\x40\0\0\0", 12));
+  const auto until = clock_type::now() + 3s;
+  while(d.f->value() != ossia::value{2.f} && clock_type::now() < until)
+    std::this_thread::sleep_for(1ms);
+  REQUIRE(d.f->value() == ossia::value{2.f});
+
+  c.send_frame(0xA, ping);
+  // What went over the WebSocket comes before what goes over UDP
+  std::vector<float> on_ws;
+  paused_ws_client::frame f;
+  const auto deadline = clock_type::now() + 3s;
+  while(on_ws.size() + sink.received().size() < 2 && clock_type::now() < deadline)
+  {
+    if(c.read_frame(f, clock_type::now() + 10ms))
+    {
+      if(f.opcode == 0x9)
+        c.send_frame(0xA, f.payload);
+      else if(is_f(f))
+        on_ws.push_back(recording_sink::decode(f.payload.data() + 8));
+    }
+  }
+  auto all = on_ws;
+  for(float v : sink.received())
+    all.push_back(v);
+  CHECK(all == std::vector<float>{1.f, 2.f});
+}
+
 TEST_CASE("test_oscquery_stream_critical_value_while_it_starts", "[oscquery]")
 {
   // A value waits for the stream, then the same parameter goes over the
