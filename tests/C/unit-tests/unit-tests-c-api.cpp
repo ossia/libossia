@@ -14,7 +14,9 @@
 #include <atomic>
 #include <chrono>
 #include <iostream>
+#include <string>
 #include <thread>
+#include <vector>
 
 TEST_CASE("C API: Read JSON", "[read]")
 {
@@ -164,4 +166,31 @@ TEST_CASE("C API: a device is freed while its network threads apply values", "[n
       ossia_device_free(mirror);
     }
   }
+}
+
+// The C API keeps its devices by name in one table. A host makes and frees
+// devices from several threads (a client that connects on a thread of its
+// own): every use of the table must be safe from any of them.
+TEST_CASE("C API: devices made and freed from several threads", "[api-c-devices-threads]")
+{
+  std::atomic<int> made{0};
+  std::vector<std::thread> threads;
+  for(int t = 0; t < 4; t++)
+    threads.emplace_back([&, t] {
+      for(int i = 0; i < 200; i++)
+      {
+        const std::string name
+            = "c_thread_" + std::to_string(t) + "_" + std::to_string(i);
+        auto dev = ossia_device_create(ossia_protocol_multiplex_create(), name.c_str());
+        if(dev)
+        {
+          made++;
+          ossia_device_get_root_node(dev);
+          ossia_device_free(dev);
+        }
+      }
+    });
+  for(auto& t : threads)
+    t.join();
+  CHECK(made == 800);
 }

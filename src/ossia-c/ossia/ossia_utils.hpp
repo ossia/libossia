@@ -187,6 +187,9 @@ struct address_cb
 
 struct global_devices
 {
+  // Devices are made and freed from several threads (a client that connects
+  // on a thread of its own): every use of the table takes the mutex
+  std::mutex mutex;
   ossia::flat_map<std::string, ossia_device_t> devices;
 
   global_devices() = default;

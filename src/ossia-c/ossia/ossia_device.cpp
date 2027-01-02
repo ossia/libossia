@@ -13,6 +13,7 @@
 #endif
 
 #include <map>
+#include <mutex>
 
 global_devices& static_devices()
 {
@@ -28,32 +29,34 @@ ossia_device_t ossia_device_create(ossia_protocol_t protocol, const char* name)
 
     // Look in our cache
     auto& devs = static_devices();
-    auto it = devs.devices.find(str_name);
-    if(it != devs.devices.end())
     {
-      // Found the device in the cache
-      if(!it->second)
+      std::lock_guard lock{devs.mutex};
+      auto it = devs.devices.find(str_name);
+      if(it != devs.devices.end())
       {
-        ossia_log_error("ossia_device_create: it->second is null");
-        return nullptr;
+        // Found the device in the cache
+        if(!it->second)
+        {
+          ossia_log_error("ossia_device_create: it->second is null");
+          return nullptr;
+        }
+        return it->second;
       }
-      return it->second;
     }
-    else
+    if(!protocol)
     {
-      if(!protocol)
-      {
-        ossia_log_error("ossia_device_create: protocol is null");
-        return nullptr;
-      }
-      // Create a device and add it to the cache.
-      auto dev = new ossia_device{std::make_unique<ossia::net::generic_device>(
-          std::unique_ptr<ossia::net::protocol_base>(protocol->protocol), str_name)};
-
-      devs.devices.insert(std::make_pair(str_name, dev));
-
-      return dev;
+      ossia_log_error("ossia_device_create: protocol is null");
+      return nullptr;
     }
+    // Create a device and add it to the cache. Made outside the lock: a
+    // client connects to its server here, which may take seconds.
+    auto dev = new ossia_device{std::make_unique<ossia::net::generic_device>(
+        std::unique_ptr<ossia::net::protocol_base>(protocol->protocol), str_name)};
+
+    std::lock_guard lock{devs.mutex};
+    devs.devices.insert(std::make_pair(str_name, dev));
+
+    return dev;
   });
 }
 
@@ -81,8 +84,17 @@ void ossia_device_free(ossia_device_t device)
     if(device && device->device)
     {
       auto& devs = static_devices();
-      auto it = devs.devices.find(device->device->get_name());
-      if(it != devs.devices.end())
+      bool known = false;
+      {
+        std::lock_guard lock{devs.mutex};
+        auto it = devs.devices.find(device->device->get_name());
+        if(it != devs.devices.end() && it->second == device)
+        {
+          devs.devices.erase(it);
+          known = true;
+        }
+      }
+      if(known)
       {
         // A mirror applies the answers of its value reads on its HTTP
         // thread, an OSCQuery server the messages of its clients on its own
@@ -101,7 +113,6 @@ void ossia_device_free(ossia_device_t device)
           proto.stop();
 #endif
         device->device->get_root_node().clear_children();
-        devs.devices.erase(it);
       }
     }
 
@@ -113,6 +124,7 @@ void ossia_device_reset_static()
 {
   return safe_function(__func__, [=] {
     auto& devs = static_devices();
+    std::lock_guard lock{devs.mutex};
     for(auto& dev : devs.devices)
     {
       delete dev.second;
