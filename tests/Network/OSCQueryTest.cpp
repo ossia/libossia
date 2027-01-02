@@ -6,6 +6,7 @@
 #include <ossia/detail/config.hpp>
 
 #include <ossia/context.hpp>
+#include <ossia/network/domain/domain_functions.hpp>
 #include <ossia/network/oscquery/detail/json_parser.hpp>
 #include <ossia/network/oscquery/detail/json_writer.hpp>
 #include <ossia/network/oscquery/oscquery_mirror.hpp>
@@ -1251,3 +1252,64 @@ TEST_CASE("test_oscquery_osc_to_ws", "test_oscquery_osc_to_ws")
 // #include <ossia/protocols/oscquery/oscquery_mirror_asio.hpp>
 
 #endif
+
+// The tree of a server that is not libossia, read by a client: JSON writes a
+// number without a fraction as an integer, and a server may write a bound of
+// a RANGE so. A client reads the tree with json_parser::parse_namespace, as
+// oscquery_mirror_protocol does with the tree it gets.
+namespace
+{
+void read_tree(generic_device& dev, const char* tree)
+{
+  rapidjson::Document doc;
+  doc.Parse(tree);
+  REQUIRE(!doc.HasParseError());
+  ossia::oscquery::json_parser::parse_namespace(dev.get_root_node(), doc);
+}
+
+ossia::net::parameter_base& leaf(generic_device& dev, const std::string& address)
+{
+  auto node = find_node(dev.get_root_node(), address);
+  REQUIRE(node);
+  REQUIRE(node->get_parameter());
+  return *node->get_parameter();
+}
+
+ossia::value clip(const ossia::net::parameter_base& p, const ossia::value& v)
+{
+  return ossia::apply_domain(p.get_domain(), ossia::bounding_mode::CLIP, v);
+}
+}
+
+// The MIN or the MAX of a component of a vector, written as a JSON integer
+TEST_CASE("test_oscquery_vector_range_of_integers", "test_oscquery_vector_range_of_integers")
+{
+  generic_device dev{"client"};
+  read_tree(dev, R"({"FULL_PATH": "/", "CONTENTS": {"pos": {"FULL_PATH": "/pos", "TYPE": "fff",
+      "RANGE": [{"MIN": 0, "MAX": 1}, {"MIN": -2, "MAX": 2.5}, {"MIN": -1.5, "MAX": 1.5}]}}})");
+  auto& p = leaf(dev, "/pos");
+  const auto clipped = clip(p, ossia::vec3f{5.f, -5.f, 5.f});
+  INFO(ossia::value_to_pretty_string(clipped));
+  CHECK(clipped == ossia::value{ossia::vec3f{1.f, -2.f, 1.5f}});
+}
+
+// A RANGE of one value whose MIN and MAX are of two JSON number types
+TEST_CASE("test_oscquery_range_of_two_number_types", "test_oscquery_range_of_two_number_types")
+{
+  generic_device dev{"client"};
+  read_tree(dev, R"({"FULL_PATH": "/", "CONTENTS": {
+      "gain": {"FULL_PATH": "/gain", "TYPE": "f", "RANGE": [{"MIN": 0.1, "MAX": 500}]},
+      "pan":  {"FULL_PATH": "/pan", "TYPE": "f", "RANGE": [{"MIN": -1, "MAX": 0.5}]}}})");
+  auto& gain = leaf(dev, "/gain");
+  auto& pan = leaf(dev, "/pan");
+  for(auto* p : {&gain, &pan})
+  {
+    INFO(p->get_node().osc_address());
+    CHECK(ossia::get_min(p->get_domain()).valid());
+    CHECK(ossia::get_max(p->get_domain()).valid());
+  }
+  CHECK(clip(gain, 1000.f) == ossia::value{500.f});
+  CHECK(clip(gain, -3.f) == ossia::value{0.1f});
+  CHECK(clip(pan, 3.f) == ossia::value{0.5f});
+  CHECK(clip(pan, -3.f) == ossia::value{-1.f});
+}

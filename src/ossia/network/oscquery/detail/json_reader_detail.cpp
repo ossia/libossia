@@ -33,7 +33,9 @@ bool json_parser_impl::ReadValue(const rapidjson::Value& val, int32_t& res)
 
 bool json_parser_impl::ReadValue(const rapidjson::Value& val, float& res)
 {
-  bool b = val.IsFloat();
+  // JSON writes a number without a fraction as an integer, which IsFloat()
+  // refuses; an integer always fits in a float
+  bool b = val.IsFloat() || (val.IsNumber() && !val.IsDouble());
   if(b)
     res = val.GetFloat();
   return b;
