@@ -28,4 +28,17 @@ void stop_network_context(ossia::net::network_context& ctx)
 {
   ctx.context.stop();
 }
+
+void start_winsock() noexcept
+{
+#if defined(_WIN32)
+  static const int error = [] {
+    WSADATA data;
+    return ::WSAStartup(MAKEWORD(2, 2), &data);
+  }();
+  // The sockets then say so themselves, each time one is opened
+  if(error != 0)
+    ossia::logger().error("Winsock did not start: error {}", error);
+#endif
+}
 }
